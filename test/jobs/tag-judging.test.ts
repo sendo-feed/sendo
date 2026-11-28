@@ -5,6 +5,7 @@ import { insertFeed } from "../../src/db/feeds";
 import { configureStorage, readEvictionCandidates, readStorageUsage } from "../../src/db/storage";
 import {
   bumpForRevisionChange,
+  bumpForStatsGrowth,
   JUDGE_QUEUE_PER_JOB,
   JUDGE_REVISION,
   REJUDGE_ARTICLES_PER_JOB,
@@ -16,7 +17,12 @@ import { runJob } from "../../src/jobs";
 import { runFetchFeed } from "../../src/jobs/fetch-feed";
 import type { Job } from "../../src/jobs/job";
 import { runScheduled } from "../../src/jobs/schedule";
-import { enqueueStalledTagJudging, rocchio, similarityStats } from "../../src/jobs/tag-judging";
+import {
+  enqueueStalledTagJudging,
+  prepareTagJudging,
+  rocchio,
+  similarityStats,
+} from "../../src/jobs/tag-judging";
 import type { ArticleAnalysisInput, Platform } from "../../src/platform";
 import { createSqliteJobQueue } from "../../src/platform/node/job-queue";
 import { testDb } from "../db";
@@ -1932,8 +1938,11 @@ describe("判定の版・埋め込みの版・統計の求め直し（#426）", 
     await testDb.prepare("DELETE FROM tag_similarities WHERE tag_id = ?").bind(rust).run();
     const before = (await t.state())?.revision ?? 0;
     const revisions = { judgeRevision: JUDGE_REVISION, embeddingRevision: 1 };
-    expect(await bumpForRevisionChange(t.platform.db, revisions)).toContain(t.user.id);
+    // 起動したときの処理（版を書き、版を上げ、判定し直しを積む）
+    t.takeRejudges();
+    await prepareTagJudging(t.platform);
     expect((await t.state())?.revision).toBe(before + 1);
+    expect(t.takeRejudges()).toEqual([{ type: "rejudge-tags", userId: t.user.id }]);
     // 二度は上げない
     expect(await bumpForRevisionChange(t.platform.db, revisions)).not.toContain(t.user.id);
     expect((await t.state())?.revision).toBe(before + 1);
@@ -2069,6 +2078,65 @@ describe("判定の版・埋め込みの版・統計の求め直し（#426）", 
     await t.rejudge();
     await runScheduled(t.platform, slot);
     expect(await revision()).toBe(settled + 1);
+  });
+
+  it("統計の求め直しの印は、途中で別の版上げが入っても残り、止まった間も残り、たどり終えるかタグを全部消すと消える", async () => {
+    const t = await setup();
+    await t.feed(standardArticles());
+    const rust = await t.tag("Rust");
+    await t.rejudge();
+    const slot = new Date("2026-11-28T05:10:00Z");
+    const markGo = async () => {
+      await testDb.prepare("UPDATE tags SET stats_count = 60 WHERE id = ?").bind(rust).run();
+      await runScheduled(t.platform, slot);
+      expect(await t.state()).toMatchObject({ stats_pending: 1 });
+    };
+    // 印を付けたあと、判定し直しの前にタグの API で版が上がる
+    await markGo();
+    await t.tag("Go");
+    expect(await t.state()).toMatchObject({ stats_pending: 1 });
+    // 容量で止まる間は残る
+    // Rust の入力を変え（手で付けた記事の類似度の行が新しく要る）、上限を詰めると止まる。止まる間は残る
+    await t.touch(rust);
+    await configureStorage(t.platform.db, (await readStorageUsage(t.platform.db)).bytes);
+    await t.rejudge();
+    expect(await t.state()).toMatchObject({ stats_pending: 1, finished: 0 });
+    await configureStorage(t.platform.db, 10 * 1024 ** 3);
+    await t.rejudge();
+    expect(await t.state()).toMatchObject({ stats_pending: 0, finished: 1 });
+    expect((await vectorRevisions(rust))?.statsCount).toBe(120);
+
+    // タグを全部消すと、判定し直しが位置を終わりにして印を消す
+    await markGo();
+    for (const row of (
+      await testDb
+        .prepare("SELECT id FROM tags WHERE user_id = ? AND deleted_at IS NULL")
+        .bind(t.user.id)
+        .all<{ id: string }>()
+    ).results) {
+      await t.request(`/tags/${row.id}`, "DELETE");
+    }
+    await t.rejudge();
+    expect(await t.state()).toMatchObject({ stats_pending: 0, finished: 1 });
+  });
+
+  it("統計の求め直しは、条件に当たる人を絞ってから上限を掛ける（当たらない人で枠を使い切らない）", async () => {
+    const quiet = await setup();
+    await quiet.feed(standardArticles().slice(0, 5));
+    await quiet.tag("Rust");
+    await quiet.rejudge();
+    const grown = await setup();
+    await grown.feed(standardArticles());
+    const rust = await grown.tag("Rust");
+    await grown.rejudge();
+    await testDb.prepare("UPDATE tags SET stats_count = 60 WHERE id = ?").bind(rust).run();
+    // ほかのテストの人も条件に当たりうるので、当たる人を数えておき、その数を上限にする
+    const bumped = await bumpForStatsGrowth(grown.platform.db, {
+      embeddingRevision: 1,
+      limit: 1_000,
+    });
+    expect(bumped).toContain(grown.user.id);
+    expect(bumped).not.toContain(quiet.user.id);
   });
 
   it("名前と説明の推論が入力の問題で空なら失敗として判定から外し、自動の行と類似度を消す。起動のたびに版を上げ続けない", async () => {

@@ -3,6 +3,7 @@ import {
   advanceJudgingCursor,
   attachAutoTag,
   bumpAfterBackfillCompletion,
+  bumpForRevisionChange,
   bumpForStatsGrowth,
   clearJudgeQueueWithoutTags,
   deleteJudgeQueueRows,
@@ -29,6 +30,7 @@ import {
   readRejudgePage,
   readSimilarities,
   readStatsSample,
+  recordJudgingRevisions,
   SIMILARITY_SAVE_THRESHOLD,
   STATS_MIN_COUNT,
   STATS_MIN_STD_DEV,
@@ -64,6 +66,23 @@ export async function enqueueRejudge(
     runAt: new Date(platform.now().getTime() + waitMs),
     unlessWaiting: true,
   });
+}
+
+/**
+ * 起動したときに（仕事を動かし始める前に）、今の判定の版と埋め込みの版を書き、判定の版か埋め込みの版が変わった
+ * 人の版を上げて判定し直しを積む（4）
+ */
+export async function prepareTagJudging(
+  platform: Pick<Platform, "db" | "jobs" | "now" | "articleAnalysis">,
+): Promise<void> {
+  const revisions = {
+    judgeRevision: JUDGE_REVISION,
+    embeddingRevision: platform.articleAnalysis.embeddingRevision,
+  };
+  await recordJudgingRevisions(platform.db, revisions);
+  for (const userId of await bumpForRevisionChange(platform.db, revisions)) {
+    await enqueueRejudge(platform, userId);
+  }
 }
 
 /**
@@ -195,6 +214,8 @@ export async function runRejudgeTags(platform: JudgingPlatform, userId: string):
         revision,
         tags,
         statsPending: state.statsPending,
+        // ベクトルを作り始めた時刻は、遡及の記録（completed_at）と同じ DB の時計で持つ
+        startedAt: new Date(state.dbNow),
       }))
     ) {
       return;
@@ -407,11 +428,17 @@ function toJudge(tag: JudgedTag): Judge | null {
  */
 async function rebuildVectors(
   platform: JudgingPlatform,
-  input: { userId: string; revision: number; tags: JudgedTag[]; statsPending: boolean },
+  input: {
+    userId: string;
+    revision: number;
+    tags: JudgedTag[];
+    statsPending: boolean;
+    startedAt: Date;
+  },
 ): Promise<boolean> {
   const { db, articleAnalysis } = platform;
   const embeddingRevision = articleAnalysis.embeddingRevision;
-  const startedAt = platform.now();
+  const { startedAt } = input;
   const manual = await readManualEmbeddings(db, { userId: input.userId, embeddingRevision });
   let sample: Float32Array[] | undefined;
   for (const tag of input.tags) {

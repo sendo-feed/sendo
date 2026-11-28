@@ -14,14 +14,9 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { createApp } from "../../app";
-import {
-  bumpForRevisionChange,
-  JUDGE_REVISION,
-  recordJudgingRevisions,
-} from "../../db/tag-judging";
 import { runJob } from "../../jobs";
 import { enqueueLanguageDetection, runScheduled } from "../../jobs/schedule";
-import { enqueueRejudge } from "../../jobs/tag-judging";
+import { prepareTagJudging } from "../../jobs/tag-judging";
 import { parseOrigin } from "..";
 import { openDatabase } from "./database";
 import { startDiscordIngestion } from "./discord-ingestion";
@@ -138,16 +133,9 @@ async function runServer(env: NodeEnv): Promise<void> {
   });
   const app = createApp(platform);
 
-  // 仕事を動かし始める前に、今の判定の版と埋め込みの版を書く（docs/decisions/auto-tagging.md の 4、5）
-  const revisions = {
-    judgeRevision: JUDGE_REVISION,
-    embeddingRevision: native.articleAnalysis.embeddingRevision,
-  };
-  await recordJudgingRevisions(database.db, revisions);
-  // 判定の版か埋め込みの版が変わった人の版を上げ、判定し直しを積む（決定の 4）
-  for (const userId of await bumpForRevisionChange(database.db, revisions)) {
-    await enqueueRejudge(platform, userId);
-  }
+  // 仕事を動かし始める前に、今の判定の版と埋め込みの版を書き、版の変わった人の版を上げて判定し直しを積む
+  // （docs/decisions/auto-tagging.md の 4、5）
+  await prepareTagJudging(platform);
   jobs.start((job) => runJob(platform, job));
   const discord = startDiscordIngestion(platform);
   await enqueueLanguageDetection(platform);

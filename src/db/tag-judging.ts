@@ -753,19 +753,24 @@ export async function bumpForStatsGrowth(
 ): Promise<string[]> {
   const rows = await db.all<{ userId: string }>(sql`
     with counted as (
+      -- 判定に要る数は 4,000 未満まで（100 件の境と、2,000 件未満で求めた統計の 2 倍）なので、そこで数えるのを
+      -- やめる（受信箱が大きい人でも、1 人あたりの手間を一定にする）
       select j.user_id, (
-        select count(*) from user_articles ua
-        join article_analyses x on x.article_id = ua.article_id
-        where ua.user_id = j.user_id
-          and x.embedding_revision = ${input.embeddingRevision} and x.embedding is not null
+        select count(*) from (
+          select 1 from user_articles ua
+          join article_analyses x on x.article_id = ua.article_id
+          where ua.user_id = j.user_id
+            and x.embedding_revision = ${input.embeddingRevision} and x.embedding is not null
+          limit ${STATS_SAMPLE_SIZE * 2}
+        )
       ) as n
       from tag_judging j
       where j.stats_pending = 0
         and exists (select 1 from tags t where t.user_id = j.user_id and t.deleted_at is null)
-      limit ${input.limit}
     )
     update tag_judging set ${bumpRevision}, stats_pending = 1
     where user_id in (
+      -- 条件に当たる人を絞ってから上限を掛ける（当たらない人で枠を使い切らない）
       select c.user_id from counted c
       where exists (
         select 1 from tags t
@@ -778,6 +783,7 @@ export async function bumpForStatsGrowth(
               and c.n >= t.stats_count * 2)
           )
       )
+      limit ${input.limit}
     )
       and stats_pending = 0
     returning user_id as "userId"
