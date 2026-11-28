@@ -2130,13 +2130,14 @@ describe("判定の版・埋め込みの版・統計の求め直し（#426）", 
     const rust = await grown.tag("Rust");
     await grown.rejudge();
     await testDb.prepare("UPDATE tags SET stats_count = 60 WHERE id = ?").bind(rust).run();
-    // ほかのテストの人も条件に当たりうるので、当たる人を数えておき、その数を上限にする
-    const bumped = await bumpForStatsGrowth(grown.platform.db, {
-      embeddingRevision: 1,
-      limit: 1_000,
-    });
-    expect(bumped).toContain(grown.user.id);
-    expect(bumped).not.toContain(quiet.user.id);
+    // ほかのテストの人を外し（印を付ける）、条件に当たらない quiet が grown より先に並ぶ（先に作った）状態で、
+    // 上限 1 で呼ぶ。絞る前に上限を掛けると quiet で枠を使い切る
+    await testDb
+      .prepare("UPDATE tag_judging SET stats_pending = 1 WHERE user_id NOT IN (?, ?)")
+      .bind(quiet.user.id, grown.user.id)
+      .run();
+    const bumped = await bumpForStatsGrowth(grown.platform.db, { embeddingRevision: 1, limit: 1 });
+    expect(bumped).toEqual([grown.user.id]);
   });
 
   it("名前と説明の推論が入力の問題で空なら失敗として判定から外し、自動の行と類似度を消す。起動のたびに版を上げ続けない", async () => {

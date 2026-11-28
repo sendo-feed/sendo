@@ -719,7 +719,7 @@ export async function bumpForRevisionChange(
 
 /**
  * 埋め込みの版を変えたあとの最初の遡及が終わったら、その間の手直しを取り込むために版を上げる（4）。ベクトルの
- * 埋め込みの版が記録の版と同じで、ベクトルを作り始めた時刻が記録の時刻より前で、その人の版がベクトルのタグの版と
+ * 埋め込みの版が記録の版と同じで、ベクトルを作り始めた時刻が記録の時刻以前で、その人の版がベクトルのタグの版と
  * 同じ人だけ（上げたあとは版がずれ、作り直したあとは時刻が記録より後になるので一度だけ）。
  *
  * @returns 版を上げた人
@@ -733,7 +733,8 @@ export async function bumpAfterBackfillCompletion(db: Database): Promise<string[
         and t.user_id = tag_judging.user_id and t.deleted_at is null
         and t.vector_tag_revision = tag_judging.revision
         and t.vector_embedding_revision = b.completed_embedding_revision
-        and t.vector_started_at < b.completed_at
+        -- 同じミリ秒に記録されたときも、取り込み漏れのないよう上げる（作り直したあとは時刻が後になる）
+        and t.vector_started_at <= b.completed_at
     )
     returning user_id as "userId"
   `);
@@ -752,7 +753,8 @@ export async function bumpForStatsGrowth(
   input: { embeddingRevision: number; limit: number },
 ): Promise<string[]> {
   const rows = await db.all<{ userId: string }>(sql`
-    with counted as (
+    with counted as materialized (
+      -- 1 人 1 回だけ数える（materialized にしないと、条件を見るタグの行ごとに数え直す）。
       -- 判定に要る数は 4,000 未満まで（100 件の境と、2,000 件未満で求めた統計の 2 倍）なので、そこで数えるのを
       -- やめる（受信箱が大きい人でも、1 人あたりの手間を一定にする）
       select j.user_id, (
