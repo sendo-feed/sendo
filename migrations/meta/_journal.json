@@ -666,6 +666,13 @@
       "when": 1795882121689,
       "tag": "0094_tag-similarities-triggers",
       "breakpoints": true
+    },
+    {
+      "idx": 95,
+      "version": "6",
+      "when": 1795883692512,
+      "tag": "0095_tag-judging-stats-pending",
+      "breakpoints": true
     }
   ]
 }

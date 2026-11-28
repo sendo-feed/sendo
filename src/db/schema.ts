@@ -1189,6 +1189,11 @@ export const tagJudging = sqliteTable("tag_judging", {
   finished: integer("finished", { mode: "boolean" }).notNull(),
   /** 位置を最後に動かした時刻（DB の時計） */
   cursorMovedAt: integer("cursor_moved_at", { mode: "timestamp_ms" }).notNull(),
+  /**
+   * 統計の求め直しの印（docs/decisions/auto-tagging.md の 2、4）。定期実行が版を上げるときに付け、判定し直しは
+   * 印があれば全部のタグの統計を求め直し、たどり終えたら消す
+   */
+  statsPending: integer("stats_pending", { mode: "boolean" }).notNull().default(false),
 });
 
 /**
