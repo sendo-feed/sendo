@@ -1,0 +1,1 @@
+ALTER TABLE `tag_judging` ADD `stats_pending` integer DEFAULT false NOT NULL;

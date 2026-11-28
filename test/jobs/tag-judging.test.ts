@@ -4,6 +4,8 @@ import { describe, expect, it } from "vitest";
 import { insertFeed } from "../../src/db/feeds";
 import { configureStorage, readEvictionCandidates, readStorageUsage } from "../../src/db/storage";
 import {
+  bumpForRevisionChange,
+  bumpForStatsGrowth,
   JUDGE_QUEUE_PER_JOB,
   JUDGE_REVISION,
   REJUDGE_ARTICLES_PER_JOB,
@@ -15,7 +17,12 @@ import { runJob } from "../../src/jobs";
 import { runFetchFeed } from "../../src/jobs/fetch-feed";
 import type { Job } from "../../src/jobs/job";
 import { runScheduled } from "../../src/jobs/schedule";
-import { enqueueStalledTagJudging, rocchio, similarityStats } from "../../src/jobs/tag-judging";
+import {
+  enqueueStalledTagJudging,
+  prepareTagJudging,
+  rocchio,
+  similarityStats,
+} from "../../src/jobs/tag-judging";
 import type { ArticleAnalysisInput, Platform } from "../../src/platform";
 import { createSqliteJobQueue } from "../../src/platform/node/job-queue";
 import { testDb } from "../db";
@@ -651,8 +658,10 @@ describe("判定し直しの重なり", () => {
     await runScheduled(inbox.platform, new Date("2026-11-28T05:10:00Z"));
     const picked = inbox.takeRejudges();
     expect(picked).toEqual([{ type: "rejudge-tags", userId: inbox.user.id }]);
-    for (const job of picked) await runJob(inbox.platform, job);
-    expect(await inbox.state()).toMatchObject({ finished: 1 });
+    // 受信箱が空になり、統計を求めたときの 120 件から 100 件をまたいだので、定期実行は版も上げている
+    // （統計の求め直し）。版を上げてから 1 分たったら判定し直し、空の受信箱で終える
+    await inbox.rejudge();
+    expect(await inbox.state()).toMatchObject({ finished: 1, stats_pending: 0 });
 
     const tag = await setup();
     await tag.feed(standardArticles());
@@ -1896,5 +1905,281 @@ describe("類似度の表（#425）", () => {
     expect(rows).toBeGreaterThan(0);
     expect(await firstEstimate()).toBe(withRows - (rows ?? 0) * 256);
     expect(rust).not.toBe("");
+  });
+});
+
+describe("判定の版・埋め込みの版・統計の求め直し（#426）", () => {
+  const vectorRevisions = (tagId: string) =>
+    testDb
+      .prepare(
+        "SELECT vector_tag_revision AS tagRevision, vector_judge_revision AS judgeRevision, vector_embedding_revision AS embeddingRevision, stats_count AS statsCount FROM tags WHERE id = ?",
+      )
+      .bind(tagId)
+      .first<{
+        tagRevision: number;
+        judgeRevision: number;
+        embeddingRevision: number;
+        statsCount: number;
+      }>();
+
+  it("起動したときに、判定の版が変わった人の版を一度だけ上げ、判定し直しで類似度を埋める", async () => {
+    const t = await setup();
+    await t.feed(standardArticles());
+    const rust = await t.tag("Rust");
+    await t.rejudge();
+    // 前の判定の版で判定し終え、類似度の行がない状態（類似度の表を入れる前の版）
+    // ハッシュも前の判定の版で作ったもの（判定の版はハッシュに入るので、今の版で作るハッシュとは違う）
+    await testDb
+      .prepare(
+        "UPDATE tags SET vector_judge_revision = ?, vector_source_hash = 'old-source', vector_hash = 'old', judged_hash = 'old' WHERE id = ?",
+      )
+      .bind(JUDGE_REVISION - 1, rust)
+      .run();
+    await testDb.prepare("DELETE FROM tag_similarities WHERE tag_id = ?").bind(rust).run();
+    const before = (await t.state())?.revision ?? 0;
+    const revisions = { judgeRevision: JUDGE_REVISION, embeddingRevision: 1 };
+    // 起動したときの処理（版を書き、版を上げ、判定し直しを積む）
+    t.takeRejudges();
+    await prepareTagJudging(t.platform);
+    expect((await t.state())?.revision).toBe(before + 1);
+    expect(t.takeRejudges()).toEqual([{ type: "rejudge-tags", userId: t.user.id }]);
+    // 二度は上げない
+    expect(await bumpForRevisionChange(t.platform.db, revisions)).not.toContain(t.user.id);
+    expect((await t.state())?.revision).toBe(before + 1);
+    await t.rejudge();
+    expect(await vectorRevisions(rust)).toMatchObject({
+      judgeRevision: JUDGE_REVISION,
+      tagRevision: before + 1,
+    });
+    expect(
+      await testDb
+        .prepare("SELECT count(*) AS n FROM tag_similarities WHERE tag_id = ?")
+        .bind(rust)
+        .first("n"),
+    ).toBe(10);
+    // 作り直したあとは上げない
+    expect(await bumpForRevisionChange(t.platform.db, revisions)).not.toContain(t.user.id);
+  });
+
+  it("埋め込みの版を変えると、起動したときに版を上げる。判定し直しを待っている人（版がベクトルの版と違う）は上げない", async () => {
+    const t = await setup();
+    await t.feed(standardArticles().slice(0, 5));
+    await t.tag("Rust");
+    await t.rejudge();
+    const pending = await setup();
+    await pending.tag("Rust");
+    const before = {
+      mine: (await t.state())?.revision,
+      pending: (await pending.state())?.revision,
+    };
+    const bumped = await bumpForRevisionChange(t.platform.db, {
+      judgeRevision: JUDGE_REVISION,
+      embeddingRevision: 2,
+    });
+    expect(bumped).toContain(t.user.id);
+    expect(bumped).not.toContain(pending.user.id);
+    expect((await t.state())?.revision).toBe((before.mine ?? 0) + 1);
+    expect((await pending.state())?.revision).toBe(before.pending);
+  });
+
+  it("埋め込みの版を変えたあとの最初の遡及が終わったら、定期実行が、ベクトルを作り始めた時刻がそれより前の人の版を一度だけ上げる", async () => {
+    const t = await setup();
+    await t.feed(standardArticles().slice(0, 5));
+    const rust = await t.tag("Rust");
+    await t.rejudge();
+    t.takeRejudges();
+    const slot = new Date("2026-11-28T05:10:00Z");
+    const revision = async () => (await t.state())?.revision ?? 0;
+    const setBackfill = (completedAt: number | null, completedRevision: number) =>
+      testDb.exec(`INSERT INTO article_analysis_backfill (id, cursor_created_at, cursor_id, candidate_revision, embedding_revision, finished, completed_embedding_revision, completed_at)
+        VALUES (1, NULL, NULL, 1, 1, 1, ${completedRevision}, ${completedAt ?? "NULL"})
+        ON CONFLICT (id) DO UPDATE SET completed_embedding_revision = excluded.completed_embedding_revision, completed_at = excluded.completed_at`);
+    const before = await revision();
+    // 記録がない（最初の遡及、候補の版だけの遡及、1 日 1 回の遡及は記録しない）なら上げない
+    await setBackfill(null, 1);
+    await runScheduled(t.platform, slot);
+    expect(await revision()).toBe(before);
+    // 記録の版がベクトルの埋め込みの版と違えば上げない
+    await setBackfill(Date.now() + 60_000, 2);
+    await runScheduled(t.platform, slot);
+    expect(await revision()).toBe(before);
+    // ベクトルを作り始めたあとに記録した
+    await setBackfill(Date.now() + 60_000, 1);
+    await runScheduled(t.platform, slot);
+    expect(await revision()).toBe(before + 1);
+    expect(t.takeRejudges()).toEqual([{ type: "rejudge-tags", userId: t.user.id }]);
+    await runScheduled(t.platform, slot);
+    expect(await revision()).toBe(before + 1);
+    // 作り直したあとは、作り始めた時刻が記録より後なので上げない
+    await testDb.exec(`UPDATE article_analysis_backfill SET completed_at = ${Date.now() - 1}`);
+    await t.rejudge();
+    await runScheduled(t.platform, slot);
+    expect(await revision()).toBe(before + 1);
+    expect(await vectorRevisions(rust)).toMatchObject({ tagRevision: before + 1 });
+  });
+
+  it("解析済みの受信箱の記事が 100 件をまたぐと、定期実行が版を上げて印を付け、判定し直しが統計を求め直して付き始める", async () => {
+    const t = await setup();
+    await t.feed(standardArticles().slice(0, STATS_MIN_COUNT - 1));
+    const rust = await t.tag("Rust");
+    await t.rejudge();
+    expect(await t.autoTitles(rust)).toEqual([]);
+    expect((await vectorRevisions(rust))?.statsCount).toBe(STATS_MIN_COUNT - 1);
+    const slot = new Date("2026-11-28T05:10:00Z");
+    await runScheduled(t.platform, slot);
+    expect(await t.state()).toMatchObject({ stats_pending: 0 });
+    // 1 件増えて 100 件ちょうど
+    await t.feed([{ title: "noise-extra", embedding: noise(11_000) }]);
+    t.takeRejudges();
+    await runScheduled(t.platform, slot);
+    expect(await t.state()).toMatchObject({ stats_pending: 1, finished: 0 });
+    expect(t.takeRejudges()).toEqual([{ type: "rejudge-tags", userId: t.user.id }]);
+    await t.rejudge();
+    expect((await vectorRevisions(rust))?.statsCount).toBe(STATS_MIN_COUNT);
+    expect(await t.autoTitles(rust)).toEqual(rustTitles);
+    expect(await t.state()).toMatchObject({ stats_pending: 0, finished: 1 });
+  });
+
+  it("2 倍以上になると求め直し（2,000 件に達したタグは求め直さない）、印のある間はほかのタグも統計を求め直す", async () => {
+    const t = await setup();
+    await t.feed(standardArticles());
+    const rust = await t.tag("Rust");
+    const go = await t.tag("Go");
+    await t.rejudge();
+    const slot = new Date("2026-11-28T05:10:00Z");
+    const revision = async () => (await t.state())?.revision ?? 0;
+    const before = await revision();
+    // 統計を求めたときが 2,000 件なら、2 倍の条件には当たらない
+    await testDb
+      .prepare("UPDATE tags SET stats_count = 2000 WHERE user_id = ?")
+      .bind(t.user.id)
+      .run();
+    await runScheduled(t.platform, slot);
+    expect(await revision()).toBe(before);
+    // 60 件のときに求めた統計なら、100 件をまたいでいる
+    await testDb.prepare("UPDATE tags SET stats_count = 60 WHERE id = ?").bind(go).run();
+    await runScheduled(t.platform, slot);
+    expect(await revision()).toBe(before + 1);
+    await t.rejudge();
+    // 印があったので、条件に当たらなかった Rust も統計を求め直す
+    expect((await vectorRevisions(rust))?.statsCount).toBe(120);
+    expect((await vectorRevisions(go))?.statsCount).toBe(120);
+
+    // 120 件で求めた統計：239 件では求め直さず、240 件で求め直す
+    await t.feed(
+      Array.from({ length: 119 }, (_, i) => ({ title: `grow-${i}`, embedding: noise(12_000 + i) })),
+    );
+    t.takeRejudges();
+    await t.rejudge();
+    const settled = await revision();
+    await runScheduled(t.platform, slot);
+    expect(await revision()).toBe(settled);
+    await t.feed([{ title: "grow-last", embedding: noise(12_500) }]);
+    await t.rejudge();
+    await runScheduled(t.platform, slot);
+    expect(await revision()).toBe(settled + 1);
+  });
+
+  it("統計の求め直しの印は、途中で別の版上げが入っても残り、止まった間も残り、たどり終えるかタグを全部消すと消える", async () => {
+    const t = await setup();
+    await t.feed(standardArticles());
+    const rust = await t.tag("Rust");
+    await t.rejudge();
+    const slot = new Date("2026-11-28T05:10:00Z");
+    const markGo = async () => {
+      await testDb.prepare("UPDATE tags SET stats_count = 60 WHERE id = ?").bind(rust).run();
+      await runScheduled(t.platform, slot);
+      expect(await t.state()).toMatchObject({ stats_pending: 1 });
+    };
+    // 印を付けたあと、判定し直しの前にタグの API で版が上がる
+    await markGo();
+    await t.tag("Go");
+    expect(await t.state()).toMatchObject({ stats_pending: 1 });
+    // 容量で止まる間は残る
+    // Rust の入力を変え（手で付けた記事の類似度の行が新しく要る）、上限を詰めると止まる。止まる間は残る
+    await t.touch(rust);
+    await configureStorage(t.platform.db, (await readStorageUsage(t.platform.db)).bytes);
+    await t.rejudge();
+    expect(await t.state()).toMatchObject({ stats_pending: 1, finished: 0 });
+    await configureStorage(t.platform.db, 10 * 1024 ** 3);
+    await t.rejudge();
+    expect(await t.state()).toMatchObject({ stats_pending: 0, finished: 1 });
+    expect((await vectorRevisions(rust))?.statsCount).toBe(120);
+
+    // タグを全部消すと、判定し直しが位置を終わりにして印を消す
+    await markGo();
+    for (const row of (
+      await testDb
+        .prepare("SELECT id FROM tags WHERE user_id = ? AND deleted_at IS NULL")
+        .bind(t.user.id)
+        .all<{ id: string }>()
+    ).results) {
+      await t.request(`/tags/${row.id}`, "DELETE");
+    }
+    await t.rejudge();
+    expect(await t.state()).toMatchObject({ stats_pending: 0, finished: 1 });
+  });
+
+  it("統計の求め直しは、条件に当たる人を絞ってから上限を掛ける（当たらない人で枠を使い切らない）", async () => {
+    const quiet = await setup();
+    await quiet.feed(standardArticles().slice(0, 5));
+    await quiet.tag("Rust");
+    await quiet.rejudge();
+    const grown = await setup();
+    await grown.feed(standardArticles());
+    const rust = await grown.tag("Rust");
+    await grown.rejudge();
+    await testDb.prepare("UPDATE tags SET stats_count = 60 WHERE id = ?").bind(rust).run();
+    // ほかのテストの人を外し（印を付ける）、条件に当たらない quiet が grown より先に並ぶ（先に作った）状態で、
+    // 上限 1 で呼ぶ。絞る前に上限を掛けると quiet で枠を使い切る
+    await testDb
+      .prepare("UPDATE tag_judging SET stats_pending = 1 WHERE user_id NOT IN (?, ?)")
+      .bind(quiet.user.id, grown.user.id)
+      .run();
+    const bumped = await bumpForStatsGrowth(grown.platform.db, { embeddingRevision: 1, limit: 1 });
+    expect(bumped).toEqual([grown.user.id]);
+  });
+
+  it("名前と説明の推論が入力の問題で空なら失敗として判定から外し、自動の行と類似度を消す。起動のたびに版を上げ続けない", async () => {
+    const t = await setup();
+    t.texts.set("Rust。壊れた説明", null);
+    await t.feed(standardArticles());
+    const rust = await t.tag("Rust");
+    await t.rejudge();
+    expect(await t.autoTitles(rust)).toEqual(rustTitles);
+    expect(
+      (await t.request(`/tags/${rust}`, "PATCH", { name: "Rust", description: "壊れた説明" }))
+        .status,
+    ).toBe(200);
+    await t.rejudge();
+    const row = await testDb
+      .prepare(
+        "SELECT vector, name_embedding_input AS input, vector_tag_revision AS tagRevision FROM tags WHERE id = ?",
+      )
+      .bind(rust)
+      .first<{ vector: unknown; input: string; tagRevision: number }>();
+    expect(row?.vector).toBeNull();
+    expect(row?.input).toContain("壊れた説明");
+    expect(row?.tagRevision).toBe((await t.state())?.revision);
+    expect(await t.autoTitles(rust)).toEqual([]);
+    expect(
+      await testDb
+        .prepare("SELECT count(*) AS n FROM tag_similarities WHERE tag_id = ?")
+        .bind(rust)
+        .first("n"),
+    ).toBe(0);
+    // 失敗したタグも版を残すので、起動したときに上げ続けない
+    expect(
+      await bumpForRevisionChange(t.platform.db, {
+        judgeRevision: JUDGE_REVISION,
+        embeddingRevision: 1,
+      }),
+    ).not.toContain(t.user.id);
+    // 説明を直すと作り直して、また付く
+    expect(
+      (await t.request(`/tags/${rust}`, "PATCH", { name: "Rust", description: "" })).status,
+    ).toBe(200);
+    await t.rejudge();
+    expect(await t.autoTitles(rust)).toEqual(rustTitles);
   });
 });

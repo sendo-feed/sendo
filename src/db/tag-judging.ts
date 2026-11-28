@@ -14,7 +14,7 @@ import { nextSeq } from "./seq";
  * 判定の版（4）。係数、保存の係数、Rocchio の重み、統計を求める件数、名前と説明の入力の形を変えたら上げる
  * （記事の言語判定の pipeline_revision と同じ考え）
  */
-export const JUDGE_REVISION = 1;
+export const JUDGE_REVISION = 2;
 /** 正規化した類似度がこの値以上なら付ける（2） */
 export const TAG_SCORE_THRESHOLD = 1.8;
 /** Rocchio の重み（1）。名前と説明の埋め込み 1 に対して */
@@ -49,6 +49,8 @@ export type JudgingState = {
   cursor: JudgingCursor | null;
   finished: boolean;
   cursorMovedAt: number;
+  /** 統計の求め直しの印 */
+  statsPending: boolean;
   /** 読んだときの DB の時計 */
   dbNow: number;
 };
@@ -65,12 +67,13 @@ export async function readJudgingState(
     cursorArticleId: string | null;
     finished: number;
     cursorMovedAt: number;
+    statsPending: number;
     dbNow: number;
   }>(
     db,
     sql`select revision, revised_at as "revisedAt", cursor_created_at as "cursorCreatedAt",
       cursor_article_id as "cursorArticleId", finished, cursor_moved_at as "cursorMovedAt",
-      ${DB_NOW_MS} as "dbNow"
+      stats_pending as "statsPending", ${DB_NOW_MS} as "dbNow"
     from tag_judging where user_id = ${userId}`,
   );
   if (!row) return undefined;
@@ -83,6 +86,7 @@ export async function readJudgingState(
         : null,
     finished: row.finished !== 0,
     cursorMovedAt: row.cursorMovedAt,
+    statsPending: row.statsPending !== 0,
     dbNow: row.dbNow,
   };
 }
@@ -434,6 +438,8 @@ export async function advanceJudgingCursor(
       cursor_created_at = ${input.to?.createdAt ?? null},
       cursor_article_id = ${input.to?.articleId ?? null},
       finished = ${input.to === null ? 1 : 0},
+      -- たどり終えたら、統計の求め直しの印を消す（2）
+      stats_pending = case when ${input.to === null ? 1 : 0} = 1 then 0 else stats_pending end,
       cursor_moved_at = ${DB_NOW_MS}
     where user_id = ${input.userId} and revision = ${input.revision} and finished = 0 and ${from}
     returning user_id as "userId"`,
@@ -680,4 +686,109 @@ export async function deleteSimilarities(
       ${input.tagId === undefined ? sql`` : sql`and tag_id = ${input.tagId}`}
       and ${autoWriteAllowed({ ...input, tagId: sql`tag_similarities.tag_id` })}
   `);
+}
+
+/** 版を上げる SET 句（版を上げ、位置を先頭に戻す。docs/decisions/auto-tagging.md の 4） */
+const bumpRevision = sql`revision = revision + 1, revised_at = ${DB_NOW_MS},
+  cursor_created_at = null, cursor_article_id = null, finished = 0, cursor_moved_at = ${DB_NOW_MS}`;
+
+/**
+ * 起動したときに、判定の版か埋め込みの版が変わった人の版を上げる（4）。有効なタグのベクトルの判定の版か埋め込み
+ * の版が今の版と違い、その人の版がそのタグのベクトルのタグの版と同じ人だけ（上げたあとは版がずれるので、二度は
+ * 上がらない。名前と説明の推論が失敗したタグも版を残すので、起動のたびに上がり続けない）。
+ *
+ * @returns 版を上げた人
+ */
+export async function bumpForRevisionChange(
+  db: Database,
+  input: { judgeRevision: number; embeddingRevision: number },
+): Promise<string[]> {
+  const rows = await db.all<{ userId: string }>(sql`
+    update tag_judging set ${bumpRevision}
+    where exists (
+      select 1 from tags t
+      where t.user_id = tag_judging.user_id and t.deleted_at is null
+        and t.vector_tag_revision = tag_judging.revision
+        and (t.vector_judge_revision is not ${input.judgeRevision}
+          or t.vector_embedding_revision is not ${input.embeddingRevision})
+    )
+    returning user_id as "userId"
+  `);
+  return rows.map((row) => row.userId);
+}
+
+/**
+ * 埋め込みの版を変えたあとの最初の遡及が終わったら、その間の手直しを取り込むために版を上げる（4）。ベクトルの
+ * 埋め込みの版が記録の版と同じで、ベクトルを作り始めた時刻が記録の時刻以前で、その人の版がベクトルのタグの版と
+ * 同じ人だけ（上げたあとは版がずれ、作り直したあとは時刻が記録より後になるので一度だけ）。
+ *
+ * @returns 版を上げた人
+ */
+export async function bumpAfterBackfillCompletion(db: Database): Promise<string[]> {
+  const rows = await db.all<{ userId: string }>(sql`
+    update tag_judging set ${bumpRevision}
+    where exists (
+      select 1 from tags t, article_analysis_backfill b
+      where b.id = 1 and b.completed_at is not null
+        and t.user_id = tag_judging.user_id and t.deleted_at is null
+        and t.vector_tag_revision = tag_judging.revision
+        and t.vector_embedding_revision = b.completed_embedding_revision
+        -- 同じミリ秒に記録されたときも、取り込み漏れのないよう上げる（作り直したあとは時刻が後になる）
+        and t.vector_started_at <= b.completed_at
+    )
+    returning user_id as "userId"
+  `);
+  return rows.map((row) => row.userId);
+}
+
+/**
+ * 統計の求め直し（2）。その人の解析済みの受信箱の記事（今の埋め込みの版の埋め込みがある記事）の数が、有効なタグの
+ * 統計を求めたときの数から 100 件をまたいだか、2 倍以上になった（2,000 件に達するまで）人の版を上げ、印を付ける。
+ * その人の版がベクトルのタグの版と同じで、印のない人だけ。
+ *
+ * @returns 版を上げた人
+ */
+export async function bumpForStatsGrowth(
+  db: Database,
+  input: { embeddingRevision: number; limit: number },
+): Promise<string[]> {
+  const rows = await db.all<{ userId: string }>(sql`
+    with counted as materialized (
+      -- 1 人 1 回だけ数える（materialized にしないと、条件を見るタグの行ごとに数え直す）。
+      -- 判定に要る数は 4,000 未満まで（100 件の境と、2,000 件未満で求めた統計の 2 倍）なので、そこで数えるのを
+      -- やめる（受信箱が大きい人でも、1 人あたりの手間を一定にする）
+      select j.user_id, (
+        select count(*) from (
+          select 1 from user_articles ua
+          join article_analyses x on x.article_id = ua.article_id
+          where ua.user_id = j.user_id
+            and x.embedding_revision = ${input.embeddingRevision} and x.embedding is not null
+          limit ${STATS_SAMPLE_SIZE * 2}
+        )
+      ) as n
+      from tag_judging j
+      where j.stats_pending = 0
+        and exists (select 1 from tags t where t.user_id = j.user_id and t.deleted_at is null)
+    )
+    update tag_judging set ${bumpRevision}, stats_pending = 1
+    where user_id in (
+      -- 条件に当たる人を絞ってから上限を掛ける（当たらない人で枠を使い切らない）
+      select c.user_id from counted c
+      where exists (
+        select 1 from tags t
+        where t.user_id = c.user_id and t.deleted_at is null
+          and t.vector_tag_revision = (select revision from tag_judging where user_id = c.user_id)
+          and t.stats_count is not null
+          and (
+            (t.stats_count < ${STATS_MIN_COUNT}) != (c.n < ${STATS_MIN_COUNT})
+            or (t.stats_count >= ${STATS_MIN_COUNT} and t.stats_count < ${STATS_SAMPLE_SIZE}
+              and c.n >= t.stats_count * 2)
+          )
+      )
+      limit ${input.limit}
+    )
+      and stats_pending = 0
+    returning user_id as "userId"
+  `);
+  return rows.map((row) => row.userId);
 }

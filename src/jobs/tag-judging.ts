@@ -2,6 +2,9 @@ import {
   type ArticleTagState,
   advanceJudgingCursor,
   attachAutoTag,
+  bumpAfterBackfillCompletion,
+  bumpForRevisionChange,
+  bumpForStatsGrowth,
   clearJudgeQueueWithoutTags,
   deleteJudgeQueueRows,
   deleteSimilarities,
@@ -27,6 +30,7 @@ import {
   readRejudgePage,
   readSimilarities,
   readStatsSample,
+  recordJudgingRevisions,
   SIMILARITY_SAVE_THRESHOLD,
   STATS_MIN_COUNT,
   STATS_MIN_STD_DEV,
@@ -65,6 +69,23 @@ export async function enqueueRejudge(
 }
 
 /**
+ * 起動したときに（仕事を動かし始める前に）、今の判定の版と埋め込みの版を書き、判定の版か埋め込みの版が変わった
+ * 人の版を上げて判定し直しを積む（4）
+ */
+export async function prepareTagJudging(
+  platform: Pick<Platform, "db" | "jobs" | "now" | "articleAnalysis">,
+): Promise<void> {
+  const revisions = {
+    judgeRevision: JUDGE_REVISION,
+    embeddingRevision: platform.articleAnalysis.embeddingRevision,
+  };
+  await recordJudgingRevisions(platform.db, revisions);
+  for (const userId of await bumpForRevisionChange(platform.db, revisions)) {
+    await enqueueRejudge(platform, userId);
+  }
+}
+
+/**
  * タグの API と手の付け外しの API が、書いたあとに判定し直しを積む。積めなくても応答は止めない（定期実行が
  * 拾う）
  */
@@ -79,8 +100,19 @@ export async function enqueueRejudgeAfterWrite(
   }
 }
 
-/** 定期実行（10 分の区切り）が、止まった判定し直しと、判定待ちの行が残った人の判定を拾う（5、6） */
+/**
+ * 定期実行（10 分の区切り）。埋め込みの版を変えたあとの最初の遡及が終わった人と、統計を求め直す人の版を上げて
+ * 判定し直しを積み（2、4）、止まった判定し直しと、判定待ちの行が残った人の判定を拾う（5、6）
+ */
 export async function enqueueStalledTagJudging(platform: JudgingPlatform): Promise<void> {
+  const bumped = [
+    ...(await bumpAfterBackfillCompletion(platform.db)),
+    ...(await bumpForStatsGrowth(platform.db, {
+      embeddingRevision: platform.articleAnalysis.embeddingRevision,
+      limit: STALLED_PER_SCHEDULE,
+    })),
+  ];
+  for (const userId of new Set(bumped)) await enqueueRejudge(platform, userId);
   const userIds = await findStalledJudging(platform.db, { limit: STALLED_PER_SCHEDULE });
   for (const userId of userIds) {
     await platform.jobs.enqueue([{ type: "rejudge-tags", userId }], { unlessWaiting: true });
@@ -176,7 +208,18 @@ export async function runRejudgeTags(platform: JudgingPlatform, userId: string):
     return;
   }
   if (tags.some((tag) => !isVectorCurrent(tag, { revision, embeddingRevision }))) {
-    if (!(await rebuildVectors(platform, { userId, revision, tags }))) return;
+    if (
+      !(await rebuildVectors(platform, {
+        userId,
+        revision,
+        tags,
+        statsPending: state.statsPending,
+        // ベクトルを作り始めた時刻は、遡及の記録（completed_at）と同じ DB の時計で持つ
+        startedAt: new Date(state.dbNow),
+      }))
+    ) {
+      return;
+    }
     tags = await listJudgedTags(db, userId);
     // ベクトルを作り直したら、待っていた判定待ちの行を判定する（5）
     await enqueueQueuedJudges(platform, { userId });
@@ -385,11 +428,17 @@ function toJudge(tag: JudgedTag): Judge | null {
  */
 async function rebuildVectors(
   platform: JudgingPlatform,
-  input: { userId: string; revision: number; tags: JudgedTag[] },
+  input: {
+    userId: string;
+    revision: number;
+    tags: JudgedTag[];
+    statsPending: boolean;
+    startedAt: Date;
+  },
 ): Promise<boolean> {
   const { db, articleAnalysis } = platform;
   const embeddingRevision = articleAnalysis.embeddingRevision;
-  const startedAt = platform.now();
+  const { startedAt } = input;
   const manual = await readManualEmbeddings(db, { userId: input.userId, embeddingRevision });
   let sample: Float32Array[] | undefined;
   for (const tag of input.tags) {
@@ -404,7 +453,8 @@ async function rebuildVectors(
         JUDGE_REVISION,
       ]),
     );
-    if (tag.vectorSourceHash === sourceHash && tag.vectorHash !== null) {
+    // 統計の求め直しの印があれば、入力が同じタグも統計を求め直す（2）
+    if (!input.statsPending && tag.vectorSourceHash === sourceHash && tag.vectorHash !== null) {
       // 入力が同じ：ベクトルと統計を使い回し、版だけを今の版にする
       const reused = await writeTagVector(db, {
         userId: input.userId,
