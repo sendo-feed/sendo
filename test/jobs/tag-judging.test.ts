@@ -2652,11 +2652,16 @@ describe("購読ごとに自動のタグを付けない（#475）", () => {
     expect((await t.request(`/feeds/${feedId}`, "PATCH", { autoTagging: true })).status).toBe(200);
     expect(await subscriptionOf(t.user.id, feedId)).toEqual(before);
     expect((await t.state())?.revision).toBe(revision);
+    // 同じ値でも、ほかの項目と一緒なら今までどおり振る（版は上げない）
+    await t.request(`/feeds/${feedId}`, "PATCH", { autoTagging: true, displayName: "名前" });
+    const withName = await subscriptionOf(t.user.id, feedId);
+    expect(withName?.seq).toBeGreaterThan(before?.seq ?? 0);
+    expect((await t.state())?.revision).toBe(revision);
     // 違う値なら振る
     await t.request(`/feeds/${feedId}`, "PATCH", { autoTagging: false });
     const after = await subscriptionOf(t.user.id, feedId);
     expect(after?.autoTagging).toBe(0);
-    expect(after?.seq).toBeGreaterThan(before?.seq ?? 0);
+    expect(after?.seq).toBeGreaterThan(withName?.seq ?? 0);
 
     const feeds = (await (await t.request("/feeds")).json()) as {
       items: { id: string; autoTagging: boolean }[];
@@ -2692,6 +2697,60 @@ describe("購読ごとに自動のタグを付けない（#475）", () => {
     expect((await t.request(`/feeds/${plain}`, "DELETE")).status).toBe(204);
     expect((await t.state())?.revision).toBe(settled);
     expect(t.takeRejudges()).toEqual([]);
+  });
+
+  it("外して判定し直しが途中まで外したところで戻しても、戻した版の判定し直しが全部のタグで付け直す", async () => {
+    const t = await setup();
+    // 外す購読には Rust の記事だけを入れる（1 件ごとに外す文と付ける文が 1 つずつ動く）
+    const feedId = await t.feed(standardArticles().slice(0, 10));
+    await t.feed(standardArticles().slice(10));
+    const rust = await t.tag("Rust");
+    await t.rejudge();
+    expect(await t.autoTitles(rust)).toEqual(rustTitles);
+    await t.request(`/feeds/${feedId}`, "PATCH", { autoTagging: false });
+    // 2 件目を外す直前に戻す（1 件目は外れたまま、この判定し直しは版の確かめで止まる）
+    let detaches = 0;
+    const hook = statementHook(
+      (sql) => /update article_tags set deleted_at/i.test(sql) && ++detaches === 2,
+      async () => {
+        expect((await t.request(`/feeds/${feedId}`, "PATCH", { autoTagging: true })).status).toBe(
+          200,
+        );
+      },
+    );
+    await t.rejudge({ ...t.platform, db: hook.db });
+    expect(hook.fired()).toBe(true);
+    expect((await t.autoTitles(rust)).length).toBe(rustTitles.length - 1);
+    await t.rejudge();
+    expect(await t.autoTitles(rust)).toEqual(rustTitles);
+    expect(await t.state()).toMatchObject({ finished: 1 });
+  });
+
+  it("戻して判定し直しが途中まで付け直したところで外しても、外した版の判定し直しが全部のタグで外す", async () => {
+    const t = await setup();
+    // 外す購読には Rust の記事だけを入れる（1 件ごとに外す文と付ける文が 1 つずつ動く）
+    const feedId = await t.feed(standardArticles().slice(0, 10));
+    await t.feed(standardArticles().slice(10));
+    const rust = await t.tag("Rust");
+    await t.request(`/feeds/${feedId}`, "PATCH", { autoTagging: false });
+    await t.rejudge();
+    await t.request(`/feeds/${feedId}`, "PATCH", { autoTagging: true });
+    // 判定し直しが 1 件付けたあと、2 件目を付ける直前に外す
+    let attaches = 0;
+    const hook = statementHook(
+      (sql) => /update article_tags set kind = 'auto'/i.test(sql) && ++attaches === 2,
+      async () => {
+        expect((await t.request(`/feeds/${feedId}`, "PATCH", { autoTagging: false })).status).toBe(
+          200,
+        );
+      },
+    );
+    await t.rejudge({ ...t.platform, db: hook.db });
+    expect(hook.fired()).toBe(true);
+    expect((await t.autoTitles(rust)).length).toBe(1);
+    await t.rejudge();
+    expect(await t.autoTitles(rust)).toEqual([]);
+    expect(await t.state()).toMatchObject({ finished: 1 });
   });
 
   it("判定し直しの途中で外されたら、古い設定で判定した書き込みは版の確かめで通らず、新しい版の判定し直しが外す", async () => {

@@ -214,12 +214,16 @@ export async function runRejudgeTags(platform: JudgingPlatform, userId: string):
     await advanceJudgingCursor(db, { userId, revision, from: state.cursor, to: null });
     return;
   }
+  // その人の自動のタグを付けない設定の購読の集まり（9）。読んだあとに変われば版が変わるので、ベクトルを書く文
+  // と判定の書き込みが通らない
+  const excludedFeeds = await readExcludedFeeds(db, userId);
   if (tags.some((tag) => !isVectorCurrent(tag, { revision, embeddingRevision }))) {
     if (
       !(await rebuildVectors(platform, {
         userId,
         revision,
         tags,
+        excludedFeeds,
         statsPending: state.statsPending,
         // ベクトルを作り始めた時刻は、遡及の記録（completed_at）と同じ DB の時計で持つ
         startedAt: new Date(state.dbNow),
@@ -233,7 +237,6 @@ export async function runRejudgeTags(platform: JudgingPlatform, userId: string):
   }
   // 判定し直すのは、判定し直しの対象を決めるハッシュ（受信箱の記事の平均と統計、付けない設定の購読の集まりを
   // 含む。1、9）が、前に判定し終えたときと違うタグだけ（6）
-  const excludedFeeds = await readExcludedFeeds(db, userId);
   const keys = new Map<string, string>();
   for (const tag of tags) {
     if (tag.vectorHash) keys.set(tag.id, await judgedKey(tag.vectorHash, excludedFeeds));
@@ -520,6 +523,8 @@ async function rebuildVectors(
     userId: string;
     revision: number;
     tags: JudgedTag[];
+    /** その人の自動のタグを付けない設定の購読の集まり（9） */
+    excludedFeeds: readonly string[];
     statsPending: boolean;
     startedAt: Date;
   },
@@ -561,6 +566,7 @@ async function rebuildVectors(
             : null,
         sourceHash,
         vectorHash: tag.vectorHash,
+        judgedKey: await judgedKey(tag.vectorHash, input.excludedFeeds),
       });
       if (!reused) return false;
       continue;
@@ -585,6 +591,13 @@ async function rebuildVectors(
         )
       : null;
     const stats = vector ? similarityStats(vector, sample) : null;
+    const vectorHash = await sha256Hex(
+      JSON.stringify([
+        sourceHash,
+        vector !== null && tagManual.length > 0 ? inboxMean.hash : null,
+        stats,
+      ]),
+    );
     const written = await writeTagVector(db, {
       userId: input.userId,
       tagId: tag.id,
@@ -598,13 +611,8 @@ async function rebuildVectors(
       stats,
       sourceHash,
       // 判定し直しの対象を決めるハッシュ。受信箱の記事の平均は、手で付けた記事を足したときだけベクトルに効く
-      vectorHash: await sha256Hex(
-        JSON.stringify([
-          sourceHash,
-          vector !== null && tagManual.length > 0 ? inboxMean.hash : null,
-          stats,
-        ]),
-      ),
+      vectorHash,
+      judgedKey: await judgedKey(vectorHash, input.excludedFeeds),
     });
     if (!written) return false;
   }

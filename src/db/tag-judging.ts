@@ -239,6 +239,11 @@ export async function writeTagVector(
      */
     sourceHash: string;
     vectorHash: string;
+    /**
+     * このベクトルで判定し終えたときに書く値（判定し直しの対象を決めるハッシュに、付けない設定の購読の集まりを
+     * 合わせたもの。6、9）。判定し終えたハッシュがこれと違えば、判定を書き始める前に空にする
+     */
+    judgedKey: string;
   },
 ): Promise<boolean> {
   const row = await getRow<{ id: string }>(
@@ -256,9 +261,9 @@ export async function writeTagVector(
       stats_count = ${input.stats?.count ?? null},
       vector_source_hash = ${input.sourceHash},
       vector_hash = ${input.vectorHash},
-      -- ハッシュが変わったタグは、判定を書き始める前に、判定し終えたハッシュを空にする（6）。SET の中の
-      -- vector_hash は書き換える前の値
-      judged_hash = case when vector_hash = ${input.vectorHash} then judged_hash else null end
+      -- 判定し直しの対象を決めるハッシュ（付けない設定の購読の集まりを含む）が変わったタグは、判定を書き始める
+      -- 前に、判定し終えたハッシュを空にする（6、9）。途中で設定を元に戻しても、空にしてあるので判定し直す
+      judged_hash = case when judged_hash = ${input.judgedKey} then judged_hash else null end
     where id = ${input.tagId} and user_id = ${input.userId} and deleted_at is null
       and vector_tag_revision is ${input.readVectorTagRevision}
       and ${sameRevision(input.userId, input.revision)}
