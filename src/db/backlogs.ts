@@ -137,29 +137,31 @@ function reportQueries(input: BacklogInput): Record<BacklogName, SQL> {
       )
     `,
     // 取り込んでから拾い直しの窓の中で、今の版の解析を待つ記事（findRepickArticles）。最後に進んだ時刻は、
-    // 窓の中の記事を解析した時刻（どの仕事が解析したかによらない）
+    // 窓の中の記事を解析した時刻。解析したときにどちらの待ちだったか（取り込んでから窓の長さがたっていたか）で
+    // 分けるので、時間がたっても動かない（どの仕事が解析したかにもよらない）
     "article-analysis": sql`
       select count(*) as pending, min(a.created_at) as oldest,
         (
-          select max(x.analyzed_at) from articles a2 join article_analyses x on x.article_id = a2.id
-          where a2.created_at >= ${DB_NOW_MS} - ${input.analysisWindowMs}
+          select max(x.analyzed_at) from article_analyses x join articles a2 on a2.id = x.article_id
+          where x.analyzed_at < a2.created_at + ${input.analysisWindowMs}
         ) as last
       from articles a
       where a.created_at >= ${DB_NOW_MS} - ${input.analysisWindowMs} and ${waiting}
     `,
     // 窓より古く、今の版の解析を待つ記事（遡及がたどるもの。位置を越えて取り残された記事も数える）。最後に
-    // 進んだ時刻は、窓より古い記事を解析した時刻
+    // 進んだ時刻は、取り込んでから窓の長さがたってから解析した時刻
     "article-analysis-backfill": sql`
       select count(*) as pending, min(a.created_at) as oldest,
         (
-          select max(x.analyzed_at) from articles a2 join article_analyses x on x.article_id = a2.id
-          where a2.created_at < ${DB_NOW_MS} - ${input.analysisWindowMs}
+          select max(x.analyzed_at) from article_analyses x join articles a2 on a2.id = x.article_id
+          where x.analyzed_at >= a2.created_at + ${input.analysisWindowMs}
         ) as last
       from articles a
       where a.created_at < ${DB_NOW_MS} - ${input.analysisWindowMs} and ${waiting}
     `,
     // 訳すと決めて、まだ訳文を書いていない記事（バッチに送る前と、送ったもの。markForBatch、
-    // listBatchesToCheck）。最後に進んだ時刻は訳した時刻（写した訳とその場の翻訳も含む）
+    // listBatchesToCheck）。最後に進んだ時刻は、仕組みが持つ訳した時刻（決定の 2）。待ちの行を訳した時刻の
+    // ほか、訳文のない記事のその場の翻訳と訳し直しでも書かれ、諦めて訳さないと決めたときは書かれない
     translation: sql`
       select count(*) as pending, min(decided_at) as oldest,
         (select max(translated_at) from article_translations) as last
@@ -174,7 +176,8 @@ function reportQueries(input: BacklogInput): Record<BacklogName, SQL> {
       where ${activeTags(sql`q.user_id`)}
     `,
     // 判定し直しを終えていないか、ベクトルの版が古いタグのある人（findStalledJudging の、時刻とジョブの表の
-    // 条件を除いたもの）。待ちの時刻は版を上げた時刻
+    // 条件を除いたもの）。待ちの時刻は版を上げた時刻。待ちは人の数なので、最後に進んだ時刻は、受信箱をたどり
+    // 終えたときにだけ動く（大きい受信箱をたどっている間は動かない）
     "tag-rejudge": sql`
       select count(*) as pending, min(j.revised_at) as oldest, ${progressOf("tag-rejudge")} as last
       from tag_judging j

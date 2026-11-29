@@ -102,10 +102,11 @@ export async function detectArticleLanguages(
       }
     }
   } finally {
+    // 判定を保存した記事があれば、言語判定が進んだと記録する（docs/decisions/system-status.md の 2）。
+    // 途中で落ちても、それまでに保存した分を記録する
+    if (stored.length > 0) await recordBacklogProgress(platform.db, "article-language");
     // 保存した記事について、訳すかどうかを決める仕事を積む（docs/decisions/jobs.md の 13）。途中で
     // 落ちても、それまでに保存した記事の分は積む（やり直しでは、保存した記事を拾わないため）
-    // 判定を保存した記事があれば、言語判定が進んだと記録する（docs/decisions/system-status.md の 2）
-    if (stored.length > 0) await recordBacklogProgress(platform.db, "article-language");
     await enqueueDecideTranslations(platform, stored);
   }
   // 読めない本文が先頭にたまっても、カーソルを進めてほかの記事を処理する。

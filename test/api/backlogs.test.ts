@@ -251,6 +251,24 @@ describe("積み残しを報告する口（docs/decisions/system-status.md の 2
     expect(rows["article-analysis-backfill"]?.lastProgressAt).not.toBeNull();
   });
 
+  it("記事の解析：最後に進んだ時刻は、解析したときにどちらの待ちだったかで分け、時間がたっても動かない", async () => {
+    const platform = admin();
+    await insertFeed(platform.db, { id: "feed", url: "https://example.com/feed", now: new Date() });
+    // 取り込んで 1 時間後に解析された、今は窓より古い記事（新しい記事として解析された）
+    const createdAt = new Date(Date.now() - REPICK_WINDOW_MS - DAY);
+    const old = await seedArticle(platform, { feedId: "feed", createdAt });
+    await runJob(platform, { type: "analyze-articles", articleIds: [old.id] });
+    const analyzedAt = createdAt.getTime() + 60 * 60 * 1000;
+    await testDb
+      .prepare("UPDATE article_analyses SET analyzed_at = ? WHERE article_id = ?")
+      .bind(analyzedAt, old.id)
+      .run();
+
+    const rows = await backlogs();
+    expect(rows["article-analysis"]?.lastProgressAt).toBe(new Date(analyzedAt).toISOString());
+    expect(rows["article-analysis-backfill"]?.lastProgressAt).toBeNull();
+  });
+
   it("翻訳：訳すと決めてまだ訳文のない記事を数え、決めた時刻をいちばん古い待ちにする", async () => {
     const platform = admin();
     await insertFeed(platform.db, { id: "feed", url: "https://example.com/feed", now: new Date() });
