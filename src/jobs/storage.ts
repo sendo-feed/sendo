@@ -27,14 +27,14 @@ export async function measureExistingContents(
       return { key, bytes: new TextEncoder().encode(content ?? "").length };
     }),
   );
-  await platform.db.run(sql`update content_sizes set bytes = (
+  const measured = await platform.db.all<{ key: string }>(sql`update content_sizes set bytes = (
     select json_extract(value, '$.bytes') from json_each(${JSON.stringify(sizes)})
     where json_extract(value, '$.key') = content_sizes.key
   ) where bytes is null and key in (
     select json_extract(value, '$.key') from json_each(${JSON.stringify(sizes)})
-  )`);
+  ) returning key`);
   // 測った本文があれば、容量の集計が進んだと記録する（docs/decisions/system-status.md の 2）
-  await recordBacklogProgress(platform.db, "storage-measure");
+  if (measured.length > 0) await recordBacklogProgress(platform.db, "storage-measure");
 }
 
 /** 保存前の確認。最終的な容量の確認は、それぞれの INSERT のトリガーでも行う */

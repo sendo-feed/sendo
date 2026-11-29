@@ -30,8 +30,14 @@ export const BACKLOG_NAMES = [
 ] as const;
 export type BacklogName = (typeof BACKLOG_NAMES)[number];
 
-/** 最後に進んだ時刻を自分で持たず、backlog_progress に書く仕組み */
-export type ProgressName = Exclude<BacklogName, "feed-fetch" | "discord-fetch">;
+/**
+ * 最後に進んだ時刻を自分で持たず、backlog_progress に書く仕組み。取得（取得を試した時刻）、解析（解析した
+ * 時刻）、翻訳（訳した時刻）は、仕組みが持つ時刻を使う（決定の 2）
+ */
+export type ProgressName = Exclude<
+  BacklogName,
+  "feed-fetch" | "discord-fetch" | "article-analysis" | "article-analysis-backfill" | "translation"
+>;
 
 export interface BacklogReport {
   name: BacklogName;
@@ -130,32 +136,41 @@ function reportQueries(input: BacklogInput): Record<BacklogName, SQL> {
           and not exists (select 1 from article_search_pending q where q.article_id = a.id)
       )
     `,
-    // 取り込んでから拾い直しの窓の中で、今の版の解析を待つ記事（findRepickArticles）
+    // 取り込んでから拾い直しの窓の中で、今の版の解析を待つ記事（findRepickArticles）。最後に進んだ時刻は、
+    // 窓の中の記事を解析した時刻（どの仕事が解析したかによらない）
     "article-analysis": sql`
       select count(*) as pending, min(a.created_at) as oldest,
-        ${progressOf("article-analysis")} as last
+        (
+          select max(x.analyzed_at) from articles a2 join article_analyses x on x.article_id = a2.id
+          where a2.created_at >= ${DB_NOW_MS} - ${input.analysisWindowMs}
+        ) as last
       from articles a
       where a.created_at >= ${DB_NOW_MS} - ${input.analysisWindowMs} and ${waiting}
     `,
-    // 窓より古く、今の版の解析を待つ記事（遡及がたどるもの。位置を越えて取り残された記事も数える）
+    // 窓より古く、今の版の解析を待つ記事（遡及がたどるもの。位置を越えて取り残された記事も数える）。最後に
+    // 進んだ時刻は、窓より古い記事を解析した時刻
     "article-analysis-backfill": sql`
       select count(*) as pending, min(a.created_at) as oldest,
-        ${progressOf("article-analysis-backfill")} as last
+        (
+          select max(x.analyzed_at) from articles a2 join article_analyses x on x.article_id = a2.id
+          where a2.created_at < ${DB_NOW_MS} - ${input.analysisWindowMs}
+        ) as last
       from articles a
       where a.created_at < ${DB_NOW_MS} - ${input.analysisWindowMs} and ${waiting}
     `,
     // 訳すと決めて、まだ訳文を書いていない記事（バッチに送る前と、送ったもの。markForBatch、
-    // listBatchesToCheck）
+    // listBatchesToCheck）。最後に進んだ時刻は訳した時刻（写した訳とその場の翻訳も含む）
     translation: sql`
-      select count(*) as pending, min(decided_at) as oldest, ${progressOf("translation")} as last
+      select count(*) as pending, min(decided_at) as oldest,
+        (select max(translated_at) from article_translations) as last
       from article_translations where status = 'queued'
     `,
-    // 判定待ちの表の行のうち、有効なタグのある人のもの（findPendingJudgeUsers）。積んだ時刻はないので、
-    // 受信箱に入った時刻で代える
+    // 判定待ちの表の行のうち、有効なタグのある人のもの（findPendingJudgeUsers）。積んだ時刻はなく、受信箱に
+    // 入った時刻は代わりにならない（埋め込みの版を上げたときや、手で付けたのを取り消したときにも積む）ので、
+    // いちばん古い待ちは空にする
     "tag-judge": sql`
-      select count(*) as pending, min(ua.created_at) as oldest, ${progressOf("tag-judge")} as last
+      select count(*) as pending, null as oldest, ${progressOf("tag-judge")} as last
       from tag_judge_queue q
-      left join user_articles ua on ua.user_id = q.user_id and ua.article_id = q.article_id
       where ${activeTags(sql`q.user_id`)}
     `,
     // 判定し直しを終えていないか、ベクトルの版が古いタグのある人（findStalledJudging の、時刻とジョブの表の

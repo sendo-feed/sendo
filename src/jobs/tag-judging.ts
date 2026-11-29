@@ -204,7 +204,8 @@ export async function runRejudgeTags(platform: JudgingPlatform, userId: string):
   const revision = state.revision;
   let tags = await listJudgedTags(db, userId);
   if (tags.length === 0) {
-    // 有効なタグがなければ、判定待ちの行を消し、位置を終わりにして終える
+    // 有効なタグがなければ、判定待ちの行を消し、位置を終わりにして終える（有効なタグのない人は、判定し直しの
+    // 待ちに数えないので、進んだとは記録しない）
     await clearJudgeQueueWithoutTags(db, userId);
     await advanceJudgingCursor(db, { userId, revision, from: state.cursor, to: null });
     return;
@@ -232,7 +233,11 @@ export async function runRejudgeTags(platform: JudgingPlatform, userId: string):
     (tag) => tag.vectorHash === null || tag.judgedHash !== tag.vectorHash,
   );
   if (targets.length === 0) {
-    await advanceJudgingCursor(db, { userId, revision, from: state.cursor, to: null });
+    // 判定し直すタグがなければ、位置を終わりにする。その人は判定し直しの待ちから外れる
+    // （docs/decisions/system-status.md の 2）
+    if (await advanceJudgingCursor(db, { userId, revision, from: state.cursor, to: null })) {
+      await recordBacklogProgress(db, "tag-rejudge");
+    }
     return;
   }
   /** たどり終えたら、対象のタグに使ったハッシュを書いてから、位置を終わりにする */
@@ -267,8 +272,6 @@ export async function runRejudgeTags(platform: JudgingPlatform, userId: string):
     return;
   }
   const result = await judgeArticles(platform, { userId, revision, tags: targets, rows: page });
-  // 記事を判定したら、判定し直しが進んだと記録する（docs/decisions/system-status.md の 2）
-  if (result.judged > 0) await recordBacklogProgress(db, "tag-rejudge");
   const stopped = result.stopped;
   const last = page[result.judged - 1];
   const reached: JudgingCursor | null = last

@@ -15,6 +15,7 @@ import {
   fakeArticleAnalysis,
   fakeFetch,
   requestApp,
+  statementHook,
   subscribeFeed,
 } from "../helpers";
 
@@ -293,6 +294,66 @@ describe("積み残しを報告する口（docs/decisions/system-status.md の 2
     rows = await backlogs();
     expect(rows["tag-judge"]?.pending).toBe(0);
     expect(rows["tag-rejudge"]?.pending).toBe(0);
+  });
+
+  it("翻訳：最後に進んだ時刻は、訳した時刻", async () => {
+    const platform = admin();
+    await insertFeed(platform.db, { id: "feed", url: "https://example.com/feed", now: new Date() });
+    const done = await seedArticle(platform, { feedId: "feed" });
+    const translatedAt = Date.now() - 30_000;
+    await testDb
+      .prepare(
+        "INSERT INTO article_translations (article_id, status, language, decided_at, translated_at) VALUES (?, 'translated', 'en', ?, ?)",
+      )
+      .bind(done.id, translatedAt - 1000, translatedAt)
+      .run();
+    const rows = await backlogs();
+    expect(rows.translation).toMatchObject({
+      pending: 0,
+      oldestPendingAt: null,
+      lastProgressAt: new Date(translatedAt).toISOString(),
+    });
+  });
+
+  it("自動のタグ付け：判定し直しを終えると判定し直しが、判定待ちの行を減らすと判定が進む", async () => {
+    const platform = admin();
+    expect(
+      (await requestApp(platform, "/api/v1/tags", { method: "POST", json: { name: "Rust" } }))
+        .status,
+    ).toBe(201);
+    const feed = await subscribeFeed(platform, {});
+    const article = await seedArticle(platform, { feedId: feed.id });
+    // 判定し直しは、版を上げてから 1 分たってから動く
+    await testDb.exec(`UPDATE tag_judging SET revised_at = ${Date.now() - 2 * 60_000}`);
+    await runJob(platform, { type: "rejudge-tags", userId: TEST_USER.id });
+    let rows = await backlogs();
+    expect(rows["tag-rejudge"]?.pending).toBe(0);
+    expect(rows["tag-rejudge"]?.lastProgressAt).not.toBeNull();
+
+    // ベクトルが今の版になってから、判定待ちの行を判定の仕事が減らす
+    await testDb
+      .prepare("INSERT INTO tag_judge_queue (user_id, article_id) VALUES (?, ?)")
+      .bind(TEST_USER.id, article.id)
+      .run();
+    expect((await backlogs())["tag-judge"]?.pending).toBe(1);
+    await runJob(platform, { type: "judge-tags", userId: TEST_USER.id });
+    rows = await backlogs();
+    expect(rows["tag-judge"]?.pending).toBe(0);
+    expect(rows["tag-judge"]?.lastProgressAt).not.toBeNull();
+  });
+
+  it("最後に進んだ時刻を書けなくても、仕事は進める", async () => {
+    const warnings = vi.spyOn(console, "warn").mockImplementation(() => {});
+    await testDb.exec("INSERT INTO content_sizes (key, bytes) VALUES ('feed/unmeasured-3', NULL)");
+    const hook = statementHook(/insert into backlog_progress/i, async () => {
+      throw new Error("disk is full");
+    });
+    await measureExistingContents(admin({ db: hook.db }));
+    expect(hook.fired()).toBe(true);
+    const rows = await backlogs();
+    expect(rows["storage-measure"]).toMatchObject({ pending: 0, lastProgressAt: null });
+    expect(warnings).toHaveBeenCalledWith("could not record backlog progress", expect.anything());
+    warnings.mockRestore();
   });
 
   it("保存容量の集計：大きさを測っていない本文を数え、測ると進む", async () => {

@@ -1,5 +1,4 @@
 import { eq } from "drizzle-orm";
-import { recordBacklogProgress } from "../db/backlogs";
 import { getPageContent } from "../db/page-contents";
 import { articles } from "../db/schema";
 import { configureStorage, readStorageUsage } from "../db/storage";
@@ -203,8 +202,6 @@ export async function maintainTranslations(platform: MaintainPlatform): Promise<
   );
   // 結果を先に書く（送るところで落ちても、返った訳文を書き損ねない）
   const written = await checkBatches(platform, translator);
-  // 結果を書いた記事があれば、翻訳が進んだと記録する（docs/decisions/system-status.md の 2）
-  if (written > 0) await recordBacklogProgress(platform.db, "translation");
   const sent = await sendBatch(platform, translator);
   return { reverted: reverted.length, spread, decided: decided.length, written, sent };
 }
