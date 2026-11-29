@@ -1,0 +1,33 @@
+// Claude Code の hooks が共通で使うもの。hook は標準入力に JSON を受け取る
+// （https://docs.claude.com/en/docs/claude-code/hooks ）
+import { existsSync, readFileSync } from "node:fs";
+import { dirname, join, relative, sep } from "node:path";
+
+export function readInput() {
+  return JSON.parse(readFileSync(0, "utf8"));
+}
+
+// 編集したファイルを含むリポジトリの直下を探す。Claude Code が作る worktree
+// （.claude/worktrees/ の下）で編集したときも、その worktree の直下を返す
+export function findRoot(filePath) {
+  let directory = dirname(filePath);
+  for (;;) {
+    if (existsSync(join(directory, "AGENTS.md")) && existsSync(join(directory, "biome.json"))) {
+      return directory;
+    }
+    const parent = dirname(directory);
+    if (parent === directory) return undefined;
+    directory = parent;
+  }
+}
+
+// 編集したファイルを、リポジトリの直下からの「/」区切りのパスにする。リポジトリの外なら undefined
+export function locate(input) {
+  const filePath = input.tool_input?.file_path;
+  if (typeof filePath !== "string") return undefined;
+  const root = findRoot(filePath);
+  if (root === undefined) return undefined;
+  const path = relative(root, filePath).split(sep).join("/");
+  if (path.startsWith("../")) return undefined;
+  return { root, filePath, path };
+}
