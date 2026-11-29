@@ -221,6 +221,30 @@ describe("積み残しを報告する口（docs/decisions/system-status.md の 2
     expect(rows["article-search"]?.pending).toBe(1);
   });
 
+  it("検索の索引：1 件入れたあとの記事で失敗しても、入れた分は進んだと記録する", async () => {
+    const platform = admin();
+    await insertFeed(platform.db, { id: "feed", url: "https://example.com/feed", now: new Date() });
+    await seedArticle(platform, { feedId: "feed" });
+    await seedArticle(platform, { feedId: "feed" });
+    let calls = 0;
+    const failing = admin({
+      articleSearch: {
+        ...platform.articleSearch,
+        async store(input) {
+          calls++;
+          if (calls === 2) throw new Error("disk I/O error");
+          return platform.articleSearch.store(input);
+        },
+      },
+    });
+    await expect(runJob(failing, { type: "index-article-search" })).rejects.toThrow(
+      "disk I/O error",
+    );
+    const rows = await backlogs();
+    expect(rows["article-search"]?.pending).toBe(1);
+    expect(rows["article-search"]?.lastProgressAt).not.toBeNull();
+  });
+
   it("記事の解析：窓の中の待ちは新しい記事、窓より古い待ちは遡及に数え、解析を書くとそれぞれ進む", async () => {
     const platform = admin();
     await insertFeed(platform.db, { id: "feed", url: "https://example.com/feed", now: new Date() });

@@ -13,37 +13,45 @@ export async function indexArticleSearch(
   const { articleSearch, db } = platform;
   await configureStorage(db, platform.retentionConfig.maxBytes);
   let stored = 0;
-  for (const row of await articleSearch.pending(SEARCH_INDEX_BATCH_SIZE)) {
-    let body = row.pageHtml;
-    if (body === null && row.contentKey !== null) {
-      try {
-        body = await platform.content.get(row.contentKey);
-      } catch (error) {
-        console.warn("could not read article search input", { articleId: row.articleId, error });
+  try {
+    for (const row of await articleSearch.pending(SEARCH_INDEX_BATCH_SIZE)) {
+      let body = row.pageHtml;
+      if (body === null && row.contentKey !== null) {
+        try {
+          body = await platform.content.get(row.contentKey);
+        } catch (error) {
+          console.warn("could not read article search input", { articleId: row.articleId, error });
+        }
+        if (body === null) {
+          await articleSearch.retry(row);
+          continue;
+        }
       }
-      if (body === null) {
+      const content = [
+        row.title,
+        row.summary,
+        htmlToText(body ?? undefined, MAX_SEARCH_TEXT_LENGTH),
+      ]
+        .filter(Boolean)
+        .join("\n");
+      // 文字列と trigram 索引、行の大きさの見積もり。
+      const bytes = 512 + encoder.encode(content).length * 8;
+      if (
+        await articleSearch.store({
+          articleId: row.articleId,
+          revision: row.revision,
+          content,
+          bytes,
+        })
+      ) {
+        stored++;
+      } else {
         await articleSearch.retry(row);
-        continue;
       }
     }
-    const content = [row.title, row.summary, htmlToText(body ?? undefined, MAX_SEARCH_TEXT_LENGTH)]
-      .filter(Boolean)
-      .join("\n");
-    // 文字列と trigram 索引、行の大きさの見積もり。
-    const bytes = 512 + encoder.encode(content).length * 8;
-    if (
-      await articleSearch.store({
-        articleId: row.articleId,
-        revision: row.revision,
-        content,
-        bytes,
-      })
-    ) {
-      stored++;
-    } else {
-      await articleSearch.retry(row);
-    }
+  } finally {
+    // 索引に入れた記事があれば、検索の索引が進んだと記録する（docs/decisions/system-status.md の 2）。
+    // 保存は記事ごとに確定するので、途中で落ちても、それまでに入れた分を記録する
+    if (stored > 0) await recordBacklogProgress(db, "article-search");
   }
-  // 索引に入れた記事があれば、検索の索引が進んだと記録する（docs/decisions/system-status.md の 2）
-  if (stored > 0) await recordBacklogProgress(db, "article-search");
 }
