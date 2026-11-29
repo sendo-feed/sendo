@@ -62,8 +62,10 @@ if (extname(path) === ".rs" && before !== undefined) {
     notes.push(`rustfmt を動かせなかったので、整形していない（${result.error.message}）`);
   } else if (result.status !== 0) {
     errors.push(`rustfmt のエラー（${path}）:\n${result.stderr}`.trimEnd());
-  } else if (result.stdout !== before) {
-    writeFileSync(filePath, result.stdout);
+  } else if (result.stdout !== before && (result.stdout !== "" || before === "")) {
+    // rustfmt が動いている間に、ほかのもの（エディタ、並んで動くエージェント）が書き換えていたら、上書きしない
+    if (readFileSync(filePath, "utf8") === before) writeFileSync(filePath, result.stdout);
+    else notes.push(`${path} は整形の途中でほかから書き換えられたので、整形していない`);
   }
 }
 

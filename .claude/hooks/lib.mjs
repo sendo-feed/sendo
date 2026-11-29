@@ -11,13 +11,16 @@ function isSendoRoot(directory) {
   try {
     return JSON.parse(readFileSync(join(directory, "package.json"), "utf8")).name === "sendo";
   } catch {
-    return false;
+    // 編集の途中で package.json が壊れていても、hook を止めない（壊れた package.json 自身の
+    // Biome のエラーも返したいため）。sendo の直下にあるファイルで見分ける
+    return existsSync(join(directory, "AGENTS.md")) && existsSync(join(directory, "biome.json"));
   }
 }
 
 // 編集したファイルを含む sendo のリポジトリの直下を探す。Claude Code が作る worktree
 // （.claude/worktrees/ の下）で編集したときも、その worktree の直下を返す。
-// 隣の sendo-reader のような、ほかのリポジトリのファイルでは undefined
+// 隣の sendo-reader のような、ほかのリポジトリのファイルでは undefined。
+// いちばん近い package.json で探すのを止めるので、直下より下に package.json を置くと、その下は対象外になる
 export function findRoot(filePath) {
   let directory = dirname(filePath);
   for (;;) {

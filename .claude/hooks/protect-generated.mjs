@@ -5,7 +5,8 @@ import { locate, readInput } from "./lib.mjs";
 
 // main に入ったマイグレーションは、もう当たった DB がある。直しても当たり直さないので、新しいマイグレーションで直す。
 // まだ main にないものは通す。トリガーのように drizzle-kit が扱わないものは、
-// drizzle-kit generate --custom で作った枠に手で書くため（migrations/0001_seq_floor_triggers.sql など）
+// drizzle-kit generate --custom で作った枠に手で書くため（migrations/0001_seq_floor_triggers.sql など）。
+// git がない、main を fetch していないなどで判定できないときは通す（最後は CI のマイグレーションの検査が守る）
 function isInMain(root, path) {
   return ["origin/main", "main"].some(
     (ref) => spawnSync("git", ["cat-file", "-e", `${ref}:${path}`], { cwd: root }).status === 0,
