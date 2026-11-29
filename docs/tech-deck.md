@@ -120,7 +120,8 @@ flowchart LR
 ```text
 sendo/
 ├── .claude/
-│   ├── settings.json          # 推奨プラグイン
+│   ├── settings.json          # hooks の登録（共有の設定）
+│   ├── hooks/                 # 編集したファイルの整形、生成物の保護
 │   └── skills/                # Sendo 独自の規約
 ├── .github/workflows/         # CI とイメージの作成（GHCR。decisions/container.md）
 ├── docs/
