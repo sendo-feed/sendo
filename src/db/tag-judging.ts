@@ -271,6 +271,7 @@ export type RejudgeRow = {
   articleId: string;
   /** 記事の元のタイトル（訳したタイトルではない。2） */
   title: string | null;
+  candidateGeneration: string | null;
   embeddingRevision: number | null;
   embedding: Uint8Array | null;
 };
@@ -286,7 +287,8 @@ export async function readRejudgePage(
     : sql``;
   const rows = await db.all<RejudgeRow>(sql`
     select ua.created_at as "createdAt", ua.article_id as "articleId", a.title,
-      x.embedding_revision as "embeddingRevision", x.embedding
+      x.candidate_generation as "candidateGeneration", x.embedding_revision as "embeddingRevision",
+      x.embedding
     from user_articles ua
     left join articles a on a.id = ua.article_id
     left join article_analyses x on x.article_id = ua.article_id
@@ -319,20 +321,41 @@ export function readArticleTagStates(
   `);
 }
 
-/** 自動の書き込みの確かめ（2）。タグが有効で本人のもの、記事が本人の受信箱にある、版が読んだときのまま */
+/**
+ * 判定に使った記事の解析の状態（2）。書く文の中で、解析の行の埋め込みの版と候補の世代が読んだときのままか確かめる
+ * （判定のあいだに解析し直されたら書かない。解析し直した記事は、トリガーが判定待ちの表に積み直している。5）
+ */
+export type JudgedAnalysis = {
+  embeddingRevision: number | null;
+  candidateGeneration: string | null;
+};
+
+/**
+ * 自動の書き込みの確かめ（2）。タグが有効で本人のもの、記事が本人の受信箱にある、版が読んだときのまま。analysis
+ * を渡したら、記事の解析の行が読んだときのままであることも確かめる
+ */
 function autoWriteAllowed(input: {
   userId: string;
   tagId: SQL | string;
   articleId: string;
   revision: number;
+  analysis?: JudgedAnalysis | undefined;
 }) {
+  const sameAnalysis = input.analysis
+    ? sql` and exists (
+      select 1 from article_analyses x
+      where x.article_id = ${input.articleId}
+        and x.embedding_revision is ${input.analysis.embeddingRevision}
+        and x.candidate_generation is ${input.analysis.candidateGeneration}
+    )`
+    : sql``;
   return sql`exists (
       select 1 from tags t
       where t.id = ${input.tagId} and t.user_id = ${input.userId} and t.deleted_at is null
     ) and exists (
       select 1 from user_articles ua
       where ua.user_id = ${input.userId} and ua.article_id = ${input.articleId}
-    ) and ${sameRevision(input.userId, input.revision)}`;
+    ) and ${sameRevision(input.userId, input.revision)}${sameAnalysis}`;
 }
 
 /** 行を 1 つ作ったあとの使用量が、片付けの始まる 90% の手前に収まること（7。書く文の中で確かめる） */
@@ -351,7 +374,13 @@ const fitsAfterNewRow = (rowBytes: number) => sql`(
  */
 export async function attachAutoTag(
   db: Database,
-  input: { userId: string; tagId: string; articleId: string; revision: number },
+  input: {
+    userId: string;
+    tagId: string;
+    articleId: string;
+    revision: number;
+    analysis?: JudgedAnalysis;
+  },
 ): Promise<"written" | "present" | "not_written"> {
   const revived = await getRow<{ id: string }>(
     db,
@@ -389,7 +418,13 @@ export async function attachAutoTag(
  */
 export async function detachAutoTags(
   db: Database,
-  input: { userId: string; articleId: string; revision: number; tagId?: string },
+  input: {
+    userId: string;
+    articleId: string;
+    revision: number;
+    tagId?: string;
+    analysis?: JudgedAnalysis;
+  },
 ): Promise<number> {
   const rows = await db.all<{ id: string }>(sql`
     update article_tags set deleted_at = ${DB_NOW_MS}, seq = ${nextSeq(articleTags)}
@@ -552,6 +587,7 @@ export type JudgeQueueRow = {
   articleId: string;
   /** 記事の元のタイトル（2） */
   title: string | null;
+  candidateGeneration: string | null;
   embeddingRevision: number | null;
   embedding: Uint8Array | null;
 };
@@ -562,7 +598,8 @@ export async function readJudgeQueue(
   input: { userId: string; limit: number },
 ): Promise<JudgeQueueRow[]> {
   const rows = await db.all<JudgeQueueRow>(sql`
-    select q.id, q.article_id as "articleId", a.title, x.embedding_revision as "embeddingRevision", x.embedding
+    select q.id, q.article_id as "articleId", a.title, x.candidate_generation as "candidateGeneration",
+      x.embedding_revision as "embeddingRevision", x.embedding
     from tag_judge_queue q
     left join articles a on a.id = q.article_id
     left join article_analyses x on x.article_id = q.article_id
@@ -672,6 +709,7 @@ export async function writeSimilarity(
     revision: number;
     similarity: number;
     exists: boolean;
+    analysis?: JudgedAnalysis;
   },
 ): Promise<"written" | "present" | "not_written"> {
   if (input.exists) {
@@ -707,7 +745,13 @@ export async function writeSimilarity(
  */
 export async function deleteSimilarities(
   db: Database,
-  input: { userId: string; articleId: string; revision: number; tagId?: string },
+  input: {
+    userId: string;
+    articleId: string;
+    revision: number;
+    tagId?: string;
+    analysis?: JudgedAnalysis;
+  },
 ): Promise<void> {
   await db.run(sql`
     delete from tag_similarities

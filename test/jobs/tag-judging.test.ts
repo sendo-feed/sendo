@@ -2491,6 +2491,32 @@ describe("記事にタグの語があれば加点して付ける（#473）", () 
     expect(await t.autoTitles(rust)).not.toContain("later-word");
   });
 
+  it("判定し直しが書く直前に記事の候補が作り直され（語がなくなった）、判定の仕事が先に済んでも、古い候補の鍵では付けない", async () => {
+    const t = await setup();
+    withCandidates(t, { "later-word": ["rust"] });
+    await t.feed(standardArticles());
+    // 判定し直しは新しい記事から進むので、最後に取り込んだ later-word を最初に書く
+    await t.feed([{ title: "later-word", embedding: near(0, 940) }]);
+    const rust = await t.tag("Rust");
+    const later = await t.articleId("later-word");
+    t.takeJudges();
+    const hook = statementHook(/insert into article_tags/i, async () => {
+      // 候補を作り直して語がなくなり、判定待ちに積まれた行を、判定の仕事が新しい候補の鍵で先に判定する
+      withCandidates(t, { "later-word": ["other"] });
+      t.articleAnalysis.candidateRevision = 2;
+      await runJob(t.platform, { type: "analyze-articles", articleIds: [later] });
+      for (const job of t.takeJudges()) await runJob(t.platform, job);
+    });
+    await t.rejudge({ ...t.platform, db: hook.db });
+    expect(hook.fired()).toBe(true);
+    expect(await t.autoTitles(rust)).not.toContain("later-word");
+    // 止まった判定し直しは、拾い直すと新しい候補の鍵で判定し終える
+    await t.rejudge();
+    expect(await t.autoTitles(rust)).not.toContain("later-word");
+    expect(await t.autoTitles(rust)).toEqual(rustTitles);
+    expect(await t.state()).toMatchObject({ finished: 1 });
+  });
+
   it("今の世代でない候補の行（世代を書く前に落ちた解析が残したもの）の語では、加点しない", async () => {
     const t = await setup();
     withCandidates(t, {});

@@ -307,6 +307,7 @@ type JudgeRow = {
   articleId: string;
   /** 記事の元のタイトル（2） */
   title: string | null;
+  candidateGeneration: string | null;
   embeddingRevision: number | null;
   embedding: Uint8Array | null;
 };
@@ -367,10 +368,15 @@ async function judgeArticles(
       judged++;
       continue;
     }
+    // 判定に使った解析の状態。書く文の中で、読んだときのままか確かめる（2）
+    const analysis = {
+      embeddingRevision: row.embeddingRevision,
+      candidateGeneration: row.candidateGeneration,
+    };
     if (row.embedding === null) {
       // 今の版で解析済みで、埋め込みが入力が空・失敗：自動で付いた行に消した印を付け、類似度の行を消す
-      changed += await detachAutoTags(db, { userId, articleId: row.articleId, revision });
-      await deleteSimilarities(db, { userId, articleId: row.articleId, revision });
+      changed += await detachAutoTags(db, { userId, articleId: row.articleId, revision, analysis });
+      await deleteSimilarities(db, { userId, articleId: row.articleId, revision, analysis });
       judged++;
       continue;
     }
@@ -394,6 +400,7 @@ async function judgeArticles(
           tagId: tag.id,
           articleId: row.articleId,
           revision,
+          analysis,
         });
         if (written === "written") changed++;
         // present：消した印のない行がすでにある（判定し直しと判定の仕事が重なって相手が先に付けたか、利用者が
@@ -407,6 +414,7 @@ async function judgeArticles(
           articleId: row.articleId,
           revision,
           tagId: tag.id,
+          analysis,
         });
       }
       // 類似度：組の合計が保存の係数以上なら書き（値が変わらなければ書かない）、下回れば消す（3）。統計が
@@ -422,12 +430,19 @@ async function judgeArticles(
             revision,
             similarity,
             exists: saved !== undefined,
+            analysis,
           });
           // 書けなかった：記事のタグと同じく、この記事で止める（7）
           if (written === "not_written") return { changed, judged, stopped: true };
         }
       } else if (saved !== undefined) {
-        await deleteSimilarities(db, { userId, articleId: row.articleId, revision, tagId: tag.id });
+        await deleteSimilarities(db, {
+          userId,
+          articleId: row.articleId,
+          revision,
+          tagId: tag.id,
+          analysis,
+        });
       }
     }
     judged++;
