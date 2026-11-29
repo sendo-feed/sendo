@@ -33,6 +33,7 @@ Sendo のサーバー本体。REST API、MCP、フィードの取得ジョブを
   - Rust の処理（`pageContent`、`languageDetection`、`articleAnalysis`）は `Platform` の必須の項目。読み込めなければ起動しない（docs/decisions/container.md の 2）
   - 埋め込みのモデルのファイルは `main.ts` が読み、バイト列を Rust に渡す（`EMBEDDING_MODEL_DIR`。既定はイメージの `models/potion-multilingual-128m`）。モデルの版を上げるときは、固定ファイルの SHA-256 と、変換したファイルの SHA-256 を両方直す
   - Rust のネイティブのモジュールを読み込むのは `src/platform/node/native.ts` だけ
+  - 主の接続（`database.ts`）は、決まった数の文ごとにイベントループに戻る（`STATEMENTS_PER_YIELD`）。libsql は文を同期で動かすので、戻らないと、使い終わった文のネイティブの領域が解放されずに積み上がる（sendo-feed/sendo#469）。文を続けて流す処理の中で、自分で戻らなくてよい
   - 重い読み取り（1 回で数百 ms を超える集計）は `platform.heavyRead` で流す（docs/decisions/container.md の 5）。実装の `heavy-read.ts` は、別のスレッドを 1 本持ち、書けない接続で 1 つずつ流す。書く接続は主のスレッドの 1 本だけ
 - 機能のディレクトリ（`api/`、`fetcher/`、`jobs/` など）は `docs/tech-deck.md` の「6. ディレクトリ構成」に従う
 - `src/api/`：REST API。入力は zod のスキーマで検証し、OpenAPI の定義も同じスキーマから作る
