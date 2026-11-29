@@ -1,0 +1,335 @@
+/**
+ * 管理者だけが読める API（docs/decisions/system-status.md の 5、6）。裏の仕事の実行状況を返す。
+ *
+ * 管理者は、ユーザーのうち、メールが ADMIN_EMAILS にある人。管理者でなければ 403（admin_required）。
+ * 合計の数と、対象を除いた実行の記録だけを返し、誰のものかが分かる中身（ユーザーの ID やメール、記事、
+ * フィードの URL、仕事の対象、失敗のメッセージ）は出さない。状態を変える API は持たない
+ */
+import { createRoute, OpenAPIHono, z } from "@hono/zod-openapi";
+import type { MiddlewareHandler } from "hono";
+import { JOB_RUN_RESULTS, type User } from "../db/schema";
+import {
+  countJobQueue,
+  decodeJobRunCursor,
+  encodeJobRunCursor,
+  type JobQueueTypeCounts,
+  listJobRuns,
+  summarizeJobRuns,
+} from "../db/system-status";
+import type { AuthConfig, Platform } from "../platform";
+import type { AuthVariables } from "./auth";
+import { defaultHook } from "./hook";
+import { ErrorSchema, errorBody } from "./schemas";
+
+/** 管理者か。メールは小文字にそろえてある（users.email と ADMIN_EMAILS） */
+export function isAdmin(auth: AuthConfig, user: Pick<User, "email">): boolean {
+  return auth.adminEmails.has(user.email);
+}
+
+/** 管理者でなければ 403 を返すミドルウェア。認証のミドルウェアのあとに置く */
+function requireAdmin(platform: Platform): MiddlewareHandler<{ Variables: AuthVariables }> {
+  return async (c, next) => {
+    if (!isAdmin(platform.auth, c.get("user"))) {
+      return c.json(errorBody("admin_required", "this API is only for administrators"), 403);
+    }
+    await next();
+    return undefined;
+  };
+}
+
+/** 重い読み取りで集めた値を使い回す長さ（決定の 6） */
+export const STATUS_CACHE_MS = 15 * 1000;
+
+/** 実行の記録の一覧で、1 回に返す行の数の既定と上限 */
+export const JOB_RUN_PAGE_DEFAULT = 50;
+export const JOB_RUN_PAGE_MAX = 200;
+
+/** 集計の区切り */
+const BUCKETS = { "10m": 10 * 60 * 1000, "1h": 60 * 60 * 1000, "1d": 24 * 60 * 60 * 1000 } as const;
+type Bucket = keyof typeof BUCKETS;
+
+/** 集計で返す区切りの数の上限（10 分の区切りで 2 週間ほど） */
+export const MAX_SUMMARY_BUCKETS = 2016;
+
+const adminRequired = {
+  description: "管理者でない（ADMIN_EMAILS にメールがない）",
+  content: { "application/json": { schema: ErrorSchema } },
+} as const;
+
+const badRequest = {
+  description: "入力が正しくない",
+  content: { "application/json": { schema: ErrorSchema } },
+} as const;
+
+const dateTime = z.iso.datetime();
+
+const JobQueueTypeSchema = z
+  .object({
+    type: z.string().openapi({ description: "仕事の種類。中身の読めない行は invalid" }),
+    unclaimedDue: z.int().nonnegative().openapi({
+      description: "取り出したことのない行のうち、時期の来たもの",
+    }),
+    oldestUnclaimedDueAt: dateTime.nullable().openapi({
+      description: "取り出したことのない、時期の来た行のうち、いちばん古い時期",
+    }),
+    unclaimedScheduled: z.int().nonnegative().openapi({
+      description: "取り出したことのない行のうち、時期の来ていないもの（時刻を指定して積んだ仕事）",
+    }),
+    claimedPending: z.int().nonnegative().openapi({
+      description:
+        "一度取り出した行のうち、時期の来ていないもの（借りの途中か、やり直しを待つもの）",
+    }),
+    claimedDue: z.int().nonnegative().openapi({
+      description:
+        "一度取り出した行のうち、時期の来たもの（借りの期限が切れたか、やり直しの時期が来たもの）",
+    }),
+  })
+  .openapi("AdminJobQueueType");
+
+const RunningJobSchema = z
+  .object({
+    type: z.string(),
+    attempt: z.int().positive().openapi({ description: "何回目か（取り出した回数）" }),
+    startedAt: dateTime,
+  })
+  .openapi("AdminRunningJob");
+
+const statusRoute = createRoute({
+  method: "get",
+  path: "/admin/status",
+  summary: "裏の仕事の今の状態（管理者だけ）",
+  description:
+    "ジョブの表の種類ごとの数（行のない種類は返さない）と、今動いている仕事。ジョブの表の数は、集め終えてから 15 秒使い回し、collectedAt に数えた時刻を返す。今動いている仕事は求めのたびに読む。",
+  responses: {
+    200: {
+      description: "今の状態",
+      content: {
+        "application/json": {
+          schema: z.object({
+            collectedAt: dateTime,
+            jobQueue: z.array(JobQueueTypeSchema),
+            running: z.array(RunningJobSchema),
+          }),
+        },
+      },
+    },
+    403: adminRequired,
+  },
+});
+
+const JobRunSchema = z
+  .object({
+    id: z.string(),
+    jobId: z.string().openapi({
+      description:
+        "ジョブの表の行の ID（積んだときの乱数で、対象を表さない）。jobId で絞ると同じ仕事のすべての回が並び、記録のない回は途中で落ちたか、記録を書けなかった回",
+    }),
+    type: z.string(),
+    attempt: z.int().positive(),
+    result: z.enum(JOB_RUN_RESULTS),
+    errorKind: z.string().nullable().openapi({
+      description: "失敗の種類（例外の code か名前。分からなければ unknown）。成功なら null",
+    }),
+    startedAt: dateTime,
+    finishedAt: dateTime,
+  })
+  .openapi("AdminJobRun");
+
+const jobRunsRoute = createRoute({
+  method: "get",
+  path: "/admin/job-runs",
+  summary: "仕事の実行の記録（管理者だけ）",
+  description: "新しい順（終えた時刻の降順）に返す。次のページがあれば nextCursor を返す。",
+  request: {
+    query: z.object({
+      type: z.string().min(1).max(64).optional(),
+      result: z.enum(JOB_RUN_RESULTS).optional(),
+      jobId: z.string().min(1).max(64).optional(),
+      since: z.iso.datetime({ offset: true }).optional().openapi({
+        description: "この時刻以後に終えたもの",
+      }),
+      until: z.iso.datetime({ offset: true }).optional().openapi({
+        description: "この時刻より前に終えたもの",
+      }),
+      cursor: z.string().max(128).optional().openapi({ description: "前の応答の nextCursor" }),
+      limit: z.coerce.number().int().min(1).max(JOB_RUN_PAGE_MAX).optional(),
+    }),
+  },
+  responses: {
+    200: {
+      description: "実行の記録",
+      content: {
+        "application/json": {
+          schema: z.object({ runs: z.array(JobRunSchema), nextCursor: z.string().nullable() }),
+        },
+      },
+    },
+    400: badRequest,
+    403: adminRequired,
+  },
+});
+
+const JobRunBucketSchema = z
+  .object({
+    start: dateTime.openapi({ description: "区切りの始まり（UTC の 0 時から数える）" }),
+    type: z.string(),
+    succeeded: z.int().nonnegative(),
+    retrying: z.int().nonnegative(),
+    gaveUp: z.int().nonnegative(),
+    totalDurationMs: z.int().nonnegative(),
+    maxDurationMs: z.int().nonnegative(),
+  })
+  .openapi("AdminJobRunBucket");
+
+const summaryRoute = createRoute({
+  method: "get",
+  path: "/admin/job-runs/summary",
+  summary: "仕事の実行の記録の集計（管理者だけ）",
+  description:
+    "[since, until) に終えた記録を、区切り × 種類ごとに数える。区切りは UNIX 時間の 0（UTC の 0 時）にそろえ、範囲の両端が区切りの途中なら、両端の区切りは範囲の中の記録だけを数える。記録のない区切りと種類は返さない。既定は直近 24 時間を 1 時間ごと。範囲にかかる区切りの数は 2,016 まで。",
+  request: {
+    query: z.object({
+      since: z.iso.datetime({ offset: true }).optional(),
+      until: z.iso.datetime({ offset: true }).optional(),
+      bucket: z.enum(Object.keys(BUCKETS) as [Bucket, ...Bucket[]]).optional(),
+    }),
+  },
+  responses: {
+    200: {
+      description: "集計",
+      content: {
+        "application/json": {
+          schema: z.object({
+            since: dateTime,
+            until: dateTime,
+            bucket: z.enum(Object.keys(BUCKETS) as [Bucket, ...Bucket[]]),
+            buckets: z.array(JobRunBucketSchema),
+          }),
+        },
+      },
+    },
+    400: badRequest,
+    403: adminRequired,
+  },
+});
+
+type CollectedStatus = { at: Date; jobQueue: JobQueueTypeCounts[] };
+
+/**
+ * 重い読み取りで集めた値の使い回し（決定の 6）。集めている途中は、同じ集計を待たせて 1 回にまとめる。
+ * 15 秒は集め終えた時刻から数える。アプリを組み立て直しても使い回せるよう、Platform ごとに持つ
+ */
+const statusCaches = new WeakMap<
+  Platform,
+  { value: Promise<CollectedStatus>; settledAt: number | null }
+>();
+
+function collectStatus(platform: Platform): Promise<CollectedStatus> {
+  const cached = statusCaches.get(platform);
+  if (
+    cached !== undefined &&
+    (cached.settledAt === null || platform.now().getTime() - cached.settledAt < STATUS_CACHE_MS)
+  ) {
+    return cached.value;
+  }
+  const at = platform.now();
+  const entry: { value: Promise<CollectedStatus>; settledAt: number | null } = {
+    value: countJobQueue(platform.heavyRead, at).then((jobQueue) => {
+      entry.settledAt = platform.now().getTime();
+      return { at, jobQueue };
+    }),
+    settledAt: null,
+  };
+  statusCaches.set(platform, entry);
+  // 失敗したものは使い回さない
+  entry.value.catch(() => {
+    if (statusCaches.get(platform) === entry) statusCaches.delete(platform);
+  });
+  return entry.value;
+}
+
+export function adminApi(platform: Platform) {
+  const app = new OpenAPIHono<{ Variables: AuthVariables }>({ defaultHook });
+  app.use("/admin/*", requireAdmin(platform));
+  return app
+    .openapi(statusRoute, async (c) => {
+      const { at, jobQueue } = await collectStatus(platform);
+      return c.json(
+        {
+          collectedAt: at.toISOString(),
+          jobQueue: jobQueue.map((row) => ({
+            ...row,
+            oldestUnclaimedDueAt: row.oldestUnclaimedDueAt?.toISOString() ?? null,
+          })),
+          running: platform.jobs.running().map((job) => ({
+            type: job.type,
+            attempt: job.attempt,
+            startedAt: job.startedAt.toISOString(),
+          })),
+        },
+        200,
+      );
+    })
+    .openapi(jobRunsRoute, async (c) => {
+      const query = c.req.valid("query");
+      const cursor = query.cursor === undefined ? undefined : decodeJobRunCursor(query.cursor);
+      if (cursor === null) return c.json(errorBody("invalid_cursor", "cursor is invalid"), 400);
+      const { runs, next } = await listJobRuns(platform.db, {
+        type: query.type,
+        result: query.result,
+        jobId: query.jobId,
+        since: query.since === undefined ? undefined : new Date(query.since),
+        until: query.until === undefined ? undefined : new Date(query.until),
+        cursor,
+        limit: query.limit ?? JOB_RUN_PAGE_DEFAULT,
+      });
+      return c.json(
+        {
+          runs: runs.map((run) => ({
+            id: run.id,
+            jobId: run.jobId,
+            type: run.type,
+            attempt: run.attempt,
+            result: run.result,
+            errorKind: run.errorKind,
+            startedAt: run.startedAt.toISOString(),
+            finishedAt: run.finishedAt.toISOString(),
+          })),
+          nextCursor: next === null ? null : encodeJobRunCursor(next),
+        },
+        200,
+      );
+    })
+    .openapi(summaryRoute, async (c) => {
+      const query = c.req.valid("query");
+      const bucket = query.bucket ?? "1h";
+      const bucketMs = BUCKETS[bucket];
+      const until = query.until === undefined ? platform.now() : new Date(query.until);
+      const since =
+        query.since === undefined
+          ? new Date(until.getTime() - 24 * 60 * 60 * 1000)
+          : new Date(query.since);
+      if (since.getTime() >= until.getTime()) {
+        return c.json(errorBody("invalid_request", "since must be before until"), 400);
+      }
+      // 区切りは UNIX 時間の 0 にそろえるので、範囲の両端が区切りの途中なら、両端の区切りも数える
+      const buckets =
+        Math.floor((until.getTime() - 1) / bucketMs) - Math.floor(since.getTime() / bucketMs) + 1;
+      if (buckets > MAX_SUMMARY_BUCKETS) {
+        return c.json(
+          errorBody("invalid_request", `too many buckets; at most ${MAX_SUMMARY_BUCKETS}`),
+          400,
+        );
+      }
+      const rows = await summarizeJobRuns(platform.heavyRead, { since, until, bucketMs });
+      return c.json(
+        {
+          since: since.toISOString(),
+          until: until.toISOString(),
+          bucket,
+          buckets: rows.map((row) => ({ ...row, start: row.start.toISOString() })),
+        },
+        200,
+      );
+    });
+}

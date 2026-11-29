@@ -2,6 +2,7 @@ import { createRoute, OpenAPIHono, z } from "@hono/zod-openapi";
 import { MCP_ICON_PATH, MCP_ICON_PNG, MCP_ICON_TYPE } from "../mcp/icon";
 import type { Platform } from "../platform";
 import { activityApi } from "./activity";
+import { adminApi } from "./admin";
 import { articleTagsApi } from "./article-tags";
 import { articlesApi } from "./articles";
 import { authenticate, SESSION_COOKIE } from "./auth";
@@ -88,7 +89,7 @@ export function createApi(platform: Platform) {
   protectedApi.use("*", authenticate(platform));
   // 状態を変えるリクエストが成功したら、通知の接続に知らせる（docs/decisions/sync.md の 9）
   protectedApi.use("*", notifyChanges(platform));
-  protectedApi.route("/", meApi());
+  protectedApi.route("/", meApi(platform));
   protectedApi.route("/", discordApi(platform));
   protectedApi.route("/", feedsApi(platform));
   protectedApi.route("/", articlesApi(platform));
@@ -107,6 +108,8 @@ export function createApi(platform: Platform) {
   protectedApi.route("/", syncApi(platform));
   protectedApi.route("/", tokensApi(platform));
   protectedApi.route("/", oauthApi(platform));
+  // 管理者だけが読める API（docs/decisions/system-status.md の 6）
+  protectedApi.route("/", adminApi(platform));
 
   api.route("/", protectedApi);
   return api;

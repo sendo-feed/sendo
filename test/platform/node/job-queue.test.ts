@@ -1,7 +1,8 @@
 import { inspect } from "node:util";
 import { sql } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { jobQueue } from "../../../src/db/schema";
+import { jobQueue, jobRuns } from "../../../src/db/schema";
+import { recordJobRun } from "../../../src/db/system-status";
 import type { Job } from "../../../src/jobs/job";
 import {
   createSqliteJobQueue,
@@ -10,7 +11,8 @@ import {
   RETRY_DELAY_MS,
   type SqliteJobQueue,
 } from "../../../src/platform/node/job-queue";
-import { openTestDatabase } from "../../db";
+import { openTestDatabase, testDb } from "../../db";
+import { statementHook } from "../../helpers";
 
 const FETCH: Job = { type: "fetch-feed", feedId: "feed-1" };
 const CLEAN_UP: Job = { type: "clean-up" };
@@ -146,6 +148,223 @@ describe("仕事の表", () => {
       const seen: string[] = [];
       expect(await queue.runDue(async (job) => void seen.push(job.type))).toBe(3);
       expect(seen.sort()).toEqual(["backfill-article-analyses", "clean-up", "fetch-feed"]);
+    });
+  });
+
+  describe("実行の記録（docs/decisions/system-status.md の 1）", () => {
+    const runs = () =>
+      database.db.select().from(jobRuns).orderBy(jobRuns.finishedAt, jobRuns.attempt).all();
+
+    it("成功した仕事は、種類・何回目か・始めた時刻と終えた時刻を succeeded で 1 行残す", async () => {
+      await queue.enqueue([FETCH]);
+      const [row] = await rows();
+      const started = clock;
+      expect(
+        await queue.runDue(async () => {
+          // 動いている間は、今動いている仕事として見え、まだ記録はない
+          expect(queue.running()).toEqual([{ type: "fetch-feed", attempt: 1, startedAt: started }]);
+          expect(await runs()).toEqual([]);
+          advance(1500);
+        }),
+      ).toBe(1);
+
+      expect(await runs()).toEqual([
+        {
+          id: expect.any(String),
+          jobId: row?.id,
+          type: "fetch-feed",
+          attempt: 1,
+          result: "succeeded",
+          errorKind: null,
+          startedAt: started,
+          finishedAt: new Date(started.getTime() + 1500),
+        },
+      ]);
+      expect(queue.running()).toEqual([]);
+      // 仕事の対象（フィードの ID）は残さない
+      expect(JSON.stringify(await runs())).not.toContain("feed-1");
+    });
+
+    it("失敗してやり直す回は retrying、上限の回は gave_up にし、失敗の種類だけを残す", async () => {
+      vi.spyOn(console, "error").mockImplementation(() => {});
+      const secret = `secret-${crypto.randomUUID()}`;
+      const failing = async () => {
+        throw Object.assign(new Error(`failed for ${secret}`), { code: "SQLITE_BUSY" });
+      };
+      await queue.enqueue([FETCH]);
+      for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+        expect(await queue.runDue(failing)).toBe(1);
+        advance(RETRY_DELAY_MS);
+      }
+
+      expect(
+        (await runs()).map(({ attempt, result, errorKind }) => [attempt, result, errorKind]),
+      ).toEqual([
+        [1, "retrying", "SQLITE_BUSY"],
+        [2, "retrying", "SQLITE_BUSY"],
+        [3, "gave_up", "SQLITE_BUSY"],
+      ]);
+      expect(new Set((await runs()).map((run) => run.jobId)).size).toBe(1);
+      expect(JSON.stringify(await runs())).not.toContain(secret);
+      expect(await rows()).toEqual([]);
+    });
+
+    it("やり直して成功すれば、前の回の retrying に続けて succeeded を残す", async () => {
+      vi.spyOn(console, "error").mockImplementation(() => {});
+      await queue.enqueue([FETCH]);
+      await queue.runDue(async () => {
+        throw new TypeError("fetch failed");
+      });
+      advance(RETRY_DELAY_MS);
+      await queue.runDue(async () => {});
+
+      expect(
+        (await runs()).map(({ attempt, result, errorKind }) => [attempt, result, errorKind]),
+      ).toEqual([
+        [1, "retrying", "TypeError"],
+        [2, "succeeded", null],
+      ]);
+    });
+
+    it("取り出したまま落ちることが続いて動かさずに消した仕事は、lease_expired で諦めたと残す", async () => {
+      vi.spyOn(console, "error").mockImplementation(() => {});
+      await database.db
+        .insert(jobQueue)
+        .values({ id: "stuck", job: JSON.stringify(FETCH), attempts: MAX_ATTEMPTS, runAt: clock })
+        .run();
+      await queue.runDue(async () => {});
+
+      expect(await runs()).toEqual([
+        expect.objectContaining({
+          jobId: "stuck",
+          type: "fetch-feed",
+          attempt: MAX_ATTEMPTS + 1,
+          result: "gave_up",
+          errorKind: "lease_expired",
+          startedAt: clock,
+          finishedAt: clock,
+        }),
+      ]);
+    });
+
+    it("途中で落ちた回は記録がなく、同じ仕事の行の ID の次の回の記録だけが残る", async () => {
+      vi.spyOn(console, "error").mockImplementation(() => {});
+      await queue.enqueue([FETCH]);
+      void queue.runDue(() => new Promise<void>(() => {}));
+      await vi.waitFor(async () => expect((await rows())[0]?.attempts).toBe(1));
+
+      advance(LEASE_MS);
+      const fresh = createSqliteJobQueue(database.db, { now: () => clock });
+      await fresh.runDue(async () => {});
+      expect((await runs()).map(({ attempt, result }) => [attempt, result])).toEqual([
+        [2, "succeeded"],
+      ]);
+    });
+
+    it("中身の読めない仕事は、種類 invalid と invalid_job で諦めたと残す", async () => {
+      vi.spyOn(console, "error").mockImplementation(() => {});
+      await database.db
+        .insert(jobQueue)
+        .values({ id: "broken-json", job: "{", attempts: 0, runAt: clock })
+        .run();
+      await queue.runDue(async () => {});
+
+      expect(await runs()).toEqual([
+        expect.objectContaining({
+          jobId: "broken-json",
+          type: "invalid",
+          attempt: 1,
+          result: "gave_up",
+          errorKind: "invalid_job",
+          startedAt: clock,
+          finishedAt: clock,
+        }),
+      ]);
+    });
+
+    it("記録を書くのに失敗しても、仕事は成功として消す（やり直さない）", async () => {
+      const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+      await testDb.exec("DELETE FROM job_queue");
+      await testDb.exec("DELETE FROM job_runs");
+      const hook = statementHook(/insert into job_runs/i, async () => {
+        throw new Error("disk is full");
+      });
+      const hooked = createSqliteJobQueue(hook.db, { now: () => clock });
+      await hooked.enqueue([CLEAN_UP]);
+      const run = vi.fn(async () => {});
+
+      expect(await hooked.runDue(run)).toBe(1);
+      expect(hook.fired()).toBe(true);
+      expect(run).toHaveBeenCalledOnce();
+      expect(await testDb.prepare("SELECT count(*) AS n FROM job_queue").first()).toEqual({ n: 0 });
+      expect(await testDb.prepare("SELECT count(*) AS n FROM job_runs").first()).toEqual({ n: 0 });
+      expect(errors).toHaveBeenCalledWith("could not record a job run", expect.anything());
+      advance(RETRY_DELAY_MS);
+      expect(await hooked.runDue(run)).toBe(0);
+    });
+
+    it("同じプロセスで借りの期限が切れて取り出し直しても、両方が動いている仕事に見え、終わったほうだけ消える", async () => {
+      vi.spyOn(console, "error").mockImplementation(() => {});
+      // 本番と同じく start（取り出しのループ）で動かす。片付けの仕事は終わらせるまで止めておく
+      const finish: (() => void)[] = [];
+      queue.start((job) =>
+        job.type === "clean-up"
+          ? new Promise<void>((resolve) => {
+              finish.push(resolve);
+            })
+          : Promise.resolve(),
+      );
+      await queue.enqueue([CLEAN_UP]);
+      await vi.waitFor(() => expect(queue.running()).toHaveLength(1));
+
+      // 借りの期限を過ぎたところで、ループを起こす（積まれた知らせで起きる）
+      advance(LEASE_MS);
+      await queue.enqueue([{ type: "index-article-search" }]);
+      await vi.waitFor(() => expect(queue.running().map((job) => job.attempt)).toEqual([1, 2]));
+
+      finish[0]?.();
+      await vi.waitFor(() => expect(queue.running().map((job) => job.attempt)).toEqual([2]));
+      finish[1]?.();
+      await vi.waitFor(() => expect(queue.running()).toEqual([]));
+    });
+
+    it("やり直しの回で記録を書くのに失敗しても、やり直しの時刻へ送る", async () => {
+      vi.spyOn(console, "error").mockImplementation(() => {});
+      await testDb.exec("DELETE FROM job_queue");
+      await testDb.exec("DELETE FROM job_runs");
+      const hook = statementHook(/insert into job_runs/i, async () => {
+        throw new Error("disk is full");
+      });
+      const hooked = createSqliteJobQueue(hook.db, { now: () => clock });
+      await hooked.enqueue([CLEAN_UP]);
+      const failing = vi.fn(async () => {
+        throw new Error("boom");
+      });
+
+      expect(await hooked.runDue(failing)).toBe(1);
+      expect(hook.fired()).toBe(true);
+      expect(await testDb.prepare("SELECT attempts, run_at FROM job_queue").first()).toEqual({
+        attempts: 1,
+        run_at: clock.getTime() + RETRY_DELAY_MS,
+      });
+      advance(RETRY_DELAY_MS);
+      expect(await hooked.runDue(failing)).toBe(1);
+      expect(failing).toHaveBeenCalledTimes(2);
+    });
+
+    it("同じ仕事の行の同じ回は、二重に書いても 1 行だけ", async () => {
+      const run = {
+        jobId: "job-1",
+        type: "clean-up",
+        attempt: 1,
+        result: "succeeded" as const,
+        errorKind: null,
+        startedAt: clock,
+        finishedAt: clock,
+      };
+      await recordJobRun(database.db, run);
+      await recordJobRun(database.db, run);
+      expect(await runs()).toHaveLength(1);
     });
   });
 

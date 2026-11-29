@@ -18,6 +18,7 @@ import {
   type ArticleAnalysisResult,
   type ArticleAnalyzer,
   DEFAULT_FETCH_INTERVAL_MINUTES,
+  DEFAULT_JOB_RUN_RETENTION_DAYS,
   DEFAULT_STORAGE_LIMIT_MIB,
   type HeavyRead,
   type LanguageDetector,
@@ -214,6 +215,7 @@ export function createTestPlatform(overrides: Partial<Platform> = {}) {
     heavyRead: inThreadHeavyRead(db),
     articleSearch: createSqliteArticleSearch(db),
     jobs: {
+      running: () => [],
       async enqueueDueDiscordFetches() {
         return 0;
       },
@@ -226,9 +228,10 @@ export function createTestPlatform(overrides: Partial<Platform> = {}) {
       throw new Error("network access is not allowed in tests; pass a fake fetch");
     },
     now: () => new Date(),
-    auth: { allowedEmails: new Set(), google: undefined, oauth: undefined },
+    auth: { allowedEmails: new Set(), adminEmails: new Set(), google: undefined, oauth: undefined },
     fetchConfig: { intervalMs: DEFAULT_FETCH_INTERVAL_MINUTES * 60 * 1000 },
     retentionConfig: { maxBytes: DEFAULT_STORAGE_LIMIT_MIB * 1024 * 1024 },
+    systemStatusConfig: { jobRunRetentionDays: DEFAULT_JOB_RUN_RETENTION_DAYS },
     pageContent: unusedPageContent,
     languageDetection: unusedLanguageDetection,
     articleAnalysis: unusedArticleAnalysis,

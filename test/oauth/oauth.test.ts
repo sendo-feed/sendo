@@ -69,6 +69,7 @@ function setup(
     now: () => new Date(clock.now),
     auth: {
       allowedEmails: new Set(),
+      adminEmails: new Set(),
       google: undefined,
       oauth: options.oauth === null ? undefined : (options.oauth ?? OAUTH),
     },

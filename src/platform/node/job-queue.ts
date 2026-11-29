@@ -10,6 +10,9 @@
  *   同じ結果になるので、二重に動いても壊れない
  *
  * jobs/ からは、仕事を 1 つずつ積み、1 つずつ受け取るように見える。
+ *
+ * 取り出した仕事を 1 回動かすごとに、実行の記録を 1 行残す（docs/decisions/system-status.md の 1）。
+ * 記録は、仕事の行を消すかやり直しに回す前に入れる。記録に失敗しても、仕事の結果は変えない
  */
 import {
   and,
@@ -27,10 +30,18 @@ import {
 } from "drizzle-orm";
 import { alias } from "drizzle-orm/sqlite-core";
 import type { Database } from "../../db";
-import { discordConnections, feeds, jobQueue, subscriptions } from "../../db/schema";
+import {
+  discordConnections,
+  feeds,
+  type JobRunResult,
+  jobQueue,
+  subscriptions,
+} from "../../db/schema";
+import { recordJobRun } from "../../db/system-status";
 import { type Job, jobSchema } from "../../jobs/job";
+import { errorKind } from "../../lib/error-kind";
 import { loggableError } from "../../lib/log-error";
-import type { JobQueue } from "..";
+import type { JobQueue, RunningJob } from "..";
 
 /** 1 つの仕事を試す回数の上限（docs/decisions/jobs.md の 5） */
 export const MAX_ATTEMPTS = 3;
@@ -113,11 +124,11 @@ export function createSqliteJobQueue(
     const inFlight = [...active.values()].flatMap((row) =>
       row.discordFeedId || row.slot ? [row.id] : [],
     );
-    const running = alias(jobQueue, "running");
+    const startedRow = alias(jobQueue, "started_row");
     const started = db
-      .select({ id: running.id })
-      .from(running)
-      .where(and(eq(running.discordFeedId, jobQueue.discordFeedId), gt(running.attempts, 0)));
+      .select({ id: startedRow.id })
+      .from(startedRow)
+      .where(and(eq(startedRow.discordFeedId, jobQueue.discordFeedId), gt(startedRow.attempts, 0)));
     const backingOff = db
       .select({ id: feeds.id })
       .from(feeds)
@@ -169,6 +180,44 @@ export function createSqliteJobQueue(
     await db.delete(jobQueue).where(eq(jobQueue.id, id)).run();
   }
 
+  /**
+   * 今動いている仕事（決定の 6 の今の状態で返す）。動かすたびに別のキーにする。借りの期限が切れて、
+   * 同じ行を同じプロセスがもう一度取り出しても、両方が見え、終わったほうだけが消える
+   */
+  const runningJobs = new Map<object, RunningJob>();
+
+  /** 実行の記録を入れる。失敗しても仕事の結果は変えず、ログに出すだけにする */
+  async function record(
+    row: JobRow,
+    run: {
+      type: string;
+      result: JobRunResult;
+      errorKind: string | null;
+      startedAt: Date;
+      /** 終えた時刻。なければ今 */
+      finishedAt?: Date;
+    },
+  ): Promise<void> {
+    try {
+      await recordJobRun(db, {
+        jobId: row.id,
+        attempt: row.attempts,
+        type: run.type,
+        result: run.result,
+        errorKind: run.errorKind,
+        startedAt: run.startedAt,
+        finishedAt: run.finishedAt ?? now(),
+      });
+    } catch (error) {
+      console.error("could not record a job run", {
+        id: row.id,
+        attempt: row.attempts,
+        type: run.type,
+        error: loggableError(error),
+      });
+    }
+  }
+
   /** 取り出した仕事を 1 つ動かし、結果に合わせて行を消すか、やり直しに回す */
   async function process(row: JobRow, run: JobRunner): Promise<void> {
     let value: unknown;
@@ -180,6 +229,15 @@ export function createSqliteJobQueue(
     const parsed = jobSchema.safeParse(value);
     if (!parsed.success) {
       console.error("dropping invalid job", { id: row.id, issues: parsed.error?.issues });
+      // 動かさないので、始めた時刻と終えた時刻を同じにする
+      const at = now();
+      await record(row, {
+        type: "invalid",
+        result: "gave_up",
+        errorKind: "invalid_job",
+        startedAt: at,
+        finishedAt: at,
+      });
       await remove(row.id);
       return;
     }
@@ -188,19 +246,34 @@ export function createSqliteJobQueue(
     // 取り出したまま落ちることが続いた仕事（取り出した回数が上限を超えた）は、もう動かさない
     if (row.attempts > MAX_ATTEMPTS) {
       console.error("job kept failing; giving up", detail);
+      const at = now();
+      await record(row, {
+        type: job.type,
+        result: "gave_up",
+        errorKind: "lease_expired",
+        startedAt: at,
+        finishedAt: at,
+      });
       await remove(row.id);
       return;
     }
 
+    const startedAt = now();
+    const key = {};
+    runningJobs.set(key, { type: job.type, attempt: row.attempts, startedAt });
     try {
       await run(job);
     } catch (error) {
+      runningJobs.delete(key);
+      const kind = errorKind(error);
       if (row.attempts >= MAX_ATTEMPTS) {
         console.error("job failed; giving up", { ...detail, error: loggableError(error) });
+        await record(row, { type: job.type, result: "gave_up", errorKind: kind, startedAt });
         await remove(row.id);
         return;
       }
       console.error("job failed; will retry", { ...detail, error: loggableError(error) });
+      await record(row, { type: job.type, result: "retrying", errorKind: kind, startedAt });
       // 行の ID と、取り出した回数で絞る。借りの期限が過ぎて取り出し直された行は動かさない
       await db
         .update(jobQueue)
@@ -209,6 +282,8 @@ export function createSqliteJobQueue(
         .run();
       return;
     }
+    runningJobs.delete(key);
+    await record(row, { type: job.type, result: "succeeded", errorKind: null, startedAt });
     await remove(row.id);
   }
 
@@ -271,6 +346,11 @@ export function createSqliteJobQueue(
   }
 
   return {
+    running() {
+      return [...runningJobs.values()].sort(
+        (a, b) => a.startedAt.getTime() - b.startedAt.getTime(),
+      );
+    },
     async enqueueDueDiscordFetches(at, limit) {
       // 定期取得は期限を迎え、仕事がまだない購読に限る。選ぶのと積むのを同じ文で行う。
       const inserted = await db.all<{ id: string }>(sql`

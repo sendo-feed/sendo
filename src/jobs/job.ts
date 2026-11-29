@@ -30,6 +30,11 @@ export const jobSchema = z.discriminatedUnion("type", [
    * 仕事が、最後の文まで満杯に消したときに積む
    */
   z.object({ type: z.literal("clean-up-bell-notifications") }),
+  /**
+   * 片付けで消しきれなかった、古い仕事の実行の記録の続き（docs/decisions/system-status.md の 4）。
+   * 片付けと、この仕事が、最後の文まで満杯に消したときに積む
+   */
+  z.object({ type: z.literal("clean-up-job-runs") }),
   z.object({ type: z.literal("index-article-search") }),
   /**
    * 未処理・古い版の言語判定を小分けに進める。定期実行と起動時に積む。articleIds があれば、その記事

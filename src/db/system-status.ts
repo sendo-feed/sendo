@@ -1,0 +1,257 @@
+/**
+ * 裏の仕事の実行状況（docs/decisions/system-status.md）。仕事の実行の記録（1）と、ジョブの表の種類ごとの
+ * 数（3）を読み書きする。人ごとのデータではないので、ユーザーでは絞らない。対象を表す値（フィードや記事、
+ * ユーザーの ID）は持たず、返さない
+ */
+import { type SQL, sql } from "drizzle-orm";
+import type { HeavyRead } from "../platform";
+import type { Database } from ".";
+import type { JobRunResult } from "./schema";
+
+/** 実行の記録の 1 行 */
+export interface JobRunRecord {
+  jobId: string;
+  type: string;
+  attempt: number;
+  result: JobRunResult;
+  errorKind: string | null;
+  startedAt: Date;
+  finishedAt: Date;
+}
+
+/**
+ * 実行の記録を 1 行入れる。仕事の行の ID と何回目かで 1 行にし、重なれば入れない（決定の 1）
+ */
+export async function recordJobRun(db: Database, run: JobRunRecord): Promise<void> {
+  await db.run(sql`
+    insert into job_runs (id, job_id, type, attempt, result, error_kind, started_at, finished_at)
+    values (${crypto.randomUUID()}, ${run.jobId}, ${run.type}, ${run.attempt}, ${run.result},
+      ${run.errorKind}, ${run.startedAt.getTime()}, ${run.finishedAt.getTime()})
+    on conflict (job_id, attempt) do nothing
+  `);
+}
+
+/**
+ * 終えた時刻が before より前の記録を、古い順に limit 行まで消す（決定の 4）。消した行の数を返す
+ */
+export async function collectOldJobRuns(
+  db: Database,
+  input: { before: Date; limit: number },
+): Promise<number> {
+  const rows = await db.all<{ id: string }>(sql`
+    delete from job_runs
+    where rowid in (
+      select rowid from job_runs where finished_at < ${input.before.getTime()}
+      order by finished_at limit ${input.limit}
+    )
+    returning id
+  `);
+  return rows.length;
+}
+
+/** 一覧のページの位置。前のページの最後の行の、終えた時刻と記録の ID */
+export interface JobRunCursor {
+  finishedAt: number;
+  id: string;
+}
+
+export function encodeJobRunCursor(cursor: JobRunCursor): string {
+  return `${cursor.finishedAt}.${cursor.id}`;
+}
+
+/** 読めなければ null */
+export function decodeJobRunCursor(text: string): JobRunCursor | null {
+  const match = /^(\d{1,15})\.([0-9a-f-]{36})$/.exec(text);
+  const [, finishedAt, id] = match ?? [];
+  if (finishedAt === undefined || id === undefined) return null;
+  return { finishedAt: Number(finishedAt), id };
+}
+
+export interface JobRunFilter {
+  type?: string | undefined;
+  result?: JobRunResult | undefined;
+  jobId?: string | undefined;
+  /** この時刻以後に終えたもの */
+  since?: Date | undefined;
+  /** この時刻より前に終えたもの */
+  until?: Date | undefined;
+}
+
+export interface JobRunRow extends JobRunRecord {
+  id: string;
+}
+
+/**
+ * 実行の記録を、新しい順（終えた時刻、記録の ID の降順）に limit 行まで読む。索引で上限の行数だけを
+ * 読むので、主の接続で読む（決定の 6）。次のページがあれば、その位置も返す。
+ *
+ * 絞り込みの組ごとに使う索引：なし → (finished_at, id)、種類 → (type, …)、結果 → (result, …)、
+ * 種類と結果 → (type, result, …)、仕事の行の ID（ほかと組んでも）→ (job_id, attempt)。1 つの仕事の
+ * 記録は数行なので、仕事の行の ID があれば、ほかの条件の列は単項の + で索引に使わせない（統計がないと
+ * プランナーが種類や結果の索引を選び、その種類の行を全部なめるため）
+ */
+export async function listJobRuns(
+  db: Database,
+  input: JobRunFilter & { cursor?: JobRunCursor | undefined; limit: number },
+): Promise<{ runs: JobRunRow[]; next: JobRunCursor | null }> {
+  const conditions: SQL[] = [];
+  const byJob = input.jobId !== undefined;
+  if (input.type !== undefined) {
+    conditions.push(byJob ? sql`+type = ${input.type}` : sql`type = ${input.type}`);
+  }
+  if (input.result !== undefined) {
+    conditions.push(byJob ? sql`+result = ${input.result}` : sql`result = ${input.result}`);
+  }
+  if (input.jobId !== undefined) conditions.push(sql`job_id = ${input.jobId}`);
+  if (input.since !== undefined) conditions.push(sql`finished_at >= ${input.since.getTime()}`);
+  if (input.until !== undefined) conditions.push(sql`finished_at < ${input.until.getTime()}`);
+  if (input.cursor !== undefined) {
+    conditions.push(sql`(finished_at, id) < (${input.cursor.finishedAt}, ${input.cursor.id})`);
+  }
+  const where = conditions.length > 0 ? sql`where ${sql.join(conditions, sql` and `)}` : sql``;
+  const rows = await db.all<{
+    id: string;
+    job_id: string;
+    type: string;
+    attempt: number;
+    result: JobRunResult;
+    error_kind: string | null;
+    started_at: number;
+    finished_at: number;
+  }>(sql`
+    select id, job_id, type, attempt, result, error_kind, started_at, finished_at
+    from job_runs ${where}
+    order by finished_at desc, id desc
+    limit ${input.limit + 1}
+  `);
+  const page = rows.slice(0, input.limit);
+  const last = page.at(-1);
+  return {
+    runs: page.map((row) => ({
+      id: row.id,
+      jobId: row.job_id,
+      type: row.type,
+      attempt: row.attempt,
+      result: row.result,
+      errorKind: row.error_kind,
+      startedAt: new Date(row.started_at),
+      finishedAt: new Date(row.finished_at),
+    })),
+    next:
+      rows.length > input.limit && last !== undefined
+        ? { finishedAt: last.finished_at, id: last.id }
+        : null,
+  };
+}
+
+/** 時間の区切り × 種類ごとの集計の 1 行 */
+export interface JobRunBucket {
+  /** 区切りの始まり */
+  start: Date;
+  type: string;
+  succeeded: number;
+  retrying: number;
+  gaveUp: number;
+  /** かかった時間（終えた時刻 − 始めた時刻）の合計と最大（ミリ秒） */
+  totalDurationMs: number;
+  maxDurationMs: number;
+}
+
+/**
+ * [since, until) に終えた記録を、bucketMs の区切り（UNIX 時間の 0 から数える）× 種類ごとに数える。
+ * 重い読み取りで流す（決定の 6）
+ */
+export async function summarizeJobRuns(
+  heavyRead: HeavyRead,
+  input: { since: Date; until: Date; bucketMs: number },
+): Promise<JobRunBucket[]> {
+  const rows = await heavyRead.all<{
+    start: number;
+    type: string;
+    succeeded: number;
+    retrying: number;
+    gave_up: number;
+    total_duration_ms: number;
+    max_duration_ms: number;
+  }>(sql`
+    select (finished_at / cast(${input.bucketMs} as integer)) * cast(${input.bucketMs} as integer)
+      as start, type,
+      sum(result = 'succeeded') as succeeded,
+      sum(result = 'retrying') as retrying,
+      sum(result = 'gave_up') as gave_up,
+      sum(max(finished_at - started_at, 0)) as total_duration_ms,
+      max(max(finished_at - started_at, 0)) as max_duration_ms
+    from job_runs
+    where finished_at >= ${input.since.getTime()} and finished_at < ${input.until.getTime()}
+    group by start, type
+    order by start, type
+  `);
+  return rows.map((row) => ({
+    start: new Date(row.start),
+    type: row.type,
+    succeeded: row.succeeded,
+    retrying: row.retrying,
+    gaveUp: row.gave_up,
+    totalDurationMs: row.total_duration_ms,
+    maxDurationMs: row.max_duration_ms,
+  }));
+}
+
+/** ジョブの表の、種類ごとの数（決定の 3） */
+export interface JobQueueTypeCounts {
+  /** 仕事の種類。中身の読めない行は invalid */
+  type: string;
+  /** 取り出したことのない行のうち、時期の来たもの */
+  unclaimedDue: number;
+  /** そのいちばん古い時期 */
+  oldestUnclaimedDueAt: Date | null;
+  /** 取り出したことのない行のうち、時期の来ていないもの（時刻を指定して積んだ仕事） */
+  unclaimedScheduled: number;
+  /** 一度取り出した行のうち、時期の来ていないもの（借りの途中か、やり直しを待つもの） */
+  claimedPending: number;
+  /** 一度取り出した行のうち、時期の来たもの（借りの期限が切れたか、やり直しの時期が来たもの） */
+  claimedDue: number;
+}
+
+/**
+ * ジョブの表を種類ごとに数える。行のない種類は返さない。種類は仕事の JSON から取るので、表をなめる。
+ * 重い読み取りで流す（決定の 6）
+ */
+export async function countJobQueue(
+  heavyRead: HeavyRead,
+  now: Date,
+): Promise<JobQueueTypeCounts[]> {
+  const at = now.getTime();
+  const rows = await heavyRead.all<{
+    type: string;
+    unclaimed_due: number;
+    oldest_unclaimed_due_at: number | null;
+    unclaimed_scheduled: number;
+    claimed_pending: number;
+    claimed_due: number;
+  }>(sql`
+    select
+      coalesce(
+        case when json_valid(job) and json_type(job, '$.type') = 'text'
+          then json_extract(job, '$.type') end,
+        'invalid'
+      ) as type,
+      sum(attempts = 0 and run_at <= ${at}) as unclaimed_due,
+      min(case when attempts = 0 and run_at <= ${at} then run_at end) as oldest_unclaimed_due_at,
+      sum(attempts = 0 and run_at > ${at}) as unclaimed_scheduled,
+      sum(attempts > 0 and run_at > ${at}) as claimed_pending,
+      sum(attempts > 0 and run_at <= ${at}) as claimed_due
+    from job_queue
+    group by 1
+    order by 1
+  `);
+  return rows.map((row) => ({
+    type: row.type,
+    unclaimedDue: row.unclaimed_due,
+    oldestUnclaimedDueAt:
+      row.oldest_unclaimed_due_at === null ? null : new Date(row.oldest_unclaimed_due_at),
+    unclaimedScheduled: row.unclaimed_scheduled,
+    claimedPending: row.claimed_pending,
+    claimedDue: row.claimed_due,
+  }));
+}

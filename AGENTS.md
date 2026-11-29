@@ -40,6 +40,7 @@ Sendo のサーバー本体。REST API、MCP、フィードの取得ジョブを
   - 認証は `auth.ts` のミドルウェア（アクセストークンか、ブラウザのセッションのクッキー）。クッキーで認証した、状態を変えるリクエストは、同じオリジンのページからだけ受ける（CSRF 対策）
   - 認証の要らない入口（ログインなど）は、`index.ts` で認証のミドルウェアより先に登録する
   - 状態を変えるリクエストが成功したら、`notify-changes.ts` のミドルウェアが、その利用者の通知の接続に知らせる（docs/decisions/sync.md の 9）。ハンドラーで知らせなくてよい。ミドルウェアを通らない MCP のツールとジョブで人ごとのデータを変えるときは、`lib/sync-notify.ts` の `notifySync` で知らせる。`db/` の書き込みの中では知らせない（取得のジョブが受信箱に配る `deliverNewArticles` だけは、配った先を知るので、受け取った `notify` で知らせる）
+  - 管理者だけが読める API は `admin.ts`（`/api/v1/admin/`。docs/decisions/system-status.md の 5、6）。管理者は、メールが `ADMIN_EMAILS` にあるユーザーで、そうでなければ 403（`admin_required`）。合計の数と、対象を除いた実行の記録だけを返し、誰のものかが分かる中身は出さない。状態を変える API は置かない
   - 画像の URL（記事の `thumbnailUrl`、フィードの `iconUrl`）は、もとの URL のまま返さない。`db/secrets.ts` の `imageSigner` で、中継を通る URL にして返す（docs/decisions/images.md）。中継の入口は `images.ts`
 - `src/auth/`：ログイン（OpenID Connect）の提供元と、ID トークンの確認（docs/decisions/accounts.md）
 - `src/db/`：スキーマとデータの読み書き。libsql に固有の型ではなく `Database`（SQLite の非同期ドライバに共通の型）で受ける。生の SQL で 1 行を読むときは、`db.get(sql)` ではなく `getRow`（`db/index.ts`）を使う（libsql の drizzle の `get` は、行が返らないと例外を投げる）
@@ -49,6 +50,7 @@ Sendo のサーバー本体。REST API、MCP、フィードの取得ジョブを
   - 記事の本文：`content.ts`（docs/decisions/content.md）。本文は置き場（`platform.content`。データのボリュームの上のファイル）に、名前は記事の行（`content_key`）に持つ。置く前に名前を書き留め、行に入ったら消す。記事の行が消えると、トリガーが名前を書き留める。記事を消す処理は置き場に触らず、1 日 1 回の片付けが、行のない本文を消す。置き場の名前は API に出さない
   - 記事の解析：`article-analyses.ts`（docs/decisions/article-analysis.md）。候補と埋め込みで版・状態を分けた解析の行と、世代の番号を持つ候補の行。候補の行を 1 文でまとめて入れてから、解析の行に世代を書いて済んだ印にする。候補を読む側は、解析の行と世代が同じ候補の行だけを使う。書いたあとの使用量は、書く文の中で確かめる（新しい記事は 90% の手前まで）。仕事は `jobs/article-analyses.ts` で、ページの本文を抜いた・抜けなかったを記録したとき（URL のない記事と Discord の投稿は取り込んだとき）に積む。遡及と拾い直しは `article-analysis-backfill.ts`（位置は 1 行。先頭に戻すたびに番号を増やし、位置を書く文で確かめる。遡及の仕事はジョブの表の枠（`job_queue.slot`）で同時に 1 本だけ）。フィードのカテゴリは `article-categories.ts`（取得の仕事が、記事を入れたあと、ページを抜く仕事と解析の仕事を積む前に入れる。整え方はフィードの解析の `cleanCategories`）
   - 古い記事の片付け：`retention.ts`（docs/decisions/retention.md）。受信箱の行を消してから、どの受信箱にも残っていない記事を消す。保存容量が圧迫したときだけ、古いスターなし記事を片付ける。スター付きとフィード掲載中の記事は保護する。`storage.ts` と DB のトリガーで使用量を集計し、保存前にも上限を確かめる。一度に消す量と 1 日の回数を抑える
+  - 裏の仕事の実行状況：`system-status.ts`（docs/decisions/system-status.md）。ジョブの表が仕事を 1 回動かすごとに、実行の記録（`job_runs`）を 1 行残す（`platform/node/job-queue.ts` が、仕事の行を消すかやり直しに回す前に入れ、失敗しても仕事の結果は変えない）。仕事の対象と失敗のメッセージは残さず、失敗の種類は `lib/error-kind.ts` で例外の `code` か名前だけにする。保存容量には含めず、1 日 1 回の片付けが残す日数より古い行を消す（利用者の操作でも増えるので、消しきれなければ続きの仕事 `clean-up-job-runs` を積んで流入に追いつく）。集計とジョブの表の数は重い読み取りで流す
   - 人ごとのデータの行を作る ／ 変えるときは、`seq.ts` の `nextSeq` で変更番号を振る。行を物理的に消すと、表に付けたトリガーが削除と同じ文の中で下限を記録する（受信箱では、同期で伝える「消した記録」も残す。docs/decisions/sync.md）。コードで記録しない。フォルダと購読は消さずに消した印（`deleted_at`）を付ける
   - API のハンドラーでは、認証したユーザーを `c.get("user")` で受け取る
 - `src/fetcher/`：外部の URL の取得と解析。外部の URL は必ず `toFetchableUrl` を通す（SSRF 対策）

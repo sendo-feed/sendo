@@ -19,6 +19,7 @@ import {
   readFetchConfig,
   readPushConfig,
   readRetentionConfig,
+  readSystemStatusConfig,
   readTranslationConfig,
 } from "../config";
 import { createSqliteArticleSearch } from "../sqlite/article-search";
@@ -87,6 +88,7 @@ export function createNodePlatform(input: {
     auth: readAuthConfig(settings),
     fetchConfig: readFetchConfig(settings),
     retentionConfig: readRetentionConfig(settings),
+    systemStatusConfig: readSystemStatusConfig(settings),
   };
 }
 
