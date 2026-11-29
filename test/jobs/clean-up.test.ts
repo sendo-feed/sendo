@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { insertArticles } from "../../src/db/articles";
 import { readRemovalHorizon } from "../../src/db/retention";
 import { unsubscribe } from "../../src/db/subscriptions";
@@ -196,6 +196,10 @@ describe("通知の行の片付け（docs/decisions/notifications.md の 10）",
 });
 
 describe("仕事の実行の記録の片付け（docs/decisions/system-status.md の 4）", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
   const jobRunCount = () => count("SELECT count(*) AS n FROM job_runs");
 
   /** ジョブの表で仕事を 1 つ動かし、at に終えた記録を残す（本番と同じ道） */
@@ -259,8 +263,10 @@ describe("仕事の実行の記録の片付け（docs/decisions/system-status.md
       "old job runs may remain; continuing at the next clean-up",
       expect.anything(),
     );
-    warnings.mockRestore();
+    warnings.mockClear();
     expect((await runCleanUp(platform)).jobRuns).toBe(1);
+    // 上限に届かなければ、警告は出さない
+    expect(warnings).not.toHaveBeenCalled();
     expect(await jobRunCount()).toBe(0);
   });
 });

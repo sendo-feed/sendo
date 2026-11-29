@@ -329,7 +329,14 @@ describe("実行の記録の集計（docs/decisions/system-status.md の 6）", 
       ),
     ).toBe(400);
     // since だけを指定すれば、until は今
-    expect(await summary(`since=${new Date(now().getTime() - HOUR).toISOString()}`)).toBe(200);
+    const sinceOnly = await get<{ until: string }>(
+      platform,
+      `/api/v1/admin/job-runs/summary?since=${new Date(now().getTime() - HOUR).toISOString()}`,
+    );
+    expect(sinceOnly).toEqual({
+      status: 200,
+      body: expect.objectContaining({ until: now().toISOString() }),
+    });
   });
 });
 
@@ -453,6 +460,47 @@ describe("今の状態（docs/decisions/system-status.md の 3、6）", () => {
     const fresh = await status();
     expect(fresh.collectedAt).not.toBe(first.collectedAt);
     expect(fresh.jobQueue.map((row) => [row.type, row.unclaimedDue])).toEqual([["clean-up", 1]]);
+  });
+
+  it("集めている途中は、15 秒を過ぎても同じ集計を待ち、15 秒は集め終えた時刻から数える", async () => {
+    const { platform, advance } = setup();
+    const original = platform.heavyRead.all.bind(platform.heavyRead);
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const all = vi.spyOn(platform.heavyRead, "all").mockImplementation(async (query) => {
+      await gate;
+      return original(query);
+    });
+
+    const first = requestApp(platform, "/api/v1/admin/status");
+    await vi.waitFor(() => expect(all).toHaveBeenCalledOnce());
+    advance(STATUS_CACHE_MS + 1);
+    const second = requestApp(platform, "/api/v1/admin/status");
+    release();
+    expect((await first).status).toBe(200);
+    expect((await second).status).toBe(200);
+    expect(all).toHaveBeenCalledOnce();
+
+    // 集め終えたのは、時計を進めたあと。そこから 15 秒の手前までは使い回し、ちょうど 15 秒で数え直す
+    advance(STATUS_CACHE_MS - 1);
+    await requestApp(platform, "/api/v1/admin/status");
+    expect(all).toHaveBeenCalledOnce();
+    advance(1);
+    await requestApp(platform, "/api/v1/admin/status");
+    expect(all).toHaveBeenCalledTimes(2);
+  });
+
+  it("集計に失敗したら使い回さず、次の求めで数え直す", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const { platform } = setup();
+    const all = vi
+      .spyOn(platform.heavyRead, "all")
+      .mockRejectedValueOnce(new Error("worker crashed"));
+    expect((await requestApp(platform, "/api/v1/admin/status")).status).toBe(500);
+    expect((await requestApp(platform, "/api/v1/admin/status")).status).toBe(200);
+    expect(all).toHaveBeenCalledTimes(2);
   });
 
   it("同時の求めは 1 回の集計にまとめる", async () => {
