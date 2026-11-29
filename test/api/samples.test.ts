@@ -35,6 +35,19 @@ async function insertSample(takenAt: number) {
     .run();
 }
 
+/** first から stepMs おきに count 行の標本を、1 つの文で入れる */
+async function insertSamples(first: number, count: number, stepMs: number) {
+  await testDb
+    .prepare(
+      `WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < ? - 1)
+      INSERT INTO system_samples (taken_at, backlogs, job_queue, storage_used_bytes, storage_limit_bytes,
+        database_bytes, rss_bytes, heap_used_bytes)
+      SELECT ? + i * ?, '[]', '[]', 1, 2, 3, 4, 5 FROM n`,
+    )
+    .bind(count, first, stepMs)
+    .run();
+}
+
 beforeEach(async () => {
   await testDb.exec("DELETE FROM system_samples");
   await testDb.exec("DELETE FROM feeds");
@@ -222,7 +235,7 @@ describe("標本の API（docs/decisions/system-status.md の 6）", () => {
   it("範囲の標本が上限を超えるときは、10 分の倍数の間隔で間引き、上限ちょうどなら間引かない", async () => {
     const { platform } = admin();
     const start = SLOT.getTime() - MAX_SAMPLES_PER_RESPONSE * 10 * MINUTE;
-    for (let i = 0; i <= MAX_SAMPLES_PER_RESPONSE; i++) await insertSample(start + i * 10 * MINUTE);
+    await insertSamples(start, MAX_SAMPLES_PER_RESPONSE + 1, 10 * MINUTE);
 
     // 上限ちょうど（[start, SLOT) に 1,000 個）は間引かない
     const exact = await read(
@@ -251,7 +264,7 @@ describe("標本の API（docs/decisions/system-status.md の 6）", () => {
     // 2,000 個の 10 分の区切り。20 分の間隔だと、始まりが区切りの途中なので 1,001 個にかかる
     const start = SLOT.getTime() - 2000 * 10 * MINUTE;
     expect(start % (20 * MINUTE)).not.toBe(0);
-    for (let i = 0; i < 2000; i++) await insertSample(start + i * 10 * MINUTE);
+    await insertSamples(start, 2000, 10 * MINUTE);
     const { body } = await read(
       platform,
       `?since=${new Date(start).toISOString()}&until=${SLOT.toISOString()}`,
@@ -267,7 +280,7 @@ describe("標本の API（docs/decisions/system-status.md の 6）", () => {
     const { platform } = admin();
     // 20 分の区切りの頭（:00、:20、:40）が欠け、:10、:30、:50 だけがある
     const base = Math.floor(SLOT.getTime() / (20 * MINUTE)) * 20 * MINUTE - 20 * 1000 * MINUTE;
-    for (let i = 0; i < 1000; i++) await insertSample(base + (2 * i + 1) * 10 * MINUTE);
+    await insertSamples(base + 10 * MINUTE, 1000, 20 * MINUTE);
     const since = new Date(base).toISOString();
     const until = new Date(base + 2000 * 10 * MINUTE).toISOString();
     const { body } = await read(platform, `?since=${since}&until=${until}`);
