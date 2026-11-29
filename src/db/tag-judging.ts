@@ -554,14 +554,16 @@ export async function readJudgeQueue(
 export async function deleteJudgeQueueRows(
   db: Database,
   input: { userId: string; revision: number; ids: readonly number[] },
-): Promise<void> {
-  if (input.ids.length === 0) return;
-  await db.run(sql`
+): Promise<number> {
+  if (input.ids.length === 0) return 0;
+  const rows = await db.all<{ id: number }>(sql`
     delete from tag_judge_queue
     where user_id = ${input.userId}
       and id in (select value from json_each(${JSON.stringify(input.ids)}))
       and ${sameRevision(input.userId, input.revision)}
+    returning id
   `);
+  return rows.length;
 }
 
 /** 有効なタグのない人の判定待ちの行を消す（5）。有効なタグがあれば消さない（同じ文で確かめる） */

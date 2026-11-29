@@ -1,3 +1,4 @@
+import { recordBacklogProgress } from "../db/backlogs";
 import {
   type ArticleTagState,
   advanceJudgingCursor,
@@ -168,11 +169,13 @@ export async function runJudgeTags(platform: JudgingPlatform, userId: string): P
   const result = await judgeArticles(platform, { userId, revision, tags, rows });
   if (result.changed > 0) await notifySync(platform.syncUpdates.notify, [userId]);
   // 止まった記事の行は消さずに残す（7）。続きは定期実行が拾う
-  await deleteJudgeQueueRows(db, {
+  const deleted = await deleteJudgeQueueRows(db, {
     userId,
     revision,
     ids: rows.slice(0, result.judged).map((row) => row.id),
   });
+  // 判定待ちの行を減らしたら、判定が進んだと記録する（docs/decisions/system-status.md の 2）
+  if (deleted > 0) await recordBacklogProgress(db, "tag-judge");
   // 残りがあれば続きを積む（ちょうど 500 行だったときは、続きの仕事が空振りする）
   if (!result.stopped && rows.length === JUDGE_QUEUE_PER_JOB) {
     await enqueueJudges(platform, [userId]);
@@ -201,7 +204,8 @@ export async function runRejudgeTags(platform: JudgingPlatform, userId: string):
   const revision = state.revision;
   let tags = await listJudgedTags(db, userId);
   if (tags.length === 0) {
-    // 有効なタグがなければ、判定待ちの行を消し、位置を終わりにして終える
+    // 有効なタグがなければ、判定待ちの行を消し、位置を終わりにして終える（有効なタグのない人は、判定し直しの
+    // 待ちに数えないので、進んだとは記録しない）
     await clearJudgeQueueWithoutTags(db, userId);
     await advanceJudgingCursor(db, { userId, revision, from: state.cursor, to: null });
     return;
@@ -229,7 +233,11 @@ export async function runRejudgeTags(platform: JudgingPlatform, userId: string):
     (tag) => tag.vectorHash === null || tag.judgedHash !== tag.vectorHash,
   );
   if (targets.length === 0) {
-    await advanceJudgingCursor(db, { userId, revision, from: state.cursor, to: null });
+    // 判定し直すタグがなければ、位置を終わりにする。その人は判定し直しの待ちから外れる
+    // （docs/decisions/system-status.md の 2）
+    if (await advanceJudgingCursor(db, { userId, revision, from: state.cursor, to: null })) {
+      await recordBacklogProgress(db, "tag-rejudge");
+    }
     return;
   }
   /** たどり終えたら、対象のタグに使ったハッシュを書いてから、位置を終わりにする */
@@ -243,7 +251,15 @@ export async function runRejudgeTags(platform: JudgingPlatform, userId: string):
       ),
     });
     if (!marked) return false;
-    return advanceJudgingCursor(db, { userId, revision, from: state.cursor, to: null });
+    const advanced = await advanceJudgingCursor(db, {
+      userId,
+      revision,
+      from: state.cursor,
+      to: null,
+    });
+    // たどり終えたら、判定し直しの待ちから外れる（docs/decisions/system-status.md の 2）
+    if (advanced) await recordBacklogProgress(db, "tag-rejudge");
+    return advanced;
   };
 
   const page = await readRejudgePage(db, {

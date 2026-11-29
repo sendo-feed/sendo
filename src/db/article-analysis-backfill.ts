@@ -31,7 +31,7 @@ export const ANALYSIS_WAIT_MS = 60 * 60 * 1000;
  * かった記録がある、ページから抜かない（http ／ https の URL がない、Discord の投稿）、取り込んでから
  * 1 時間たった、のどれか。a は articles
  */
-function waitingForAnalysis(revisions: AnalysisRevisions): SQL {
+export function waitingForAnalysis(revisions: AnalysisRevisions): SQL {
   return sql`not exists (
       select 1 from article_analyses x where x.article_id = a.id
         and x.candidate_revision >= ${revisions.candidateRevision}

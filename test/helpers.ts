@@ -232,6 +232,7 @@ export function createTestPlatform(overrides: Partial<Platform> = {}) {
     fetchConfig: { intervalMs: DEFAULT_FETCH_INTERVAL_MINUTES * 60 * 1000 },
     retentionConfig: { maxBytes: DEFAULT_STORAGE_LIMIT_MIB * 1024 * 1024 },
     systemStatusConfig: { jobRunRetentionDays: DEFAULT_JOB_RUN_RETENTION_DAYS },
+    memory: () => ({ rssBytes: 100 * 1024 * 1024, heapUsedBytes: 40 * 1024 * 1024 }),
     pageContent: unusedPageContent,
     languageDetection: unusedLanguageDetection,
     articleAnalysis: unusedArticleAnalysis,

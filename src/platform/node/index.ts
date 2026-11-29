@@ -89,6 +89,10 @@ export function createNodePlatform(input: {
     fetchConfig: readFetchConfig(settings),
     retentionConfig: readRetentionConfig(settings),
     systemStatusConfig: readSystemStatusConfig(settings),
+    memory() {
+      const usage = process.memoryUsage();
+      return { rssBytes: usage.rss, heapUsedBytes: usage.heapUsed };
+    },
   };
 }
 

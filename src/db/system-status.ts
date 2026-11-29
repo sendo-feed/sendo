@@ -255,3 +255,14 @@ export async function countJobQueue(
     claimedDue: row.claimed_due,
   }));
 }
+
+/**
+ * DB ファイルの大きさ（ページの数 × ページの大きさ。空きのページを含み、WAL は含まない。決定の 3）。
+ * 重い読み取りの接続で読む
+ */
+export async function readDatabaseBytes(heavyRead: HeavyRead): Promise<number> {
+  const [row] = await heavyRead.all<{ bytes: number }>(sql`
+    select c.page_count * s.page_size as bytes from pragma_page_count() c, pragma_page_size() s
+  `);
+  return row?.bytes ?? 0;
+}

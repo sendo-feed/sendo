@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { JOB_RUN_PAGE_MAX, MAX_SUMMARY_BUCKETS, STATUS_CACHE_MS } from "../../src/api/admin";
+import { BACKLOG_NAMES } from "../../src/db/backlogs";
 import { jobQueue } from "../../src/db/schema";
 import { createAccessToken } from "../../src/db/tokens";
 import type { Job } from "../../src/jobs/job";
@@ -15,6 +16,8 @@ import { TEST_USER } from "../fixtures/user";
 import { createSessionHeaders, createTestPlatform, createUser, requestApp } from "../helpers";
 
 const START = new Date("2026-11-20T00:00:00Z");
+/** 今の状態を 1 回集めるときの重い読み取りの数（積み残しの口ごとに 1 つ、ジョブの表、DB ファイルの大きさ） */
+const READS_PER_COLLECT = BACKLOG_NAMES.length + 2;
 const MINUTE = 60 * 1000;
 const HOUR = 60 * MINUTE;
 
@@ -459,6 +462,25 @@ describe("今の状態（docs/decisions/system-status.md の 3、6）", () => {
     await running;
   });
 
+  it("保存容量（見積もりの使用量と上限、DB ファイルの大きさ）とプロセスのメモリを返す", async () => {
+    const { platform } = setup();
+    await testDb.exec("UPDATE storage_usage SET limit_bytes = 268435456 WHERE id = 1");
+    const usage = await testDb
+      .prepare("SELECT bytes FROM storage_usage WHERE id = 1")
+      .first<{ bytes: number }>();
+    const { body } = await get<{
+      storage: { usedBytes: number; limitBytes: number; databaseBytes: number };
+      memory: { rssBytes: number; heapUsedBytes: number };
+    }>(platform, "/api/v1/admin/status");
+    expect(body.storage).toEqual({
+      usedBytes: usage?.bytes,
+      limitBytes: 268435456,
+      databaseBytes: expect.any(Number),
+    });
+    expect(body.storage.databaseBytes).toBeGreaterThan(0);
+    expect(body.memory).toEqual(platform.memory());
+  });
+
   it("ジョブの表の数は 15 秒使い回し、15 秒たったら数え直す。今動いている仕事は毎回読む", async () => {
     const { platform, queue, advance } = setup();
     const status = async () => (await get<StatusJson>(platform, "/api/v1/admin/status")).body;
@@ -496,15 +518,15 @@ describe("今の状態（docs/decisions/system-status.md の 3、6）", () => {
     release();
     expect((await first).status).toBe(200);
     expect((await second).status).toBe(200);
-    expect(all).toHaveBeenCalledOnce();
+    expect(all).toHaveBeenCalledTimes(READS_PER_COLLECT);
 
     // 集め終えたのは、時計を進めたあと。そこから 15 秒の手前までは使い回し、ちょうど 15 秒で数え直す
     advance(STATUS_CACHE_MS - 1);
     await requestApp(platform, "/api/v1/admin/status");
-    expect(all).toHaveBeenCalledOnce();
+    expect(all).toHaveBeenCalledTimes(READS_PER_COLLECT);
     advance(1);
     await requestApp(platform, "/api/v1/admin/status");
-    expect(all).toHaveBeenCalledTimes(2);
+    expect(all).toHaveBeenCalledTimes(2 * READS_PER_COLLECT);
   });
 
   it("集計に失敗したら使い回さず、次の求めで数え直す", async () => {
@@ -515,7 +537,7 @@ describe("今の状態（docs/decisions/system-status.md の 3、6）", () => {
       .mockRejectedValueOnce(new Error("worker crashed"));
     expect((await requestApp(platform, "/api/v1/admin/status")).status).toBe(500);
     expect((await requestApp(platform, "/api/v1/admin/status")).status).toBe(200);
-    expect(all).toHaveBeenCalledTimes(2);
+    expect(all).toHaveBeenCalledTimes(1 + READS_PER_COLLECT);
   });
 
   it("同時の求めは 1 回の集計にまとめる", async () => {
@@ -525,6 +547,6 @@ describe("今の状態（docs/decisions/system-status.md の 3、6）", () => {
       [1, 2, 3].map(() => requestApp(platform, "/api/v1/admin/status")),
     );
     expect(responses.map((r) => r.status)).toEqual([200, 200, 200]);
-    expect(all).toHaveBeenCalledOnce();
+    expect(all).toHaveBeenCalledTimes(READS_PER_COLLECT);
   });
 });

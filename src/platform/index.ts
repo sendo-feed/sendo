@@ -41,6 +41,14 @@ export interface JobQueue {
   running(): RunningJob[];
 }
 
+/** sendo のプロセスのメモリ（バイト） */
+export interface ProcessMemory {
+  /** RSS（プロセスが実際に使っているメモリ） */
+  rssBytes: number;
+  /** V8 のヒープの使用量 */
+  heapUsedBytes: number;
+}
+
 /** 今動いている仕事。対象（フィードや記事、ユーザーの ID）は持たない */
 export interface RunningJob {
   type: string;
@@ -448,6 +456,8 @@ export interface Platform {
   /** 記事から候補の語と埋め込みを作る（Rust） */
   articleAnalysis: ArticleAnalyzer;
   syncUpdates: SyncUpdates;
+  /** sendo のプロセスのメモリ（docs/decisions/system-status.md の 3） */
+  memory(): ProcessMemory;
   /** 記事を訳す。API キーがなければない（docs/decisions/translation.md の 15） */
   translator?: Translator;
 }
