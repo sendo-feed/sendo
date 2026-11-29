@@ -18,9 +18,9 @@ import { runFetchFeed } from "../../src/jobs/fetch-feed";
 import type { Job } from "../../src/jobs/job";
 import { runScheduled } from "../../src/jobs/schedule";
 import {
+  buildTagVector,
   enqueueStalledTagJudging,
   prepareTagJudging,
-  rocchio,
   similarityStats,
 } from "../../src/jobs/tag-judging";
 import type { ArticleAnalysisInput, Platform } from "../../src/platform";
@@ -402,8 +402,14 @@ describe("タグの版", () => {
     await t.request(`/articles/${article}/tags/${rust}`, "DELETE");
     expect(await revision()).toBe(6);
     // 付いていない記事を手で外すだけでは上げない
-    await t.request(`/articles/${await t.articleId("noise-1")}/tags/${rust}`, "PUT", { on: false });
+    const noise1 = await t.articleId("noise-1");
+    await t.request(`/articles/${noise1}/tags/${rust}`, "PUT", { on: false });
     expect(await revision()).toBe(6);
+    // 手で外した行を手で付けると上げ、手で付けた行を手で外すとまた上げる
+    await t.request(`/articles/${noise1}/tags/${rust}`, "PUT", { on: true });
+    expect(await revision()).toBe(7);
+    await t.request(`/articles/${noise1}/tags/${rust}`, "PUT", { on: false });
+    expect(await revision()).toBe(8);
 
     // 位置を先頭に戻す
     await testDb
@@ -414,14 +420,14 @@ describe("タグの版", () => {
       .run();
     expect((await t.request(`/tags/${rust}`, "DELETE")).status).toBe(204);
     expect(await t.state()).toMatchObject({
-      revision: 7,
+      revision: 9,
       cursor_created_at: null,
       cursor_article_id: null,
       finished: 0,
     });
     // 消したタグの再送では上げない
     await t.request(`/tags/${rust}`, "DELETE");
-    expect(await revision()).toBe(7);
+    expect(await revision()).toBe(9);
     // API で変えたら、判定し直しの仕事を積む
     expect(t.takeRejudges().length).toBeGreaterThan(0);
   });
@@ -533,7 +539,11 @@ describe("判定し直し", () => {
     for (let i = 0; i < DIMENSION; i++) expect(vector[i]).toBeCloseTo(expected[i] ?? 0, 5);
     expect(
       Array.from(
-        rocchio(axis(2), [toBytes(embedding("noise-1")), toBytes(embedding("rust-1"))], mean),
+        buildTagVector(
+          axis(2),
+          [toBytes(embedding("noise-1")), toBytes(embedding("rust-1"))],
+          mean,
+        ),
       ).map((value) => Number(value.toFixed(5))),
     ).toEqual(Array.from(expected).map((value) => Number(value.toFixed(5))));
 
@@ -982,13 +992,18 @@ describe("判定し直しの重なり（続き）", () => {
     await t.feed(standardArticles());
     const rust = await t.tag("Rust");
     const rust5 = await t.articleId("rust-5");
+    let revisionInHook: number | undefined;
     const hook = statementHook(/insert into article_tags/i, async () => {
+      const before = (await t.state())?.revision;
       const response = await t.request(`/articles/${rust5}/tags/${rust}`, "PUT", { on: false });
       expect(response.status).toBe(200);
+      revisionInHook = (await t.state())?.revision;
+      expect(revisionInHook).toBe(before);
     });
     await t.rejudge({ ...t.platform, db: hook.db });
     expect(hook.fired()).toBe(true);
-    await t.rejudge();
+    // 版が上がらないので、1 回目の判定し直しがそのままたどり終える
+    expect(await t.state()).toMatchObject({ revision: revisionInHook, finished: 1 });
     expect(await t.autoTitles(rust)).toEqual(rustTitles.filter((title) => title !== "rust-5"));
     expect(
       await testDb
@@ -1402,6 +1417,22 @@ describe("手で付けた記事に埋め込みが初めて入ったときの版�
         .first("n"),
     ).toBe(1);
     expect((await t.state())?.revision).toBe(before);
+
+    // 埋め込みのない解析の行に、新しい版の解析が埋め込みを書いても（upsert の DO UPDATE の道）上げない
+    await t.feed([{ title: "pending-4", embedding: null }]);
+    const empty = await t.articleId("pending-4");
+    await t.request(`/articles/${empty}/tags/${rust}`, "PUT", { on: false });
+    const beforeUpdate = (await t.state())?.revision;
+    t.embeddings.set("pending-4", noise(9_100));
+    t.articleAnalysis.embeddingRevision = 2;
+    await runJob(t.platform, { type: "analyze-articles", articleIds: [empty] });
+    expect(
+      await testDb
+        .prepare("SELECT embedding_revision FROM article_analyses WHERE article_id = ?")
+        .bind(empty)
+        .first<number>("embedding_revision"),
+    ).toBe(2);
+    expect((await t.state())?.revision).toBe(beforeUpdate);
   });
 
   it("同じ記事を受信箱に持っていても、手直しのない人の版は上げない。購読をやめて受信箱にない手直しでも上げない", async () => {
@@ -2314,6 +2345,13 @@ describe("手で外した記事はベクトルに使わない（#456）", () => 
     for (const job of t.takeJudges()) await runJob(t.platform, job);
     expect(await t.autoTitles(rust)).toEqual(rustTitles);
     expect(await t.queue()).toEqual([]);
+
+    // 自動で付いた行を手で付けると、手で付けた記事の集まりが変わるので上げる
+    const rust5 = await t.articleId("rust-5");
+    expect((await t.request(`/articles/${rust5}/tags/${rust}`, "PUT", { on: true })).status).toBe(
+      200,
+    );
+    expect((await t.state())?.revision).toBe((settled ?? 0) + 1);
   });
 
   it("入力が同じタグは、別のタグを変えてもベクトルを使い回し、統計の求め直しでは受信箱の記事の平均を求め直して作り直す", async () => {

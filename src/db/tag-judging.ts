@@ -213,7 +213,10 @@ export async function writeTagVector(
     nameEmbedding: Uint8Array | null;
     vector: Uint8Array | null;
     stats: { mean: number; stdDev: number; count: number } | null;
-    /** 統計を除いた入力のハッシュと、統計を含むベクトルの入力のハッシュ */
+    /**
+     * 入力のハッシュ（統計と受信箱の記事の平均を除く）と、判定し直しの対象を決めるハッシュ（受信箱の記事の
+     * 平均（手で付けた記事を足したときだけ）と統計を含む）。1
+     */
     sourceHash: string;
     vectorHash: string;
   },

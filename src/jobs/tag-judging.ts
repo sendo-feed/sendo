@@ -223,7 +223,8 @@ export async function runRejudgeTags(platform: JudgingPlatform, userId: string):
     // ベクトルを作り直したら、待っていた判定待ちの行を判定する（5）
     await enqueueQueuedJudges(platform, { userId });
   }
-  // 判定し直すのは、ベクトルの入力のハッシュが、前に判定し終えたときと違うタグだけ（6）
+  // 判定し直すのは、判定し直しの対象を決めるハッシュ（受信箱の記事の平均と統計を含む。1）が、前に判定し終え
+  // たときと違うタグだけ（6）
   const targets = tags.filter(
     (tag) => tag.vectorHash === null || tag.judgedHash !== tag.vectorHash,
   );
@@ -490,7 +491,7 @@ async function rebuildVectors(
       inboxMean = { vector, hash: await sha256Hex(JSON.stringify(Array.from(vector))) };
     }
     const vector = nameEmbedding
-      ? rocchio(
+      ? buildTagVector(
           nameEmbedding,
           tagManual.map((row) => row.embedding),
           inboxMean.vector,
@@ -511,7 +512,11 @@ async function rebuildVectors(
       sourceHash,
       // 判定し直しの対象を決めるハッシュ。受信箱の記事の平均は、手で付けた記事を足したときだけベクトルに効く
       vectorHash: await sha256Hex(
-        JSON.stringify([sourceHash, tagManual.length > 0 ? inboxMean.hash : null, stats]),
+        JSON.stringify([
+          sourceHash,
+          vector !== null && tagManual.length > 0 ? inboxMean.hash : null,
+          stats,
+        ]),
       ),
     });
     if (!written) return false;
@@ -524,7 +529,7 @@ async function rebuildVectors(
  * に 0.5 の重みで足して正規化する。記事の埋め込みはどれも共通の成分を大きく持ち、手直しの記事の平均もその向きに
  * 寄るので、そのまま足すと、よくある記事ほど値が上がる。手で外した記事は使わない
  */
-export function rocchio(
+export function buildTagVector(
   nameEmbedding: Float32Array,
   positives: readonly Uint8Array[],
   inboxMean: Float32Array,
