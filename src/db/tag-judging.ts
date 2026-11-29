@@ -11,12 +11,14 @@ import { nextSeq } from "./seq";
  */
 
 /**
- * 判定の版（4）。係数、保存の係数、手直しの重みと足し方、統計を求める件数、名前と説明の入力の形を変えたら上げる
- * （記事の言語判定の pipeline_revision と同じ考え）
+ * 判定の版（4）。係数、語の加点、語の作り方と照らし方、保存の係数、手直しの重みと足し方、統計を求める件数、名前と
+ * 説明の入力の形を変えたら上げる（記事の言語判定の pipeline_revision と同じ考え）
  */
-export const JUDGE_REVISION = 3;
-/** 正規化した類似度がこの値以上なら付ける（2） */
-export const TAG_SCORE_THRESHOLD = 1.8;
+export const JUDGE_REVISION = 4;
+/** 正規化した類似度に語の加点を足した合計が、この値以上なら付ける（2） */
+export const TAG_SCORE_THRESHOLD = 4.5;
+/** 記事にタグの語（候補の鍵か元のタイトル）があれば足す値（2）。語のある記事は正規化した値 1.5 以上で付く */
+export const TAG_WORD_BONUS = 3;
 /** 手で付けた記事の平均を足す重み（1）。名前と説明の埋め込み 1 に対して */
 export const POSITIVE_WEIGHT = 0.5;
 /** 統計を求める受信箱の記事の数（2） */
@@ -173,6 +175,24 @@ export async function readManualEmbeddings(
   return rows.map((row) => ({ ...row, embedding: asBytes(row.embedding) ?? new Uint8Array() }));
 }
 
+/**
+ * 記事の候補の鍵のうち、words と同じものを、記事と鍵の組で返す（2）。読むのは、解析の行と世代が同じ候補の行だけ
+ * （記事の解析の 5）
+ */
+export async function readArticleWordKeys(
+  db: Database,
+  input: { articleIds: readonly string[]; words: readonly string[] },
+): Promise<{ articleId: string; key: string }[]> {
+  if (input.articleIds.length === 0 || input.words.length === 0) return [];
+  return db.all<{ articleId: string; key: string }>(sql`
+    select c.article_id as "articleId", c.key
+    from article_analyses x
+    join article_candidates c on c.article_id = x.article_id and c.generation = x.candidate_generation
+    where x.article_id in (select value from json_each(${JSON.stringify(input.articleIds)}))
+      and c.key in (select value from json_each(${JSON.stringify(input.words)}))
+  `);
+}
+
 /** 統計を求める記事の埋め込み（2）。受信箱の、今の埋め込みの版の埋め込みがある記事のうち新しいもの */
 export async function readStatsSample(
   db: Database,
@@ -249,6 +269,9 @@ export async function writeTagVector(
 export type RejudgeRow = {
   createdAt: number;
   articleId: string;
+  /** 記事の元のタイトル（訳したタイトルではない。2） */
+  title: string | null;
+  candidateGeneration: string | null;
   embeddingRevision: number | null;
   embedding: Uint8Array | null;
 };
@@ -263,9 +286,11 @@ export async function readRejudgePage(
         or (ua.created_at = ${input.cursor.createdAt} and ua.article_id < ${input.cursor.articleId}))`
     : sql``;
   const rows = await db.all<RejudgeRow>(sql`
-    select ua.created_at as "createdAt", ua.article_id as "articleId",
-      x.embedding_revision as "embeddingRevision", x.embedding
+    select ua.created_at as "createdAt", ua.article_id as "articleId", a.title,
+      x.candidate_generation as "candidateGeneration", x.embedding_revision as "embeddingRevision",
+      x.embedding
     from user_articles ua
+    left join articles a on a.id = ua.article_id
     left join article_analyses x on x.article_id = ua.article_id
     where ua.user_id = ${input.userId} ${after}
     order by ua.created_at desc, ua.article_id desc
@@ -296,20 +321,41 @@ export function readArticleTagStates(
   `);
 }
 
-/** 自動の書き込みの確かめ（2）。タグが有効で本人のもの、記事が本人の受信箱にある、版が読んだときのまま */
+/**
+ * 判定に使った記事の解析の状態（2）。書く文の中で、解析の行の埋め込みの版と候補の世代が読んだときのままか確かめる
+ * （判定のあいだに解析し直されたら書かない。解析し直した記事は、トリガーが判定待ちの表に積み直している。5）
+ */
+export type JudgedAnalysis = {
+  embeddingRevision: number | null;
+  candidateGeneration: string | null;
+};
+
+/**
+ * 自動の書き込みの確かめ（2）。タグが有効で本人のもの、記事が本人の受信箱にある、版が読んだときのまま。analysis
+ * を渡したら、記事の解析の行が読んだときのままであることも確かめる
+ */
 function autoWriteAllowed(input: {
   userId: string;
   tagId: SQL | string;
   articleId: string;
   revision: number;
+  analysis?: JudgedAnalysis | undefined;
 }) {
+  const sameAnalysis = input.analysis
+    ? sql` and exists (
+      select 1 from article_analyses x
+      where x.article_id = ${input.articleId}
+        and x.embedding_revision is ${input.analysis.embeddingRevision}
+        and x.candidate_generation is ${input.analysis.candidateGeneration}
+    )`
+    : sql``;
   return sql`exists (
       select 1 from tags t
       where t.id = ${input.tagId} and t.user_id = ${input.userId} and t.deleted_at is null
     ) and exists (
       select 1 from user_articles ua
       where ua.user_id = ${input.userId} and ua.article_id = ${input.articleId}
-    ) and ${sameRevision(input.userId, input.revision)}`;
+    ) and ${sameRevision(input.userId, input.revision)}${sameAnalysis}`;
 }
 
 /** 行を 1 つ作ったあとの使用量が、片付けの始まる 90% の手前に収まること（7。書く文の中で確かめる） */
@@ -328,7 +374,13 @@ const fitsAfterNewRow = (rowBytes: number) => sql`(
  */
 export async function attachAutoTag(
   db: Database,
-  input: { userId: string; tagId: string; articleId: string; revision: number },
+  input: {
+    userId: string;
+    tagId: string;
+    articleId: string;
+    revision: number;
+    analysis?: JudgedAnalysis;
+  },
 ): Promise<"written" | "present" | "not_written"> {
   const revived = await getRow<{ id: string }>(
     db,
@@ -366,7 +418,13 @@ export async function attachAutoTag(
  */
 export async function detachAutoTags(
   db: Database,
-  input: { userId: string; articleId: string; revision: number; tagId?: string },
+  input: {
+    userId: string;
+    articleId: string;
+    revision: number;
+    tagId?: string;
+    analysis?: JudgedAnalysis;
+  },
 ): Promise<number> {
   const rows = await db.all<{ id: string }>(sql`
     update article_tags set deleted_at = ${DB_NOW_MS}, seq = ${nextSeq(articleTags)}
@@ -527,6 +585,9 @@ export async function recordJudgingRevisions(
 export type JudgeQueueRow = {
   id: number;
   articleId: string;
+  /** 記事の元のタイトル（2） */
+  title: string | null;
+  candidateGeneration: string | null;
   embeddingRevision: number | null;
   embedding: Uint8Array | null;
 };
@@ -537,8 +598,10 @@ export async function readJudgeQueue(
   input: { userId: string; limit: number },
 ): Promise<JudgeQueueRow[]> {
   const rows = await db.all<JudgeQueueRow>(sql`
-    select q.id, q.article_id as "articleId", x.embedding_revision as "embeddingRevision", x.embedding
+    select q.id, q.article_id as "articleId", a.title, x.candidate_generation as "candidateGeneration",
+      x.embedding_revision as "embeddingRevision", x.embedding
     from tag_judge_queue q
+    left join articles a on a.id = q.article_id
     left join article_analyses x on x.article_id = q.article_id
     where q.user_id = ${input.userId}
     order by q.id
@@ -646,6 +709,7 @@ export async function writeSimilarity(
     revision: number;
     similarity: number;
     exists: boolean;
+    analysis?: JudgedAnalysis;
   },
 ): Promise<"written" | "present" | "not_written"> {
   if (input.exists) {
@@ -681,7 +745,13 @@ export async function writeSimilarity(
  */
 export async function deleteSimilarities(
   db: Database,
-  input: { userId: string; articleId: string; revision: number; tagId?: string },
+  input: {
+    userId: string;
+    articleId: string;
+    revision: number;
+    tagId?: string;
+    analysis?: JudgedAnalysis;
+  },
 ): Promise<void> {
   await db.run(sql`
     delete from tag_similarities
