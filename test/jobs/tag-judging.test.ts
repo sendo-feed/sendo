@@ -2699,6 +2699,43 @@ describe("購読ごとに自動のタグを付けない（#475）", () => {
     expect(t.takeRejudges()).toEqual([]);
   });
 
+  it("付けない設定の購読がある人でも、別のタグを変えたときは、入力の変わらないタグを判定し直さない", async () => {
+    const t = await setup();
+    const feedId = await t.feed(standardArticles());
+    await t.feed([{ title: "rust-other", embedding: near(0, 970) }]);
+    const rust = await t.tag("Rust");
+    const go = await t.tag("Go");
+    await t.request(`/feeds/${feedId}`, "PATCH", { autoTagging: false });
+    await t.rejudge();
+    expect(await t.autoTitles(rust)).toEqual(["rust-other"]);
+    const before = await testDb
+      .prepare("SELECT judged_hash FROM tags WHERE id = ?")
+      .bind(rust)
+      .first<string>("judged_hash");
+    expect(before).not.toBeNull();
+    // Go を変えて版を上げる。Rust の入力も付けない設定の購読の集まりも変わらないので、Rust は判定し直さない。
+    // 判定し直しの対象になれば、ベクトルを書く文で判定し終えたハッシュが空になる（たどり終えると同じ値で書き
+    // 直されるので、たどり終える前に見る）
+    await t.touch(go);
+    let during: string | null | undefined;
+    const hook = statementHook(/update tags set judged_hash/i, async () => {
+      during = await testDb
+        .prepare("SELECT judged_hash FROM tags WHERE id = ?")
+        .bind(rust)
+        .first<string>("judged_hash");
+    });
+    await t.rejudge({ ...t.platform, db: hook.db });
+    expect(hook.fired()).toBe(true);
+    expect(during).toBe(before);
+    expect(
+      await testDb
+        .prepare("SELECT judged_hash FROM tags WHERE id = ?")
+        .bind(rust)
+        .first<string>("judged_hash"),
+    ).toBe(before);
+    expect(await t.autoTitles(rust)).toEqual(["rust-other"]);
+  });
+
   it("外して判定し直しが途中まで外したところで戻しても、戻した版の判定し直しが全部のタグで付け直す", async () => {
     const t = await setup();
     // 外す購読には Rust の記事だけを入れる（1 件ごとに外す文と付ける文が 1 つずつ動く）

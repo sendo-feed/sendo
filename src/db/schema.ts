@@ -1100,7 +1100,10 @@ export const tags = sqliteTable(
      * だけ）と統計を加えたもの。1）
      */
     vectorHash: text("vector_hash"),
-    /** 判定し終えたときの、判定し直しの対象を決めるハッシュ（6）。vector_hash と違うタグを判定し直す */
+    /**
+     * 判定し終えたときの値（判定し直しの対象を決めるハッシュに、付けない設定の購読の集まりを合わせたもの。1、6、9）。
+     * 今の値と違うタグを判定し直す
+     */
     judgedHash: text("judged_hash"),
   },
   (t) => [
