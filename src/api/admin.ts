@@ -174,7 +174,7 @@ const samplesRoute = createRoute({
   path: "/admin/samples",
   summary: "裏の仕組みの標本（管理者だけ）",
   description:
-    "[since, until) に取った標本を古い順に返す。既定は直近 24 時間。標本は 10 分おきに取る。範囲にかかる 10 分の区切りが 1,000 を超えるときは、間隔を 10 分の倍数に広げ、その間隔の区切り（UTC の 0 時から数える）ごとにいちばん早い標本を 1 つ返して間引き、使った間隔を stepMinutes で返す。",
+    "[since, until) に取った標本を古い順に返す。既定は直近 24 時間。標本は 10 分おきに取る。範囲にかかる区切りが 1,000 を超えるときは、間隔を 10 分の倍数に広げ、その間隔の区切り（UNIX 時間の 0、1970-01-01T00:00Z から数える。範囲の両端が区切りの途中なら、両端の区切りも 1 つと数える）ごとにいちばん早い標本を 1 つ返して間引き、使った間隔を stepMinutes で返す。返す標本は 1,000 まで。",
   request: {
     query: z.object({
       since: z.iso.datetime({ offset: true }).optional(),
@@ -371,12 +371,15 @@ export function adminApi(platform: Platform) {
       if (since.getTime() >= until.getTime()) {
         return c.json(errorBody("invalid_request", "since must be before until"), 400);
       }
-      // 範囲にかかる 10 分の区切りの数から、返す数が上限に収まる間隔（10 分の倍数）を決める
-      const slots =
-        Math.floor((until.getTime() - 1) / SAMPLE_INTERVAL_MS) -
-        Math.ceil(since.getTime() / SAMPLE_INTERVAL_MS) +
-        1;
-      const factor = Math.max(1, Math.ceil(slots / MAX_SAMPLES_PER_RESPONSE));
+      // 範囲にかかる間隔の区切り（両端が区切りの途中なら、両端の区切りも数える）が上限に収まるまで、間隔を
+      // 10 分の倍数で広げる。区切りごとに 1 つ返すので、返す数は上限を超えない
+      const bucketsOf = (stepMs: number) =>
+        Math.floor((until.getTime() - 1) / stepMs) - Math.floor(since.getTime() / stepMs) + 1;
+      let factor = Math.max(
+        1,
+        Math.ceil(bucketsOf(SAMPLE_INTERVAL_MS) / MAX_SAMPLES_PER_RESPONSE) - 1,
+      );
+      while (bucketsOf(factor * SAMPLE_INTERVAL_MS) > MAX_SAMPLES_PER_RESPONSE) factor++;
       const stepMs = factor * SAMPLE_INTERVAL_MS;
       const samples = await listSystemSamples(platform.heavyRead, {
         since,

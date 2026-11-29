@@ -246,6 +246,23 @@ describe("標本の API（docs/decisions/system-status.md の 6）", () => {
     expect(over.body.samples).toHaveLength(buckets);
   });
 
+  it("範囲の始まりが区切りの途中でも、返す数は上限に収まり、いちばん新しい標本を落とさない", async () => {
+    const { platform } = admin();
+    // 2,000 個の 10 分の区切り。20 分の間隔だと、始まりが区切りの途中なので 1,001 個にかかる
+    const start = SLOT.getTime() - 2000 * 10 * MINUTE;
+    expect(start % (20 * MINUTE)).not.toBe(0);
+    for (let i = 0; i < 2000; i++) await insertSample(start + i * 10 * MINUTE);
+    const { body } = await read(
+      platform,
+      `?since=${new Date(start).toISOString()}&until=${SLOT.toISOString()}`,
+    );
+    expect(body.samples.length).toBeLessThanOrEqual(MAX_SAMPLES_PER_RESPONSE);
+    expect(body.stepMinutes).toBe(30);
+    expect(body.samples.at(-1)?.takenAt).toBe(
+      new Date(Math.floor((SLOT.getTime() - 1) / (30 * MINUTE)) * 30 * MINUTE).toISOString(),
+    );
+  });
+
   it("間引くとき、区切りの頭の標本が欠けていても、その区切りのほかの標本を返す", async () => {
     const { platform } = admin();
     // 20 分の区切りの頭（:00、:20、:40）が欠け、:10、:30、:50 だけがある
