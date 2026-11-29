@@ -11,15 +11,14 @@ import { nextSeq } from "./seq";
  */
 
 /**
- * 判定の版（4）。係数、保存の係数、Rocchio の重み、統計を求める件数、名前と説明の入力の形を変えたら上げる
+ * 判定の版（4）。係数、保存の係数、手直しの重みと足し方、統計を求める件数、名前と説明の入力の形を変えたら上げる
  * （記事の言語判定の pipeline_revision と同じ考え）
  */
-export const JUDGE_REVISION = 2;
+export const JUDGE_REVISION = 3;
 /** 正規化した類似度がこの値以上なら付ける（2） */
 export const TAG_SCORE_THRESHOLD = 1.8;
-/** Rocchio の重み（1）。名前と説明の埋め込み 1 に対して */
+/** 手で付けた記事の平均を足す重み（1）。名前と説明の埋め込み 1 に対して */
 export const POSITIVE_WEIGHT = 0.5;
-export const NEGATIVE_WEIGHT = 0.25;
 /** 統計を求める受信箱の記事の数（2） */
 export const STATS_SAMPLE_SIZE = 2_000;
 /** 統計がこれより少ない記事から求めたものなら、自動で付けない（2） */
@@ -151,23 +150,22 @@ export function isVectorCurrent(
 }
 
 /**
- * 手で付け外しした記事の埋め込み（1）。消した印のない手直しの行のうち、記事に今の埋め込みの版の埋め込みが
- * あるものだけ
+ * 手で付けた記事の埋め込み（1）。消した印のない、手で付けた行のうち、記事に今の埋め込みの版の埋め込みがある
+ * ものだけ。手で外した記事はベクトルに使わないので読まない
  */
 export async function readManualEmbeddings(
   db: Database,
   input: { userId: string; embeddingRevision: number },
-): Promise<{ tagId: string; articleId: string; on: number; embedding: Uint8Array }[]> {
+): Promise<{ tagId: string; articleId: string; embedding: Uint8Array }[]> {
   const rows = await db.all<{
     tagId: string;
     articleId: string;
-    on: number;
     embedding: unknown;
   }>(sql`
-    select g.tag_id as "tagId", g.article_id as "articleId", g."on", x.embedding
+    select g.tag_id as "tagId", g.article_id as "articleId", x.embedding
     from article_tags g
     join article_analyses x on x.article_id = g.article_id
-    where g.user_id = ${input.userId} and g.kind = 'manual' and g.deleted_at is null
+    where g.user_id = ${input.userId} and g.kind = 'manual' and g."on" = 1 and g.deleted_at is null
       and x.embedding_revision = ${input.embeddingRevision} and x.embedding is not null
     -- 足す順を決める（浮動小数の足し算の順で、ベクトルとハッシュが揺れないように）
     order by g.tag_id, g.article_id
@@ -215,7 +213,10 @@ export async function writeTagVector(
     nameEmbedding: Uint8Array | null;
     vector: Uint8Array | null;
     stats: { mean: number; stdDev: number; count: number } | null;
-    /** 統計を除いた入力のハッシュと、統計を含むベクトルの入力のハッシュ */
+    /**
+     * 入力のハッシュ（統計と受信箱の記事の平均を除く）と、判定し直しの対象を決めるハッシュ（受信箱の記事の
+     * 平均（手で付けた記事を足したときだけ）と統計を含む）。1
+     */
     sourceHash: string;
     vectorHash: string;
   },

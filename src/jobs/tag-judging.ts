@@ -19,7 +19,6 @@ import {
   type JudgingCursor,
   listJudgedTags,
   markTagsJudged,
-  NEGATIVE_WEIGHT,
   POSITIVE_WEIGHT,
   REJUDGE_ARTICLES_PER_JOB,
   REJUDGE_DELAY_MS,
@@ -224,7 +223,8 @@ export async function runRejudgeTags(platform: JudgingPlatform, userId: string):
     // ベクトルを作り直したら、待っていた判定待ちの行を判定する（5）
     await enqueueQueuedJudges(platform, { userId });
   }
-  // 判定し直すのは、ベクトルの入力のハッシュが、前に判定し終えたときと違うタグだけ（6）
+  // 判定し直すのは、判定し直しの対象を決めるハッシュ（受信箱の記事の平均と統計を含む。1）が、前に判定し終え
+  // たときと違うタグだけ（6）
   const targets = tags.filter(
     (tag) => tag.vectorHash === null || tag.judgedHash !== tag.vectorHash,
   );
@@ -420,9 +420,10 @@ function toJudge(tag: JudgedTag): Judge | null {
 }
 
 /**
- * 有効なタグのベクトルと統計を作り直す（1、2）。統計を除いた入力が前と同じタグは、ベクトルと統計を使い回す
- * （別のタグを変えて版が上がっただけでは、ほかのタグの統計は求め直さない）。名前と説明の埋め込みは、入力が
- * 変わったタグだけ推論する。
+ * 有効なタグのベクトルと統計を作り直す（1、2）。入力のハッシュ（統計と受信箱の記事の平均を除いた入力）が前と
+ * 同じタグは、統計の求め直しのときを除いて、ベクトルと統計を使い回す（別のタグを変えて版が上がっただけでは、
+ * ほかのタグの統計は求め直さない）。名前と説明の埋め込みは、入力が変わったタグだけ推論する。受信箱の記事の
+ * 平均は、作り直すタグがあるときに、統計と同じ記事から 1 回だけ求め、タグの行には置かない。
  *
  * @returns 書けたか。その人の版が変わっていれば false（新しい版の判定し直しがやり直す）
  */
@@ -441,6 +442,7 @@ async function rebuildVectors(
   const { startedAt } = input;
   const manual = await readManualEmbeddings(db, { userId: input.userId, embeddingRevision });
   let sample: Float32Array[] | undefined;
+  let inboxMean: { vector: Float32Array; hash: string } | undefined;
   for (const tag of input.tags) {
     const text = tag.description === "" ? tag.name : `${tag.name}。${tag.description}`;
     const tagManual = manual.filter((row) => row.tagId === tag.id);
@@ -448,12 +450,12 @@ async function rebuildVectors(
       JSON.stringify([
         tag.name,
         tag.description,
-        tagManual.map((row) => [row.articleId, row.on !== 0]).sort(),
+        tagManual.map((row) => row.articleId).sort(),
         embeddingRevision,
         JUDGE_REVISION,
       ]),
     );
-    // 統計の求め直しの印があれば、入力が同じタグも統計を求め直す（2）
+    // 統計の求め直しの印があれば、入力が同じタグも、受信箱の記事の平均と統計を求め直してベクトルを作り直す（2）
     if (!input.statsPending && tag.vectorSourceHash === sourceHash && tag.vectorHash !== null) {
       // 入力が同じ：ベクトルと統計を使い回し、版だけを今の版にする
       const reused = await writeTagVector(db, {
@@ -481,10 +483,20 @@ async function rebuildVectors(
       tag.nameEmbeddingInput === nameEmbeddingInput
         ? tag.nameEmbedding && fromLittleEndian(tag.nameEmbedding)
         : await articleAnalysis.embedText(text);
-    const vector = nameEmbedding ? rocchio(nameEmbedding, tagManual) : null;
     sample ??= (await readStatsSample(db, { userId: input.userId, embeddingRevision })).map(
       fromLittleEndian,
     );
+    if (inboxMean === undefined) {
+      const vector = meanVector(sample, nameEmbedding?.length ?? 0);
+      inboxMean = { vector, hash: await sha256Hex(JSON.stringify(Array.from(vector))) };
+    }
+    const vector = nameEmbedding
+      ? buildTagVector(
+          nameEmbedding,
+          tagManual.map((row) => row.embedding),
+          inboxMean.vector,
+        )
+      : null;
     const stats = vector ? similarityStats(vector, sample) : null;
     const written = await writeTagVector(db, {
       userId: input.userId,
@@ -498,7 +510,14 @@ async function rebuildVectors(
       vector: vector ? toLittleEndian(vector) : null,
       stats,
       sourceHash,
-      vectorHash: await sha256Hex(JSON.stringify([sourceHash, stats])),
+      // 判定し直しの対象を決めるハッシュ。受信箱の記事の平均は、手で付けた記事を足したときだけベクトルに効く
+      vectorHash: await sha256Hex(
+        JSON.stringify([
+          sourceHash,
+          vector !== null && tagManual.length > 0 ? inboxMean.hash : null,
+          stats,
+        ]),
+      ),
     });
     if (!written) return false;
   }
@@ -506,34 +525,42 @@ async function rebuildVectors(
 }
 
 /**
- * Rocchio の形（1）。名前と説明の埋め込みに、手で付けた記事の平均を 0.5、手で外した記事の平均を −0.25 の
- * 重みで足し、正規化する
+ * タグのベクトル（1）。手で付けた記事の平均から、受信箱の記事の平均の向きの成分を取り除き、名前と説明の埋め込み
+ * に 0.5 の重みで足して正規化する。記事の埋め込みはどれも共通の成分を大きく持ち、手直しの記事の平均もその向きに
+ * 寄るので、そのまま足すと、よくある記事ほど値が上がる。手で外した記事は使わない
  */
-export function rocchio(
+export function buildTagVector(
   nameEmbedding: Float32Array,
-  manual: readonly { on: number; embedding: Uint8Array }[],
+  positives: readonly Uint8Array[],
+  inboxMean: Float32Array,
 ): Float32Array {
   const vector = Float32Array.from(nameEmbedding);
-  const add = (rows: readonly { embedding: Uint8Array }[], weight: number) => {
-    if (rows.length === 0) return;
-    const scale = weight / rows.length;
-    for (const row of rows) {
-      const embedding = fromLittleEndian(row.embedding);
-      for (let i = 0; i < vector.length; i++)
-        vector[i] = (vector[i] ?? 0) + scale * (embedding[i] ?? 0);
+  if (positives.length > 0) {
+    const average = meanVector(positives.map(fromLittleEndian), vector.length);
+    const meanLength = norm(inboxMean);
+    if (meanLength > 0) {
+      let dot = 0;
+      for (let i = 0; i < average.length; i++) dot += (average[i] ?? 0) * (inboxMean[i] ?? 0);
+      const scale = dot / (meanLength * meanLength);
+      for (let i = 0; i < average.length; i++)
+        average[i] = (average[i] ?? 0) - scale * (inboxMean[i] ?? 0);
     }
-  };
-  add(
-    manual.filter((row) => row.on !== 0),
-    POSITIVE_WEIGHT,
-  );
-  add(
-    manual.filter((row) => row.on === 0),
-    -NEGATIVE_WEIGHT,
-  );
+    for (let i = 0; i < vector.length; i++)
+      vector[i] = (vector[i] ?? 0) + POSITIVE_WEIGHT * (average[i] ?? 0);
+  }
   const length = norm(vector);
   if (length > 0) for (let i = 0; i < vector.length; i++) vector[i] = (vector[i] ?? 0) / length;
   return vector;
+}
+
+/** ベクトルの平均。空なら長さ dimension の 0 のベクトル */
+function meanVector(vectors: readonly Float32Array[], dimension: number): Float32Array {
+  const mean = new Float32Array(vectors[0]?.length || dimension);
+  if (vectors.length === 0) return mean;
+  for (const vector of vectors)
+    for (let i = 0; i < mean.length; i++)
+      mean[i] = (mean[i] ?? 0) + (vector[i] ?? 0) / vectors.length;
+  return mean;
 }
 
 /** タグのベクトルと記事の類似度の平均と標準偏差（2） */
