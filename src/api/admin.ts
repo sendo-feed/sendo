@@ -7,16 +7,17 @@
  */
 import { createRoute, OpenAPIHono, z } from "@hono/zod-openapi";
 import type { MiddlewareHandler } from "hono";
+import { BACKLOG_NAMES } from "../db/backlogs";
 import { JOB_RUN_RESULTS, type User } from "../db/schema";
+import { readStorageUsage } from "../db/storage";
 import {
-  countJobQueue,
   decodeJobRunCursor,
   encodeJobRunCursor,
-  type JobQueueTypeCounts,
   listJobRuns,
   summarizeJobRuns,
 } from "../db/system-status";
 import type { AuthConfig, Platform } from "../platform";
+import { collectHeavyStatus, type HeavyStatus } from "../system-status/collect";
 import type { AuthVariables } from "./auth";
 import { defaultHook } from "./hook";
 import { ErrorSchema, errorBody } from "./schemas";
@@ -94,12 +95,26 @@ const RunningJobSchema = z
   })
   .openapi("AdminRunningJob");
 
+const BacklogSchema = z
+  .object({
+    name: z.enum(BACKLOG_NAMES).openapi({ description: "裏の仕組みの名前" }),
+    pending: z.int().nonnegative().openapi({ description: "待っている数" }),
+    oldestPendingAt: dateTime.nullable().openapi({
+      description: "いちばん古い待ちの時刻。待ちがないか、時刻が分からなければ null",
+    }),
+    lastProgressAt: dateTime.nullable().openapi({
+      description:
+        "最後に進んだ時刻（待ちを 1 件以上減らした最後の時刻）。まだ進んでいなければ null",
+    }),
+  })
+  .openapi("AdminBacklog");
+
 const statusRoute = createRoute({
   method: "get",
   path: "/admin/status",
   summary: "裏の仕事の今の状態（管理者だけ）",
   description:
-    "ジョブの表の種類ごとの数（行のない種類は返さない）と、今動いている仕事。ジョブの表の数は、集め終えてから 15 秒使い回し、collectedAt に数えた時刻を返す。今動いている仕事は求めのたびに読む。",
+    "裏の仕組みの積み残し、ジョブの表の種類ごとの数（行のない種類は返さない）、今動いている仕事、保存容量、プロセスのメモリ。重い読み取りで集める値（積み残し、ジョブの表の数、DB ファイルの大きさ）は、集め終えてから 15 秒使い回し、collectedAt に数え始めた時刻を返す。今動いている仕事、保存容量の使用量と上限、メモリは求めのたびに読む。",
   responses: {
     200: {
       description: "今の状態",
@@ -107,8 +122,22 @@ const statusRoute = createRoute({
         "application/json": {
           schema: z.object({
             collectedAt: dateTime,
+            backlogs: z.array(BacklogSchema),
             jobQueue: z.array(JobQueueTypeSchema),
             running: z.array(RunningJobSchema),
+            storage: z.object({
+              usedBytes: z.int().nonnegative().openapi({
+                description: "保存容量の見積もりの使用量（docs/decisions/retention.md の 2）",
+              }),
+              limitBytes: z.int().nonnegative().openapi({ description: "保存容量の上限" }),
+              databaseBytes: z.int().nonnegative().openapi({
+                description: "DB ファイルの大きさ（空きのページを含み、WAL は含まない）",
+              }),
+            }),
+            memory: z.object({
+              rssBytes: z.int().nonnegative(),
+              heapUsedBytes: z.int().nonnegative(),
+            }),
           }),
         },
       },
@@ -213,18 +242,16 @@ const summaryRoute = createRoute({
   },
 });
 
-type CollectedStatus = { at: Date; jobQueue: JobQueueTypeCounts[] };
-
 /**
  * 重い読み取りで集めた値の使い回し（決定の 6）。集めている途中は、同じ集計を待たせて 1 回にまとめる。
  * 15 秒は集め終えた時刻から数える。アプリを組み立て直しても使い回せるよう、Platform ごとに持つ
  */
 const statusCaches = new WeakMap<
   Platform,
-  { value: Promise<CollectedStatus>; settledAt: number | null }
+  { value: Promise<HeavyStatus>; settledAt: number | null }
 >();
 
-function collectStatus(platform: Platform): Promise<CollectedStatus> {
+function collectStatus(platform: Platform): Promise<HeavyStatus> {
   const cached = statusCaches.get(platform);
   if (
     cached !== undefined &&
@@ -232,11 +259,10 @@ function collectStatus(platform: Platform): Promise<CollectedStatus> {
   ) {
     return cached.value;
   }
-  const at = platform.now();
-  const entry: { value: Promise<CollectedStatus>; settledAt: number | null } = {
-    value: countJobQueue(platform.heavyRead, at).then((jobQueue) => {
+  const entry: { value: Promise<HeavyStatus>; settledAt: number | null } = {
+    value: collectHeavyStatus(platform).then((status) => {
       entry.settledAt = platform.now().getTime();
-      return { at, jobQueue };
+      return status;
     }),
     settledAt: null,
   };
@@ -253,10 +279,17 @@ export function adminApi(platform: Platform) {
   app.use("/admin/*", requireAdmin(platform));
   return app
     .openapi(statusRoute, async (c) => {
-      const { at, jobQueue } = await collectStatus(platform);
+      const { at, backlogs, jobQueue, databaseBytes } = await collectStatus(platform);
+      const usage = await readStorageUsage(platform.db);
       return c.json(
         {
           collectedAt: at.toISOString(),
+          backlogs: backlogs.map((row) => ({
+            name: row.name,
+            pending: row.pending,
+            oldestPendingAt: row.oldestPendingAt?.toISOString() ?? null,
+            lastProgressAt: row.lastProgressAt?.toISOString() ?? null,
+          })),
           jobQueue: jobQueue.map((row) => ({
             ...row,
             oldestUnclaimedDueAt: row.oldestUnclaimedDueAt?.toISOString() ?? null,
@@ -266,6 +299,8 @@ export function adminApi(platform: Platform) {
             attempt: job.attempt,
             startedAt: job.startedAt.toISOString(),
           })),
+          storage: { usedBytes: usage.bytes, limitBytes: usage.limitBytes, databaseBytes },
+          memory: platform.memory(),
         },
         200,
       );

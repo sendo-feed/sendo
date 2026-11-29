@@ -2167,6 +2167,54 @@
           "lastUsedAt"
         ]
       },
+      "AdminBacklog": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "enum": [
+              "feed-fetch",
+              "discord-fetch",
+              "article-language",
+              "article-search",
+              "article-analysis",
+              "article-analysis-backfill",
+              "translation",
+              "tag-judge",
+              "tag-rejudge",
+              "storage-measure"
+            ],
+            "description": "裏の仕組みの名前"
+          },
+          "pending": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "待っている数"
+          },
+          "oldestPendingAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "いちばん古い待ちの時刻。待ちがないか、時刻が分からなければ null"
+          },
+          "lastProgressAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "最後に進んだ時刻（待ちを 1 件以上減らした最後の時刻）。まだ進んでいなければ null"
+          }
+        },
+        "required": [
+          "name",
+          "pending",
+          "oldestPendingAt",
+          "lastProgressAt"
+        ]
+      },
       "AdminJobQueueType": {
         "type": "object",
         "properties": {
@@ -5806,7 +5854,7 @@
     "/admin/status": {
       "get": {
         "summary": "裏の仕事の今の状態（管理者だけ）",
-        "description": "ジョブの表の種類ごとの数（行のない種類は返さない）と、今動いている仕事。ジョブの表の数は、集め終えてから 15 秒使い回し、collectedAt に数えた時刻を返す。今動いている仕事は求めのたびに読む。",
+        "description": "裏の仕組みの積み残し、ジョブの表の種類ごとの数（行のない種類は返さない）、今動いている仕事、保存容量、プロセスのメモリ。重い読み取りで集める値（積み残し、ジョブの表の数、DB ファイルの大きさ）は、集め終えてから 15 秒使い回し、collectedAt に数え始めた時刻を返す。今動いている仕事、保存容量の使用量と上限、メモリは求めのたびに読む。",
         "responses": {
           "200": {
             "description": "今の状態",
@@ -5819,6 +5867,12 @@
                       "type": "string",
                       "format": "date-time"
                     },
+                    "backlogs": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/AdminBacklog"
+                      }
+                    },
                     "jobQueue": {
                       "type": "array",
                       "items": {
@@ -5830,12 +5884,57 @@
                       "items": {
                         "$ref": "#/components/schemas/AdminRunningJob"
                       }
+                    },
+                    "storage": {
+                      "type": "object",
+                      "properties": {
+                        "usedBytes": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "description": "保存容量の見積もりの使用量（docs/decisions/retention.md の 2）"
+                        },
+                        "limitBytes": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "description": "保存容量の上限"
+                        },
+                        "databaseBytes": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "description": "DB ファイルの大きさ（空きのページを含み、WAL は含まない）"
+                        }
+                      },
+                      "required": [
+                        "usedBytes",
+                        "limitBytes",
+                        "databaseBytes"
+                      ]
+                    },
+                    "memory": {
+                      "type": "object",
+                      "properties": {
+                        "rssBytes": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "heapUsedBytes": {
+                          "type": "integer",
+                          "minimum": 0
+                        }
+                      },
+                      "required": [
+                        "rssBytes",
+                        "heapUsedBytes"
+                      ]
                     }
                   },
                   "required": [
                     "collectedAt",
+                    "backlogs",
                     "jobQueue",
-                    "running"
+                    "running",
+                    "storage",
+                    "memory"
                   ]
                 }
               }

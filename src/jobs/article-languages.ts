@@ -6,6 +6,7 @@ import {
   type LanguageCursor,
   recordArticleLanguage,
 } from "../db/article-languages";
+import { recordBacklogProgress } from "../db/backlogs";
 import { getPageContent } from "../db/page-contents";
 import { articles } from "../db/schema";
 import { configureStorage, readStorageUsage } from "../db/storage";
@@ -105,6 +106,8 @@ export async function detectArticleLanguages(
     // 落ちても、それまでに保存した記事の分は積む（やり直しでは、保存した記事を拾わないため）
     await enqueueDecideTranslations(platform, stored);
   }
+  // 判定を保存した記事があれば、言語判定が進んだと記録する（docs/decisions/system-status.md の 2）
+  if (stored.length > 0) await recordBacklogProgress(platform.db, "article-language");
   // 読めない本文が先頭にたまっても、カーソルを進めてほかの記事を処理する。
   // 容量不足では連続投入せず、定期実行で先頭から拾い直す。
   const last = pending[LANGUAGE_BATCH_SIZE - 1];

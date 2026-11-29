@@ -1445,6 +1445,16 @@ export const jobRuns = sqliteTable(
   ],
 );
 
+/**
+ * 裏の仕組みの最後に進んだ時刻（docs/decisions/system-status.md の 2）。自分で時刻を持たない仕組みが、待ちを
+ * 1 件以上減らしたときに、仕組みの名前の 1 行へ書く（今の値と大きいほう）。行は仕組みの数だけで増えないので、
+ * 保存容量には含めない。同期に載せない
+ */
+export const backlogProgress = sqliteTable("backlog_progress", {
+  name: text("name").primaryKey(),
+  progressedAt: integer("progressed_at", { mode: "timestamp_ms" }).notNull(),
+});
+
 export type User = typeof users.$inferSelect;
 export type PageContent = typeof pageContents.$inferSelect;
 export type Identity = typeof identities.$inferSelect;

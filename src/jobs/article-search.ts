@@ -1,3 +1,4 @@
+import { recordBacklogProgress } from "../db/backlogs";
 import { configureStorage } from "../db/storage";
 import { htmlToText } from "../fetcher/parse-feed";
 import type { Platform } from "../platform";
@@ -11,6 +12,7 @@ export async function indexArticleSearch(
 ): Promise<void> {
   const { articleSearch, db } = platform;
   await configureStorage(db, platform.retentionConfig.maxBytes);
+  let stored = 0;
   for (const row of await articleSearch.pending(SEARCH_INDEX_BATCH_SIZE)) {
     let body = row.pageHtml;
     if (body === null && row.contentKey !== null) {
@@ -30,14 +32,18 @@ export async function indexArticleSearch(
     // 文字列と trigram 索引、行の大きさの見積もり。
     const bytes = 512 + encoder.encode(content).length * 8;
     if (
-      !(await articleSearch.store({
+      await articleSearch.store({
         articleId: row.articleId,
         revision: row.revision,
         content,
         bytes,
-      }))
+      })
     ) {
+      stored++;
+    } else {
       await articleSearch.retry(row);
     }
   }
+  // 索引に入れた記事があれば、検索の索引が進んだと記録する（docs/decisions/system-status.md の 2）
+  if (stored > 0) await recordBacklogProgress(db, "article-search");
 }

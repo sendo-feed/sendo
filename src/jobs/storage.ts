@@ -1,5 +1,6 @@
 import { sql } from "drizzle-orm";
 import { getRow } from "../db";
+import { recordBacklogProgress } from "../db/backlogs";
 import { DB_NOW_MS } from "../db/clock";
 import {
   configureStorage,
@@ -32,6 +33,8 @@ export async function measureExistingContents(
   ) where bytes is null and key in (
     select json_extract(value, '$.key') from json_each(${JSON.stringify(sizes)})
   )`);
+  // 測った本文があれば、容量の集計が進んだと記録する（docs/decisions/system-status.md の 2）
+  await recordBacklogProgress(platform.db, "storage-measure");
 }
 
 /** 保存前の確認。最終的な容量の確認は、それぞれの INSERT のトリガーでも行う */

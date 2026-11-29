@@ -21,6 +21,7 @@ import {
   readBackfill,
 } from "../db/article-analysis-backfill";
 import { readArticleCategories } from "../db/article-categories";
+import { recordBacklogProgress } from "../db/backlogs";
 import { dbNow } from "../db/clock";
 import { configureStorage, readStorageUsage } from "../db/storage";
 import { escapeHtml } from "../lib/html";
@@ -45,6 +46,7 @@ export async function analyzeArticles(
 ): Promise<void> {
   await configureStorage(platform.db, platform.retentionConfig.maxBytes);
   const share = options.background ? BACKGROUND_STORAGE_SHARE : CHAIN_STORAGE_SHARE;
+  let analyzed = 0;
   for (const articleId of articleIds.slice(0, ANALYSIS_ARTICLES_PER_JOB)) {
     let outcome: AnalysisOutcome;
     try {
@@ -53,6 +55,7 @@ export async function analyzeArticles(
       console.warn("could not analyze article", { articleId, error });
       continue;
     }
+    if (outcome === "analyzed") analyzed++;
     if (outcome === "capacity") {
       console.warn("article analysis deferred: storage is nearly full or still being measured", {
         articleId,
@@ -60,6 +63,8 @@ export async function analyzeArticles(
       break;
     }
   }
+  // 解析を書いた記事があれば、新しい記事の解析が進んだと記録する（docs/decisions/system-status.md の 2）
+  if (analyzed > 0) await recordBacklogProgress(platform.db, "article-analysis");
   // 埋め込みを保存した記事は、受信箱に持つ人の判定待ちに積まれている（docs/decisions/auto-tagging.md の 5）
   await enqueueQueuedJudges(platform, {
     articleIds: articleIds.slice(0, ANALYSIS_ARTICLES_PER_JOB),
@@ -281,6 +286,8 @@ export async function runAnalysisBackfill(
 
   let cursor = state.cursor;
   let analyzed = 0;
+  /** 解析を書いた記事の数（試した数の analyzed とは別） */
+  let written = 0;
   let stopped = false;
   const analyzedIds: string[] = [];
   for (const article of articles) {
@@ -301,18 +308,22 @@ export async function runAnalysisBackfill(
         console.warn("could not analyze article in backfill", { articleId: article.id, error });
         outcome = "skipped";
       }
+      if (outcome === "analyzed") written++;
       if (outcome === "capacity") {
         // 後回しにした記事があれば、位置を進めずに止まる（決定の 4）
         console.warn("article analysis backfill deferred: storage is nearly full", {
           articleId: article.id,
         });
         await advanceBackfill(db, { read: state, cursor, finished: false });
+        if (written > 0) await recordBacklogProgress(db, "article-analysis-backfill");
         await enqueueQueuedJudges(platform, { articleIds: analyzedIds });
         return;
       }
     }
     cursor = { createdAt: article.createdAt, id: article.id };
   }
+  // 解析を書いた記事があれば、遡及が進んだと記録する（docs/decisions/system-status.md の 2）
+  if (written > 0) await recordBacklogProgress(db, "article-analysis-backfill");
   // 埋め込みを保存した記事は、受信箱に持つ人の判定待ちに積まれている（docs/decisions/auto-tagging.md の 5）
   await enqueueQueuedJudges(platform, { articleIds: analyzedIds });
   const finished = !stopped && articles.length < BACKFILL_SCAN_PER_JOB;
