@@ -30,11 +30,22 @@ export function startScheduler(
   let running: Promise<void> | undefined;
   let stopped = false;
 
+  /**
+   * 次の区切りにタイマーをかける。タイマーは時計で見てわずかに早く発火することがあるので、発火したときに
+   * 時計がまだ区切りに届いていなければ、tick を呼ばずにかけ直す（そのまま呼ぶと、tick の中の時刻が区切りの
+   * 手前になり、かけ直すと同じ区切りでもう一度呼ぶ）。時計が戻ったときも、戻った時刻から次の区切りを
+   * 決め直す。遅れて発火したときは、過ぎた区切りを飛ばす
+   */
   const arm = () => {
     if (stopped) return;
-    const scheduledTime = nextScheduledTime(now(), intervalMs);
+    const current = now();
+    const scheduledTime = nextScheduledTime(current, intervalMs);
     timer = setTimeout(
       () => {
+        if (now() < scheduledTime) {
+          arm();
+          return;
+        }
         if (running === undefined) {
           running = tick(scheduledTime)
             .catch((error) => console.error("scheduled run failed", loggableError(error)))
@@ -46,7 +57,7 @@ export function startScheduler(
         }
         arm();
       },
-      Math.max(0, scheduledTime.getTime() - now().getTime()),
+      Math.max(0, scheduledTime.getTime() - current.getTime()),
     );
   };
   arm();
