@@ -93,6 +93,56 @@ function fromBytes(value: Uint8Array | ArrayBuffer): Float32Array {
   );
 }
 
+function dot(a: Float32Array, b: Float32Array): number {
+  return a.reduce((sum, value, i) => sum + value * (b[i] ?? 0), 0);
+}
+
+/**
+ * 決定（docs/decisions/auto-tagging.md の 1）どおりのタグのベクトル。手で付けた記事の平均から、受信箱の記事の
+ * 平均の向きの成分を取り除き、名前と説明の埋め込みに 0.5 の重みで足して正規化する
+ */
+function expectedVector(
+  name: Float32Array,
+  positives: readonly Float32Array[],
+  mean: Float32Array,
+): Float32Array {
+  if (positives.length === 0) return normalize(name);
+  const average = name.map(
+    (_, i) => positives.reduce((sum, p) => sum + (p[i] ?? 0), 0) / positives.length,
+  );
+  const scale = dot(average, mean) / dot(mean, mean);
+  return normalize(
+    name.map((value, i) => value + 0.5 * ((average[i] ?? 0) - scale * (mean[i] ?? 0))),
+  );
+}
+
+/** 統計と同じ記事（今の版の埋め込みのある受信箱の新しい 2,000 件）の平均 */
+async function inboxMean(userId: string, embeddingRevision = 1): Promise<Float32Array> {
+  const rows = (
+    await testDb
+      .prepare(
+        `SELECT x.embedding FROM user_articles ua JOIN article_analyses x ON x.article_id = ua.article_id
+        WHERE ua.user_id = ? AND x.embedding_revision = ? AND x.embedding IS NOT NULL
+        ORDER BY ua.created_at DESC, ua.article_id DESC LIMIT 2000`,
+      )
+      .bind(userId, embeddingRevision)
+      .all<{ embedding: ArrayBuffer }>()
+  ).results.map((row) => fromBytes(row.embedding));
+  const mean = new Float32Array(DIMENSION);
+  for (const row of rows)
+    for (let i = 0; i < DIMENSION; i++) mean[i] = (mean[i] ?? 0) + (row[i] ?? 0) / rows.length;
+  return mean;
+}
+
+async function tagVector(tagId: string): Promise<Float32Array> {
+  return fromBytes(
+    (await testDb
+      .prepare("SELECT vector FROM tags WHERE id = ?")
+      .bind(tagId)
+      .first<Uint8Array>("vector")) ?? new Uint8Array(),
+  );
+}
+
 type Article = { title: string; embedding: Float32Array | null };
 
 const rss = (items: readonly Article[]) =>
@@ -337,13 +387,23 @@ describe("タグの版", () => {
     // 同じ状態の再送では上げない
     await t.request(`/articles/${article}/tags/${rust}`, "PUT", { on: true });
     expect(await revision()).toBe(3);
+    // 手で付けた行を外すと、手で付けた記事の集まりが変わるので上げる
     await t.request(`/articles/${article}/tags/${rust}`, "PUT", { on: false });
     expect(await revision()).toBe(4);
+    // 手で外した行の取り消しは、ベクトルが変わらないので上げない
     expect((await t.request(`/articles/${article}/tags/${rust}`, "DELETE")).status).toBe(204);
+    expect(await revision()).toBe(4);
+    // 手で付けた行の取り消しは上げる
+    await t.request(`/articles/${article}/tags/${rust}`, "PUT", { on: true });
     expect(await revision()).toBe(5);
+    expect((await t.request(`/articles/${article}/tags/${rust}`, "DELETE")).status).toBe(204);
+    expect(await revision()).toBe(6);
     // 手直しのない取り消しでは上げない
     await t.request(`/articles/${article}/tags/${rust}`, "DELETE");
-    expect(await revision()).toBe(5);
+    expect(await revision()).toBe(6);
+    // 付いていない記事を手で外すだけでは上げない
+    await t.request(`/articles/${await t.articleId("noise-1")}/tags/${rust}`, "PUT", { on: false });
+    expect(await revision()).toBe(6);
 
     // 位置を先頭に戻す
     await testDb
@@ -354,14 +414,14 @@ describe("タグの版", () => {
       .run();
     expect((await t.request(`/tags/${rust}`, "DELETE")).status).toBe(204);
     expect(await t.state()).toMatchObject({
-      revision: 6,
+      revision: 7,
       cursor_created_at: null,
       cursor_article_id: null,
       finished: 0,
     });
     // 消したタグの再送では上げない
     await t.request(`/tags/${rust}`, "DELETE");
-    expect(await revision()).toBe(6);
+    expect(await revision()).toBe(7);
     // API で変えたら、判定し直しの仕事を積む
     expect(t.takeRejudges().length).toBeGreaterThan(0);
   });
@@ -442,11 +502,11 @@ describe("判定し直し", () => {
     expect(z(noise(1_000))).toBeLessThan(TAG_SCORE_THRESHOLD);
   });
 
-  it("タグのベクトルは「名前。説明」の埋め込みに、手で付けた記事の平均 0.5・外した記事の平均 0.25 の重みで足す。今の版の埋め込みのない記事は足さない", async () => {
+  it("タグのベクトルは「名前。説明」の埋め込みに、手で付けた記事の平均から受信箱の記事の平均の向きの成分を取り除いて 0.5 の重みで足す。手で外した記事と、今の版の埋め込みのない記事は足さない", async () => {
     const t = await setup();
     await t.feed(standardArticles());
     const go = await t.tag("Go", "プログラミング言語");
-    const plus = [await t.articleId("noise-1"), await t.articleId("noise-2")];
+    const plus = [await t.articleId("noise-1"), await t.articleId("rust-1")];
     const minus = await t.articleId("rust-0");
     const stale = await t.articleId("noise-3");
     for (const id of plus) await t.request(`/articles/${id}/tags/${go}`, "PUT", { on: true });
@@ -459,31 +519,31 @@ describe("判定し直し", () => {
       .run();
     await t.rejudge();
     expect(t.articleAnalysis.embedText).toHaveBeenCalledWith("Go。プログラミング言語");
-    const vector = fromBytes(
-      (await testDb
-        .prepare("SELECT vector FROM tags WHERE id = ?")
-        .bind(go)
-        .first<Uint8Array>("vector")) ?? new Uint8Array(),
-    );
     const embedding = (title: string) => t.embeddings.get(title) ?? new Float32Array();
-    const expected = normalize(
-      axis(2).map(
-        (value, i) =>
-          value +
-          0.5 * (((embedding("noise-1")[i] ?? 0) + (embedding("noise-2")[i] ?? 0)) / 2) -
-          0.25 * (embedding("rust-0")[i] ?? 0),
-      ),
+    const mean = await inboxMean(t.user.id);
+    // 統計の記事（今の版の埋め込みのある受信箱の記事）の平均。古い版の記事は入らない
+    expect(mean[0]).toBeCloseTo(
+      standardArticles()
+        .filter((article) => article.title !== "noise-3")
+        .reduce((sum, article) => sum + (article.embedding?.[0] ?? 0), 0) / 119,
+      5,
     );
+    const expected = expectedVector(axis(2), [embedding("noise-1"), embedding("rust-1")], mean);
+    const vector = await tagVector(go);
     for (let i = 0; i < DIMENSION; i++) expect(vector[i]).toBeCloseTo(expected[i] ?? 0, 5);
     expect(
       Array.from(
-        rocchio(axis(2), [
-          { on: 1, embedding: toBytes(embedding("noise-1")) },
-          { on: 1, embedding: toBytes(embedding("noise-2")) },
-          { on: 0, embedding: toBytes(embedding("rust-0")) },
-        ]),
+        rocchio(axis(2), [toBytes(embedding("noise-1")), toBytes(embedding("rust-1"))], mean),
       ).map((value) => Number(value.toFixed(5))),
     ).toEqual(Array.from(expected).map((value) => Number(value.toFixed(5))));
+
+    // 手で外した記事だけのタグは、名前と説明の埋め込みだけで作る
+    const rust = await t.tag("Rust");
+    await t.request(`/articles/${await t.articleId("noise-5")}/tags/${rust}`, "PUT", {
+      on: false,
+    });
+    await t.rejudge();
+    expect(Array.from(await tagVector(rust))).toEqual(Array.from(axis(0)));
   });
 
   it(`統計を求めた記事が ${STATS_MIN_COUNT} 件未満か、標準偏差が 0.001 未満なら自動で付けない`, async () => {
@@ -917,7 +977,7 @@ describe("判定し直しの重なり（続き）", () => {
     }
   });
 
-  it("判定の途中で手で付け外しされたら、手直しの行を変えず、新しい版で判定し直す", async () => {
+  it("判定の途中で手で外されたら、手直しの行を変えない（手で外すだけでは版を上げない）", async () => {
     const t = await setup();
     await t.feed(standardArticles());
     const rust = await t.tag("Rust");
@@ -1322,6 +1382,28 @@ describe("手で付けた記事に埋め込みが初めて入ったときの版�
     expect(await revision()).toBe(before + 1);
   });
 
+  it("手で外しただけの記事に埋め込みが初めて入っても上げない", async () => {
+    const t = await setup();
+    await t.feed([...standardArticles().slice(0, 3), { title: "pending-3", embedding: axis(3) }]);
+    const rust = await t.tag("Rust");
+    const pending = await t.articleId("pending-3");
+    await testDb.prepare("DELETE FROM article_analyses WHERE article_id = ?").bind(pending).run();
+    expect(
+      (await t.request(`/articles/${pending}/tags/${rust}`, "PUT", { on: false })).status,
+    ).toBe(200);
+    const before = (await t.state())?.revision;
+    await runJob(t.platform, { type: "analyze-articles", articleIds: [pending] });
+    expect(
+      await testDb
+        .prepare(
+          "SELECT count(*) AS n FROM article_analyses WHERE article_id = ? AND embedding IS NOT NULL",
+        )
+        .bind(pending)
+        .first("n"),
+    ).toBe(1);
+    expect((await t.state())?.revision).toBe(before);
+  });
+
   it("同じ記事を受信箱に持っていても、手直しのない人の版は上げない。購読をやめて受信箱にない手直しでも上げない", async () => {
     const t = await setup();
     await t.feed(standardArticles().slice(0, 3));
@@ -1483,7 +1565,7 @@ describe("判定待ちの表で新しい記事を判定する（#445）", () => 
     const rust3 = await t.articleId("rust-3");
     await t.request(`/articles/${rust3}/tags/${t.rust}`, "PUT", { on: false });
     expect(await t.queue()).toEqual([]);
-    // 判定し直しの前（1 分以内）に取り消す：タグの入力は元に戻るので、判定し直しの対象にならない
+    // 手で外すだけと、外したのを取り消すだけでは版を上げないので、判定し直しの対象にならない
     expect((await t.request(`/articles/${rust3}/tags/${t.rust}`, "DELETE")).status).toBe(204);
     expect((await t.queue()).map((row) => row.title)).toEqual(["rust-3"]);
     await t.rejudge();
@@ -2181,5 +2263,87 @@ describe("判定の版・埋め込みの版・統計の求め直し（#426）", 
     ).toBe(200);
     await t.rejudge();
     expect(await t.autoTitles(rust)).toEqual(rustTitles);
+  });
+});
+
+describe("手で外した記事はベクトルに使わない（#456）", () => {
+  const hashes = (tagId: string) =>
+    testDb
+      .prepare("SELECT vector_source_hash, vector_hash, judged_hash FROM tags WHERE id = ?")
+      .bind(tagId)
+      .first();
+
+  it("自動で付いた記事を手で外しても版を上げず、ほかの記事の自動のタグも変えない。取り消すと判定待ちの表から判定し直して付く", async () => {
+    const t = await setup();
+    await t.feed(standardArticles());
+    const rust = await t.tag("Rust");
+    const go = await t.tag("Go");
+    await t.rejudge();
+    expect(await t.autoTitles(rust)).toEqual(rustTitles);
+    const revision = (await t.state())?.revision;
+    const before = await hashes(rust);
+    const rust3 = await t.articleId("rust-3");
+
+    expect((await t.request(`/articles/${rust3}/tags/${rust}`, "PUT", { on: false })).status).toBe(
+      200,
+    );
+    expect((await t.state())?.revision).toBe(revision);
+    expect(await t.rejudgeRemaining()).toBe(0);
+    const withoutRust3 = rustTitles.filter((title) => title !== "rust-3");
+    expect(await t.autoTitles(rust)).toEqual(withoutRust3);
+
+    // 別のタグを変えて版が上がっても、入力のハッシュは変わらないので、Rust は作り直さず判定し直さない
+    await t.touch(go);
+    await t.rejudge();
+    expect(await hashes(rust)).toEqual(before);
+    expect(await t.autoTitles(rust)).toEqual(withoutRust3);
+    expect(
+      await testDb
+        .prepare(
+          `SELECT kind, "on", deleted_at FROM article_tags WHERE tag_id = ? AND article_id = ?`,
+        )
+        .bind(rust, rust3)
+        .first(),
+    ).toEqual({ kind: "manual", on: 0, deleted_at: null });
+
+    // 取り消すと、版は上げず、その記事を判定待ちの表に積んで判定し直す
+    const settled = (await t.state())?.revision;
+    expect((await t.request(`/articles/${rust3}/tags/${rust}`, "DELETE")).status).toBe(204);
+    expect((await t.state())?.revision).toBe(settled);
+    expect((await t.queue()).map((row) => row.title)).toEqual(["rust-3"]);
+    for (const job of t.takeJudges()) await runJob(t.platform, job);
+    expect(await t.autoTitles(rust)).toEqual(rustTitles);
+    expect(await t.queue()).toEqual([]);
+  });
+
+  it("入力が同じタグは、別のタグを変えてもベクトルを使い回し、統計の求め直しでは受信箱の記事の平均を求め直して作り直す", async () => {
+    const t = await setup();
+    await t.feed(standardArticles());
+    const go = await t.tag("Go");
+    const rust = await t.tag("Rust");
+    await t.request(`/articles/${await t.articleId("rust-1")}/tags/${go}`, "PUT", { on: true });
+    await t.rejudge();
+    const positive = t.embeddings.get("rust-1") ?? new Float32Array();
+    const first = await tagVector(go);
+    const firstExpected = expectedVector(axis(1), [positive], await inboxMean(t.user.id));
+    for (let i = 0; i < DIMENSION; i++) expect(first[i]).toBeCloseTo(firstExpected[i] ?? 0, 5);
+
+    // 受信箱の記事が増えて、受信箱の記事の平均が変わる（統計の求め直しの条件には当たらない数）
+    await t.feed(
+      Array.from({ length: 30 }, (_, i) => ({ title: `shift-${i}`, embedding: near(0, 50 + i) })),
+    );
+    // 別のタグを変えただけでは、Go のベクトルを作り直さない
+    await t.touch(rust);
+    await t.rejudge();
+    expect(Array.from(await tagVector(go))).toEqual(Array.from(first));
+
+    // 統計の求め直し（60 件のときに求めた統計なら、100 件をまたいでいる）
+    await testDb.prepare("UPDATE tags SET stats_count = 60 WHERE id = ?").bind(go).run();
+    await runScheduled(t.platform, new Date("2026-11-28T05:10:00Z"));
+    await t.rejudge();
+    const second = await tagVector(go);
+    const secondExpected = expectedVector(axis(1), [positive], await inboxMean(t.user.id));
+    for (let i = 0; i < DIMENSION; i++) expect(second[i]).toBeCloseTo(secondExpected[i] ?? 0, 5);
+    expect(Math.abs((second[0] ?? 0) - (first[0] ?? 0))).toBeGreaterThan(0.001);
   });
 });
