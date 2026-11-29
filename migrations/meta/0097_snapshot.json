@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "caacdf54-26ab-4ac2-a181-bfdb3d68d27e",
+  "id": "0c37ed17-15b4-468f-ac7b-8e70268c29bb",
   "prevId": "7d60a71f-69d9-454c-ae11-27a8e750b125",
   "tables": {
     "access_tokens": {
@@ -2623,6 +2623,16 @@
         "job_runs_result_finished_idx": {
           "name": "job_runs_result_finished_idx",
           "columns": [
+            "result",
+            "finished_at",
+            "id"
+          ],
+          "isUnique": false
+        },
+        "job_runs_type_result_finished_idx": {
+          "name": "job_runs_type_result_finished_idx",
+          "columns": [
+            "type",
             "result",
             "finished_at",
             "id"

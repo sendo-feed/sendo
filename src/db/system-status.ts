@@ -83,15 +83,25 @@ export interface JobRunRow extends JobRunRecord {
 
 /**
  * 実行の記録を、新しい順（終えた時刻、記録の ID の降順）に limit 行まで読む。索引で上限の行数だけを
- * 読むので、主の接続で読む（決定の 6）。次のページがあれば、その位置も返す
+ * 読むので、主の接続で読む（決定の 6）。次のページがあれば、その位置も返す。
+ *
+ * 絞り込みの組ごとに使う索引：なし → (finished_at, id)、種類 → (type, …)、結果 → (result, …)、
+ * 種類と結果 → (type, result, …)、仕事の行の ID（ほかと組んでも）→ (job_id, attempt)。1 つの仕事の
+ * 記録は数行なので、仕事の行の ID があれば、ほかの条件の列は単項の + で索引に使わせない（統計がないと
+ * プランナーが種類や結果の索引を選び、その種類の行を全部なめるため）
  */
 export async function listJobRuns(
   db: Database,
   input: JobRunFilter & { cursor?: JobRunCursor | undefined; limit: number },
 ): Promise<{ runs: JobRunRow[]; next: JobRunCursor | null }> {
   const conditions: SQL[] = [];
-  if (input.type !== undefined) conditions.push(sql`type = ${input.type}`);
-  if (input.result !== undefined) conditions.push(sql`result = ${input.result}`);
+  const byJob = input.jobId !== undefined;
+  if (input.type !== undefined) {
+    conditions.push(byJob ? sql`+type = ${input.type}` : sql`type = ${input.type}`);
+  }
+  if (input.result !== undefined) {
+    conditions.push(byJob ? sql`+result = ${input.result}` : sql`result = ${input.result}`);
+  }
   if (input.jobId !== undefined) conditions.push(sql`job_id = ${input.jobId}`);
   if (input.since !== undefined) conditions.push(sql`finished_at >= ${input.since.getTime()}`);
   if (input.until !== undefined) conditions.push(sql`finished_at < ${input.until.getTime()}`);

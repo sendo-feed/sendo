@@ -12,4 +12,5 @@ CREATE TABLE `job_runs` (
 CREATE UNIQUE INDEX `job_runs_job_attempt_idx` ON `job_runs` (`job_id`,`attempt`);--> statement-breakpoint
 CREATE INDEX `job_runs_finished_idx` ON `job_runs` (`finished_at`,`id`);--> statement-breakpoint
 CREATE INDEX `job_runs_type_finished_idx` ON `job_runs` (`type`,`finished_at`,`id`);--> statement-breakpoint
-CREATE INDEX `job_runs_result_finished_idx` ON `job_runs` (`result`,`finished_at`,`id`);
+CREATE INDEX `job_runs_result_finished_idx` ON `job_runs` (`result`,`finished_at`,`id`);--> statement-breakpoint
+CREATE INDEX `job_runs_type_result_finished_idx` ON `job_runs` (`type`,`result`,`finished_at`,`id`);

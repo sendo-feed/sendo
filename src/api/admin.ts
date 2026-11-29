@@ -99,7 +99,7 @@ const statusRoute = createRoute({
   path: "/admin/status",
   summary: "裏の仕事の今の状態（管理者だけ）",
   description:
-    "ジョブの表の種類ごとの数（行のない種類は返さない）と、今動いている仕事。ジョブの表の数は 15 秒使い回し、collectedAt に集めた時刻を返す。今動いている仕事は求めのたびに読む。",
+    "ジョブの表の種類ごとの数（行のない種類は返さない）と、今動いている仕事。ジョブの表の数は、集め終えてから 15 秒使い回し、collectedAt に数えた時刻を返す。今動いている仕事は求めのたびに読む。",
   responses: {
     200: {
       description: "今の状態",
@@ -186,7 +186,7 @@ const summaryRoute = createRoute({
   path: "/admin/job-runs/summary",
   summary: "仕事の実行の記録の集計（管理者だけ）",
   description:
-    "[since, until) に終えた記録を、区切り × 種類ごとに数える。記録のない区切りと種類は返さない。既定は直近 24 時間を 1 時間ごと。区切りの数は 2,016 まで。",
+    "[since, until) に終えた記録を、区切り × 種類ごとに数える。区切りは UNIX 時間の 0（UTC の 0 時）にそろえ、範囲の両端が区切りの途中なら、両端の区切りは範囲の中の記録だけを数える。記録のない区切りと種類は返さない。既定は直近 24 時間を 1 時間ごと。範囲にかかる区切りの数は 2,016 まで。",
   request: {
     query: z.object({
       since: z.iso.datetime({ offset: true }).optional(),
@@ -216,23 +216,36 @@ const summaryRoute = createRoute({
 type CollectedStatus = { at: Date; jobQueue: JobQueueTypeCounts[] };
 
 /**
- * 重い読み取りで集めた値の使い回し。同時の求めも 1 回の集計にまとめる。アプリを組み立て直しても
- * 使い回せるよう、Platform ごとに持つ
+ * 重い読み取りで集めた値の使い回し（決定の 6）。集めている途中は、同じ集計を待たせて 1 回にまとめる。
+ * 15 秒は集め終えた時刻から数える。アプリを組み立て直しても使い回せるよう、Platform ごとに持つ
  */
-const statusCaches = new WeakMap<Platform, { at: number; value: Promise<CollectedStatus> }>();
+const statusCaches = new WeakMap<
+  Platform,
+  { value: Promise<CollectedStatus>; settledAt: number | null }
+>();
 
 function collectStatus(platform: Platform): Promise<CollectedStatus> {
-  const now = platform.now();
   const cached = statusCaches.get(platform);
-  if (cached !== undefined && now.getTime() - cached.at < STATUS_CACHE_MS) return cached.value;
-  const value = countJobQueue(platform.heavyRead, now).then((jobQueue) => ({ at: now, jobQueue }));
-  const entry = { at: now.getTime(), value };
+  if (
+    cached !== undefined &&
+    (cached.settledAt === null || platform.now().getTime() - cached.settledAt < STATUS_CACHE_MS)
+  ) {
+    return cached.value;
+  }
+  const at = platform.now();
+  const entry: { value: Promise<CollectedStatus>; settledAt: number | null } = {
+    value: countJobQueue(platform.heavyRead, at).then((jobQueue) => {
+      entry.settledAt = platform.now().getTime();
+      return { at, jobQueue };
+    }),
+    settledAt: null,
+  };
   statusCaches.set(platform, entry);
   // 失敗したものは使い回さない
-  value.catch(() => {
+  entry.value.catch(() => {
     if (statusCaches.get(platform) === entry) statusCaches.delete(platform);
   });
-  return value;
+  return entry.value;
 }
 
 export function adminApi(platform: Platform) {
@@ -299,19 +312,22 @@ export function adminApi(platform: Platform) {
       if (since.getTime() >= until.getTime()) {
         return c.json(errorBody("invalid_request", "since must be before until"), 400);
       }
-      if ((until.getTime() - since.getTime()) / bucketMs > MAX_SUMMARY_BUCKETS) {
+      // 区切りは UNIX 時間の 0 にそろえるので、範囲の両端が区切りの途中なら、両端の区切りも数える
+      const buckets =
+        Math.floor((until.getTime() - 1) / bucketMs) - Math.floor(since.getTime() / bucketMs) + 1;
+      if (buckets > MAX_SUMMARY_BUCKETS) {
         return c.json(
           errorBody("invalid_request", `too many buckets; at most ${MAX_SUMMARY_BUCKETS}`),
           400,
         );
       }
-      const buckets = await summarizeJobRuns(platform.heavyRead, { since, until, bucketMs });
+      const rows = await summarizeJobRuns(platform.heavyRead, { since, until, bucketMs });
       return c.json(
         {
           since: since.toISOString(),
           until: until.toISOString(),
           bucket,
-          buckets: buckets.map((row) => ({ ...row, start: row.start.toISOString() })),
+          buckets: rows.map((row) => ({ ...row, start: row.start.toISOString() })),
         },
         200,
       );

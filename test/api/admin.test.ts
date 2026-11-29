@@ -90,6 +90,17 @@ describe("管理者の判定（docs/decisions/system-status.md の 5）", () => 
     }
   });
 
+  it("管理者でなければ、入力が正しくなくても 403（入力を確かめる前に断る）", async () => {
+    const { platform } = setup({ adminEmails: [] });
+    for (const path of [
+      "/api/v1/admin/job-runs?limit=0",
+      "/api/v1/admin/job-runs?cursor=x",
+      "/api/v1/admin/job-runs/summary?bucket=5m",
+    ]) {
+      expect((await requestApp(platform, path)).status, path).toBe(403);
+    }
+  });
+
   it("ADMIN_EMAILS がなければ、管理者はいない（誰にも 403）", async () => {
     const { platform } = setup({ adminEmails: [] });
     for (const path of paths) {
@@ -167,6 +178,10 @@ describe("実行の記録の一覧（docs/decisions/system-status.md の 6）", 
       (await get<{ runs: JobRunJson[] }>(platform, `/api/v1/admin/job-runs?${query}`)).body.runs;
 
     expect((await list("type=clean-up")).map((r) => r.type)).toEqual(["clean-up"]);
+    expect(await list("type=clean-up&result=retrying")).toEqual([]);
+    expect((await list("type=index-article-search&result=retrying")).map((r) => r.attempt)).toEqual(
+      [2, 1],
+    );
     expect((await list("result=gave_up")).map((r) => r.attempt)).toEqual([MAX_ATTEMPTS]);
     const [failed] = await list("type=index-article-search&result=retrying");
     expect((await list(`jobId=${failed?.jobId}`)).map((r) => [r.attempt, r.result])).toEqual([
@@ -307,6 +322,14 @@ describe("実行の記録の集計（docs/decisions/system-status.md の 6）", 
       ),
     ).toBe(400);
     expect(await summary("bucket=5m")).toBe(400);
+    // 範囲の両端が区切りの途中なら、両端の区切りも数える（範囲の長さは上限ちょうどでも、区切りは 1 つ多い）
+    expect(
+      await summary(
+        `since=${at(MINUTE)}&until=${at(MINUTE + MAX_SUMMARY_BUCKETS * 10 * MINUTE)}&bucket=10m`,
+      ),
+    ).toBe(400);
+    // since だけを指定すれば、until は今
+    expect(await summary(`since=${new Date(now().getTime() - HOUR).toISOString()}`)).toBe(200);
   });
 });
 

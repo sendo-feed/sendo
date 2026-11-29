@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { insertArticles } from "../../src/db/articles";
 import { readRemovalHorizon } from "../../src/db/retention";
 import { unsubscribe } from "../../src/db/subscriptions";
@@ -240,6 +240,7 @@ describe("仕事の実行の記録の片付け（docs/decisions/system-status.md
   });
 
   it("1 回の片付けで消すのは上限まで。残りは次の片付けで消す", async () => {
+    const warnings = vi.spyOn(console, "warn").mockImplementation(() => {});
     const { platform } = createTestPlatform({ now: () => NOW });
     const limit = SWEEP_ROUNDS.jobRuns * SWEEP_BATCH;
     // 上限より 1 行多い古い記録（動かして作るには多すぎるので、直接入れる）
@@ -254,6 +255,11 @@ describe("仕事の実行の記録の片付け（docs/decisions/system-status.md
 
     expect((await runCleanUp(platform)).jobRuns).toBe(limit);
     expect(await jobRunCount()).toBe(1);
+    expect(warnings).toHaveBeenCalledWith(
+      "old job runs may remain; continuing at the next clean-up",
+      expect.anything(),
+    );
+    warnings.mockRestore();
     expect((await runCleanUp(platform)).jobRuns).toBe(1);
     expect(await jobRunCount()).toBe(0);
   });

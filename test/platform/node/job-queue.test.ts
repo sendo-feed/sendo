@@ -303,6 +303,61 @@ describe("仕事の表", () => {
       expect(await hooked.runDue(run)).toBe(0);
     });
 
+    it("同じプロセスで借りの期限が切れて取り出し直しても、両方が動いている仕事に見え、終わったほうだけ消える", async () => {
+      vi.spyOn(console, "error").mockImplementation(() => {});
+      await queue.enqueue([CLEAN_UP]);
+      let finishFirst: () => void = () => {};
+      const first = queue.runDue(
+        () =>
+          new Promise<void>((resolve) => {
+            finishFirst = resolve;
+          }),
+      );
+      await vi.waitFor(() => expect(queue.running()).toHaveLength(1));
+
+      advance(LEASE_MS);
+      let finishSecond: () => void = () => {};
+      const second = queue.runDue(
+        () =>
+          new Promise<void>((resolve) => {
+            finishSecond = resolve;
+          }),
+      );
+      await vi.waitFor(() => expect(queue.running()).toHaveLength(2));
+      expect(queue.running().map((job) => job.attempt)).toEqual([1, 2]);
+
+      finishFirst();
+      await first;
+      expect(queue.running().map((job) => job.attempt)).toEqual([2]);
+      finishSecond();
+      await second;
+      expect(queue.running()).toEqual([]);
+    });
+
+    it("やり直しの回で記録を書くのに失敗しても、やり直しの時刻へ送る", async () => {
+      vi.spyOn(console, "error").mockImplementation(() => {});
+      await testDb.exec("DELETE FROM job_queue");
+      await testDb.exec("DELETE FROM job_runs");
+      const hook = statementHook(/insert into job_runs/i, async () => {
+        throw new Error("disk is full");
+      });
+      const hooked = createSqliteJobQueue(hook.db, { now: () => clock });
+      await hooked.enqueue([CLEAN_UP]);
+      const failing = vi.fn(async () => {
+        throw new Error("boom");
+      });
+
+      expect(await hooked.runDue(failing)).toBe(1);
+      expect(hook.fired()).toBe(true);
+      expect(await testDb.prepare("SELECT attempts, run_at FROM job_queue").first()).toEqual({
+        attempts: 1,
+        run_at: clock.getTime() + RETRY_DELAY_MS,
+      });
+      advance(RETRY_DELAY_MS);
+      expect(await hooked.runDue(failing)).toBe(1);
+      expect(failing).toHaveBeenCalledTimes(2);
+    });
+
     it("同じ仕事の行の同じ回は、二重に書いても 1 行だけ", async () => {
       const run = {
         jobId: "job-1",

@@ -223,6 +223,10 @@ export async function runCleanUp(
   const jobRuns = await repeat(SWEEP_ROUNDS.jobRuns, () =>
     collectOldJobRuns(db, { before: new Date(now - jobRunRetentionMs), limit: SWEEP_BATCH }),
   );
+  if (jobRuns === SWEEP_ROUNDS.jobRuns * SWEEP_BATCH) {
+    // 上限まで消した。残りは翌日に回す。続くようなら上限を見直す（決定の 4）
+    console.warn("old job runs may remain; continuing at the next clean-up", { removed: jobRuns });
+  }
 
   return {
     inbox,

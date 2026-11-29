@@ -1436,6 +1436,12 @@ export const jobRuns = sqliteTable(
     index("job_runs_finished_idx").on(table.finishedAt, table.id),
     index("job_runs_type_finished_idx").on(table.type, table.finishedAt, table.id),
     index("job_runs_result_finished_idx").on(table.result, table.finishedAt, table.id),
+    index("job_runs_type_result_finished_idx").on(
+      table.type,
+      table.result,
+      table.finishedAt,
+      table.id,
+    ),
   ],
 );
 
