@@ -62,6 +62,33 @@ describe("定期実行", () => {
     ]);
   });
 
+  it("早く発火したと見たあと、待ち直す前に時計が区切りを越えても、その区切りを飛ばさない", async () => {
+    vi.useFakeTimers({ now: new Date("2026-11-16T17:55:00Z") });
+    // 次の 1 回だけ、時計が 1ms 遅れて見える（発火したときの確かめは 17:59:59.999、待ち直すときは 18:00）
+    let lagOnce = false;
+    const now = () => {
+      const lag = lagOnce ? 1 : 0;
+      lagOnce = false;
+      return new Date(Date.now() - lag);
+    };
+    const tick = vi.fn(async (_: Date) => {});
+    const scheduler = startScheduler(tick, { now });
+    lagOnce = true;
+
+    await vi.advanceTimersByTimeAsync(5 * 60 * 1000); // 18:00 のタイマーが発火する
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(tick.mock.calls.map(([time]) => time.toISOString())).toEqual([
+      "2026-11-16T18:00:00.000Z",
+    ]);
+
+    await vi.advanceTimersByTimeAsync(5 * 60 * 1000);
+    await scheduler.stop();
+    expect(tick.mock.calls.map(([time]) => time.toISOString())).toEqual([
+      "2026-11-16T18:00:00.000Z",
+      "2026-11-16T18:05:00.000Z",
+    ]);
+  });
+
   it("時計が大きく戻ったときは、戻った時刻の次の区切りで呼ぶ", async () => {
     vi.useFakeTimers({ now: new Date("2026-11-16T17:55:00Z") });
     let lag = 0;

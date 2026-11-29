@@ -32,18 +32,20 @@ export function startScheduler(
 
   /**
    * 次の区切りにタイマーをかける。タイマーは時計で見てわずかに早く発火することがあるので、発火したときに
-   * 時計がまだ区切りに届いていなければ、tick を呼ばずにかけ直す（そのまま呼ぶと、tick の中の時刻が区切りの
-   * 手前になり、かけ直すと同じ区切りでもう一度呼ぶ）。時計が戻ったときも、戻った時刻から次の区切りを
-   * 決め直す。遅れて発火したときは、過ぎた区切りを飛ばす
+   * 時計がまだ区切りに届いていなければ、tick を呼ばずに、その区切り（waiting）を待ち直す（そのまま呼ぶと、
+   * tick の中の時刻が区切りの手前になり、かけ直すと同じ区切りでもう一度呼ぶ）。待ち直す間に時計が区切りを
+   * 越えていれば、すぐにその区切りで呼ぶ。時計が大きく戻って、待っていた区切りより前に次の区切りが来るときは、
+   * 戻った時刻から決め直す。遅れて発火したときは、過ぎた区切りを飛ばす
    */
-  const arm = () => {
+  const arm = (waiting?: Date) => {
     if (stopped) return;
     const current = now();
-    const scheduledTime = nextScheduledTime(current, intervalMs);
+    const next = nextScheduledTime(current, intervalMs);
+    const scheduledTime = waiting !== undefined && waiting <= next ? waiting : next;
     timer = setTimeout(
       () => {
         if (now() < scheduledTime) {
-          arm();
+          arm(scheduledTime);
           return;
         }
         if (running === undefined) {
