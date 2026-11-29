@@ -5,17 +5,21 @@ import { DISCORD_CALLBACK_PATH } from "../discord/client";
 import {
   type AuthConfig,
   DEFAULT_FETCH_INTERVAL_MINUTES,
+  DEFAULT_JOB_RUN_RETENTION_DAYS,
   DEFAULT_STORAGE_LIMIT_MIB,
   type DiscordConfig,
   type FetchConfig,
+  MAX_JOB_RUN_RETENTION_DAYS,
   MIN_FETCH_INTERVAL_MINUTES,
   type OAuthServerConfig,
   type PushConfig,
   parseEmailList,
   parseFetchIntervalMinutes,
+  parseJobRunRetentionDays,
   parseOrigin,
   parseStorageLimitMiB,
   type RetentionConfig,
+  type SystemStatusConfig,
 } from ".";
 
 /**
@@ -49,8 +53,28 @@ export function readRetentionConfig(env: {
   return { maxBytes: mib * 1024 * 1024 };
 }
 
+/**
+ * 裏の仕事の実行状況の設定を読む（docs/decisions/system-status.md の 4）。ないか空なら既定。形が正しく
+ * ないか範囲の外なら、エラーをログに出して既定を使う（見るための記録の設定で、本体を止めない）
+ */
+export function readSystemStatusConfig(env: {
+  JOB_RUN_RETENTION_DAYS?: string;
+}): SystemStatusConfig {
+  let days = DEFAULT_JOB_RUN_RETENTION_DAYS;
+  try {
+    days = parseJobRunRetentionDays(env.JOB_RUN_RETENTION_DAYS) ?? days;
+  } catch (error) {
+    console.error(
+      `JOB_RUN_RETENTION_DAYS must be an integer from 1 to ${MAX_JOB_RUN_RETENTION_DAYS}; using ${days}`,
+      error,
+    );
+  }
+  return { jobRunRetentionDays: days };
+}
+
 /** 認証の設定に使う名前 */
 export type AuthEnvName =
+  | "ADMIN_EMAILS"
   | "ALLOWED_EMAILS"
   | "GOOGLE_CLIENT_ID"
   | "GOOGLE_CLIENT_SECRET"
@@ -69,6 +93,7 @@ export function readAuthConfig(env: Partial<Record<AuthEnvName, string>>): AuthC
   const clientSecret = env.GOOGLE_CLIENT_SECRET?.trim();
   return {
     allowedEmails: parseEmailList(env.ALLOWED_EMAILS),
+    adminEmails: parseEmailList(env.ADMIN_EMAILS),
     google: clientId && clientSecret ? { clientId, clientSecret } : undefined,
     oauth: readOAuthServerConfig(env),
   };

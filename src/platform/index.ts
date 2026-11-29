@@ -37,6 +37,16 @@ export interface JobQueue {
     },
   ): Promise<void>;
   enqueueDueDiscordFetches(now: Date, limit: number): Promise<number>;
+  /** 今動いている仕事。始めた順（docs/decisions/system-status.md の 6） */
+  running(): RunningJob[];
+}
+
+/** 今動いている仕事。対象（フィードや記事、ユーザーの ID）は持たない */
+export interface RunningJob {
+  type: string;
+  /** 何回目か（取り出した回数） */
+  attempt: number;
+  startedAt: Date;
 }
 
 /** 提供元に登録した、OAuth のクライアント */
@@ -80,6 +90,11 @@ export interface PushConfig {
 export interface AuthConfig {
   /** ユーザーになれるメールアドレス（小文字） */
   allowedEmails: ReadonlySet<string>;
+  /**
+   * 管理者のメールアドレス（小文字。docs/decisions/system-status.md の 5）。ユーザーのメールがここに
+   * あれば管理者。空なら管理者はいない
+   */
+  adminEmails: ReadonlySet<string>;
   /** Google のクライアント。なければ Google ではログインできない */
   google: OAuthClient | undefined;
   /** OAuth の認可サーバー。なければ OAuth は使えない（/mcp は MCP 用のトークンだけで使う） */
@@ -93,6 +108,12 @@ export interface FetchConfig {
    * ように決める（docs/decisions/jobs.md の 7）
    */
   intervalMs: number;
+}
+
+/** 裏の仕事の実行状況の設定（docs/decisions/system-status.md の 4） */
+export interface SystemStatusConfig {
+  /** 実行の記録を残す日数 */
+  jobRunRetentionDays: number;
 }
 
 /** 古い記事の片付けの設定（docs/decisions/retention.md の 1） */
@@ -419,6 +440,7 @@ export interface Platform {
   push?: PushConfig;
   fetchConfig: FetchConfig;
   retentionConfig: RetentionConfig;
+  systemStatusConfig: SystemStatusConfig;
   /** 記事のページから本文を抜く（Rust） */
   pageContent: PageContentExtractor;
   /** 記事の主言語を調べる（Rust） */
@@ -448,6 +470,19 @@ export const SCHEDULE_INTERVAL_MINUTES = 5;
 /** 保存容量の既定（MiB）。10 GiB */
 export const DEFAULT_STORAGE_LIMIT_MIB = 10 * 1024;
 export const MIN_STORAGE_LIMIT_MIB = 16;
+
+/** 実行の記録を残す日数の既定と範囲（docs/decisions/system-status.md の 4） */
+export const DEFAULT_JOB_RUN_RETENTION_DAYS = 7;
+export const MAX_JOB_RUN_RETENTION_DAYS = 30;
+
+/** 実行の記録を残す日数（1〜30）。空なら undefined（既定を使う）。範囲の整数でなければ例外 */
+export function parseJobRunRetentionDays(value: string | undefined): number | undefined {
+  const days = parseIntegerSetting(value, 1, "job run retention (days)");
+  if (days !== undefined && days > MAX_JOB_RUN_RETENTION_DAYS) {
+    throw new RangeError(`job run retention must be at most ${MAX_JOB_RUN_RETENTION_DAYS} days`);
+  }
+  return days;
+}
 
 /** 下限以上の整数の設定を読む。空なら undefined（既定を使う）。下限以上の整数でなければ例外 */
 function parseIntegerSetting(

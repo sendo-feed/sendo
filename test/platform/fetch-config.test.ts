@@ -1,6 +1,14 @@
 import { describe, expect, it, vi } from "vitest";
-import { parseFetchIntervalMinutes, parseStorageLimitMiB } from "../../src/platform";
-import { readFetchConfig, readRetentionConfig } from "../../src/platform/config";
+import {
+  parseFetchIntervalMinutes,
+  parseJobRunRetentionDays,
+  parseStorageLimitMiB,
+} from "../../src/platform";
+import {
+  readFetchConfig,
+  readRetentionConfig,
+  readSystemStatusConfig,
+} from "../../src/platform/config";
 
 const MINUTE = 60 * 1000;
 
@@ -42,5 +50,29 @@ describe("保存容量の設定", () => {
     for (const value of ["0", "15", "-1", "16.5", "Infinity", "1e3", "9007199254740992"]) {
       expect(() => readRetentionConfig({ STORAGE_LIMIT_MIB: value }), value).toThrow(RangeError);
     }
+  });
+});
+
+describe("実行の記録を残す日数（docs/decisions/system-status.md の 4）", () => {
+  it("1〜30 の整数を受け、ないか空なら 7 日", () => {
+    expect(parseJobRunRetentionDays(" 1 ")).toBe(1);
+    expect(parseJobRunRetentionDays("30")).toBe(30);
+    expect(parseJobRunRetentionDays(undefined)).toBeUndefined();
+    expect(parseJobRunRetentionDays("")).toBeUndefined();
+    expect(readSystemStatusConfig({})).toEqual({ jobRunRetentionDays: 7 });
+    expect(readSystemStatusConfig({ JOB_RUN_RETENTION_DAYS: "14" })).toEqual({
+      jobRunRetentionDays: 14,
+    });
+  });
+
+  it("形が正しくないか範囲の外なら、エラーをログに出して 7 日にする（起動は止めない）", () => {
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    for (const value of ["0", "31", "-1", "7.5", "week"]) {
+      expect(readSystemStatusConfig({ JOB_RUN_RETENTION_DAYS: value }), value).toEqual({
+        jobRunRetentionDays: 7,
+      });
+    }
+    expect(errors).toHaveBeenCalledTimes(5);
+    errors.mockRestore();
   });
 });

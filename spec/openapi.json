@@ -2166,6 +2166,167 @@
           "createdAt",
           "lastUsedAt"
         ]
+      },
+      "AdminJobQueueType": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "description": "仕事の種類。中身の読めない行は invalid"
+          },
+          "unclaimedDue": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "取り出したことのない行のうち、時期の来たもの"
+          },
+          "oldestUnclaimedDueAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "取り出したことのない、時期の来た行のうち、いちばん古い時期"
+          },
+          "unclaimedScheduled": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "取り出したことのない行のうち、時期の来ていないもの（時刻を指定して積んだ仕事）"
+          },
+          "claimedPending": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "一度取り出した行のうち、時期の来ていないもの（借りの途中か、やり直しを待つもの）"
+          },
+          "claimedDue": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "一度取り出した行のうち、時期の来たもの（借りの期限が切れたか、やり直しの時期が来たもの）"
+          }
+        },
+        "required": [
+          "type",
+          "unclaimedDue",
+          "oldestUnclaimedDueAt",
+          "unclaimedScheduled",
+          "claimedPending",
+          "claimedDue"
+        ]
+      },
+      "AdminRunningJob": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string"
+          },
+          "attempt": {
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "description": "何回目か（取り出した回数）"
+          },
+          "startedAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "type",
+          "attempt",
+          "startedAt"
+        ]
+      },
+      "AdminJobRun": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "jobId": {
+            "type": "string",
+            "description": "ジョブの表の行の ID（積んだときの乱数で、対象を表さない）。jobId で絞ると同じ仕事のすべての回が並び、記録のない回は途中で落ちたか、記録を書けなかった回"
+          },
+          "type": {
+            "type": "string"
+          },
+          "attempt": {
+            "type": "integer",
+            "exclusiveMinimum": 0
+          },
+          "result": {
+            "type": "string",
+            "enum": [
+              "succeeded",
+              "retrying",
+              "gave_up"
+            ]
+          },
+          "errorKind": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "失敗の種類（例外の code か名前。分からなければ unknown）。成功なら null"
+          },
+          "startedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "finishedAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "id",
+          "jobId",
+          "type",
+          "attempt",
+          "result",
+          "errorKind",
+          "startedAt",
+          "finishedAt"
+        ]
+      },
+      "AdminJobRunBucket": {
+        "type": "object",
+        "properties": {
+          "start": {
+            "type": "string",
+            "format": "date-time",
+            "description": "区切りの始まり（UTC の 0 時から数える）"
+          },
+          "type": {
+            "type": "string"
+          },
+          "succeeded": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "retrying": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "gaveUp": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "totalDurationMs": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "maxDurationMs": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "start",
+          "type",
+          "succeeded",
+          "retrying",
+          "gaveUp",
+          "totalDurationMs",
+          "maxDurationMs"
+        ]
       }
     },
     "parameters": {}
@@ -2362,10 +2523,15 @@
                   "properties": {
                     "user": {
                       "$ref": "#/components/schemas/User"
+                    },
+                    "isAdmin": {
+                      "type": "boolean",
+                      "description": "管理者か（メールが ADMIN_EMAILS にある。docs/decisions/system-status.md の 5）。reader は、これで System の画面を出すかを決める"
                     }
                   },
                   "required": [
-                    "user"
+                    "user",
+                    "isAdmin"
                   ]
                 }
               }
@@ -5626,6 +5792,292 @@
           },
           "404": {
             "description": "許可がない",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/status": {
+      "get": {
+        "summary": "裏の仕事の今の状態（管理者だけ）",
+        "description": "ジョブの表の種類ごとの数（行のない種類は返さない）と、今動いている仕事。ジョブの表の数は 15 秒使い回し、collectedAt に集めた時刻を返す。今動いている仕事は求めのたびに読む。",
+        "responses": {
+          "200": {
+            "description": "今の状態",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "collectedAt": {
+                      "type": "string",
+                      "format": "date-time"
+                    },
+                    "jobQueue": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/AdminJobQueueType"
+                      }
+                    },
+                    "running": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/AdminRunningJob"
+                      }
+                    }
+                  },
+                  "required": [
+                    "collectedAt",
+                    "jobQueue",
+                    "running"
+                  ]
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "管理者でない（ADMIN_EMAILS にメールがない）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/job-runs": {
+      "get": {
+        "summary": "仕事の実行の記録（管理者だけ）",
+        "description": "新しい順（終えた時刻の降順）に返す。次のページがあれば nextCursor を返す。",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "required": false,
+            "name": "type",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "enum": [
+                "succeeded",
+                "retrying",
+                "gave_up"
+              ]
+            },
+            "required": false,
+            "name": "result",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "required": false,
+            "name": "jobId",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "format": "date-time",
+              "description": "この時刻以後に終えたもの"
+            },
+            "required": false,
+            "description": "この時刻以後に終えたもの",
+            "name": "since",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "format": "date-time",
+              "description": "この時刻より前に終えたもの"
+            },
+            "required": false,
+            "description": "この時刻より前に終えたもの",
+            "name": "until",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "maxLength": 128,
+              "description": "前の応答の nextCursor"
+            },
+            "required": false,
+            "description": "前の応答の nextCursor",
+            "name": "cursor",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200
+            },
+            "required": false,
+            "name": "limit",
+            "in": "query"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "実行の記録",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "runs": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/AdminJobRun"
+                      }
+                    },
+                    "nextCursor": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "runs",
+                    "nextCursor"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "入力が正しくない",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "管理者でない（ADMIN_EMAILS にメールがない）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/job-runs/summary": {
+      "get": {
+        "summary": "仕事の実行の記録の集計（管理者だけ）",
+        "description": "[since, until) に終えた記録を、区切り × 種類ごとに数える。記録のない区切りと種類は返さない。既定は直近 24 時間を 1 時間ごと。区切りの数は 2,016 まで。",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "required": false,
+            "name": "since",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "required": false,
+            "name": "until",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "enum": [
+                "10m",
+                "1h",
+                "1d"
+              ]
+            },
+            "required": false,
+            "name": "bucket",
+            "in": "query"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "集計",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "since": {
+                      "type": "string",
+                      "format": "date-time"
+                    },
+                    "until": {
+                      "type": "string",
+                      "format": "date-time"
+                    },
+                    "bucket": {
+                      "type": "string",
+                      "enum": [
+                        "10m",
+                        "1h",
+                        "1d"
+                      ]
+                    },
+                    "buckets": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/AdminJobRunBucket"
+                      }
+                    }
+                  },
+                  "required": [
+                    "since",
+                    "until",
+                    "bucket",
+                    "buckets"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "入力が正しくない",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "管理者でない（ADMIN_EMAILS にメールがない）",
             "content": {
               "application/json": {
                 "schema": {

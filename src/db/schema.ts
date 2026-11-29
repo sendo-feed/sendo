@@ -1405,6 +1405,40 @@ export const jobQueue = sqliteTable(
   ],
 );
 
+export const JOB_RUN_RESULTS = ["succeeded", "retrying", "gave_up"] as const;
+export type JobRunResult = (typeof JOB_RUN_RESULTS)[number];
+
+/**
+ * 仕事の実行の記録（docs/decisions/system-status.md の 1）。ジョブの表から取り出した仕事を 1 回動かす
+ * ごとに 1 行。仕事の対象と失敗のメッセージは持たない。人ごとのデータではなく、同期に載せない。
+ * 保存容量には含めず、1 日 1 回の片付けが、残す日数より古い行を消す（同じく 4）
+ */
+export const jobRuns = sqliteTable(
+  "job_runs",
+  {
+    id: text("id").primaryKey(),
+    /** ジョブの表の行の ID（積んだときの乱数で、対象を表さない） */
+    jobId: text("job_id").notNull(),
+    /** 仕事の種類。中身の読めない仕事は invalid */
+    type: text("type").notNull(),
+    /** 何回目か（取り出した回数） */
+    attempt: integer("attempt").notNull(),
+    result: text("result", { enum: JOB_RUN_RESULTS }).notNull(),
+    /** 失敗の種類（例外の code か名前）。成功なら null */
+    errorKind: text("error_kind"),
+    startedAt: integer("started_at", { mode: "timestamp_ms" }).notNull(),
+    finishedAt: integer("finished_at", { mode: "timestamp_ms" }).notNull(),
+  },
+  (table) => [
+    // 同じ回は 1 行だけ（重なれば入れない）。仕事の行の ID で絞る一覧にも使う
+    uniqueIndex("job_runs_job_attempt_idx").on(table.jobId, table.attempt),
+    // 新しい順の一覧と片付け。絞り込みの組ごとに、新しい順に読める索引を持つ
+    index("job_runs_finished_idx").on(table.finishedAt, table.id),
+    index("job_runs_type_finished_idx").on(table.type, table.finishedAt, table.id),
+    index("job_runs_result_finished_idx").on(table.result, table.finishedAt, table.id),
+  ],
+);
+
 export type User = typeof users.$inferSelect;
 export type PageContent = typeof pageContents.$inferSelect;
 export type Identity = typeof identities.$inferSelect;

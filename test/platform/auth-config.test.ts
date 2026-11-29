@@ -69,3 +69,12 @@ describe("ログインの設定", () => {
     error.mockRestore();
   });
 });
+
+describe("管理者の設定（docs/decisions/system-status.md の 5）", () => {
+  it("ADMIN_EMAILS を、許可するメールと同じ形で読み、小文字にそろえる。なければ管理者はいない", () => {
+    expect([
+      ...readAuthConfig({ ADMIN_EMAILS: " Admin@Example.com, ops@example.com" }).adminEmails,
+    ]).toEqual(["admin@example.com", "ops@example.com"]);
+    expect(readAuthConfig({}).adminEmails.size).toBe(0);
+  });
+});

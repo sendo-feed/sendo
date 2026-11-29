@@ -17,6 +17,7 @@ import {
   DELETED_SETTING_RETENTION_MS,
   raiseSettingHorizons,
 } from "../db/settings";
+import { collectOldJobRuns } from "../db/system-status";
 import { collectRemovedTags, TAG_REMOVAL_RETENTION_MS } from "../db/tags";
 import type { Platform } from "../platform";
 import { measureExistingContents, reclaimStorage } from "./storage";
@@ -24,6 +25,8 @@ import { measureExistingContents, reclaimStorage } from "./storage";
 /** 同期の削除記録、設定、行のない本文を回収し、容量が圧迫していれば古い記事も片付ける */
 /** 1 つの文で消す行の数 */
 export const SWEEP_BATCH = 500;
+
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 /**
  * 1 回の片付けで、それぞれを消す文の数の上限。受信箱の行は、1 行消すのに 5 行書く（消した記録を
@@ -42,6 +45,9 @@ export const SWEEP_ROUNDS = {
   bellNotifications: 4,
   contents: 2,
   candidates: 2,
+  // 実行の記録は 1 日に数千行増える（本番で購読 75 のとき）。1 日に増える量より十分に多く消せるようにする
+  // （docs/decisions/system-status.md の 4）
+  jobRuns: 20,
 } as const;
 
 export type CleanUpOutcome = {
@@ -64,6 +70,8 @@ export type CleanUpOutcome = {
   contents: number;
   /** 解析の行の世代と合わない、作ってから 1 日たった候補の行 */
   candidates: number;
+  /** 残す日数より古い、仕事の実行の記録 */
+  jobRuns: number;
 };
 
 /** 消し切るか、文の数の上限に届くまで、消すのを繰り返す */
@@ -131,7 +139,10 @@ async function sweepContents(
 }
 
 export async function runCleanUp(
-  platform: Pick<Platform, "db" | "content" | "jobs" | "now" | "retentionConfig">,
+  platform: Pick<
+    Platform,
+    "db" | "content" | "jobs" | "now" | "retentionConfig" | "systemStatusConfig"
+  >,
 ): Promise<CleanUpOutcome> {
   const { db } = platform;
   const now = platform.now().getTime();
@@ -207,6 +218,12 @@ export async function runCleanUp(
     }),
   );
 
+  // 残す日数より古い仕事の実行の記録（docs/decisions/system-status.md の 4）。ちょうどその日数のものは残す
+  const jobRunRetentionMs = platform.systemStatusConfig.jobRunRetentionDays * DAY_MS;
+  const jobRuns = await repeat(SWEEP_ROUNDS.jobRuns, () =>
+    collectOldJobRuns(db, { before: new Date(now - jobRunRetentionMs), limit: SWEEP_BATCH }),
+  );
+
   return {
     inbox,
     articles,
@@ -221,5 +238,6 @@ export async function runCleanUp(
     bellNotifications,
     contents,
     candidates,
+    jobRuns,
   };
 }

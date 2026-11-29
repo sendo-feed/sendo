@@ -6,6 +6,7 @@ import { runJob } from "../../src/jobs";
 import { runCleanUp, SWEEP_BATCH, SWEEP_ROUNDS } from "../../src/jobs/clean-up";
 import type { Job } from "../../src/jobs/job";
 import { CLEAN_UP_HOUR_UTC, enqueueDailyCleanUp } from "../../src/jobs/schedule";
+import { createSqliteJobQueue } from "../../src/platform/node/job-queue";
 import { testDb } from "../db";
 import { addToInbox, createTestPlatform, requestApp, subscribeFeed, TEST_USER } from "../helpers";
 
@@ -76,6 +77,7 @@ describe("runCleanUp", () => {
       bellNotifications: 0,
       contents: 0,
       candidates: 0,
+      jobRuns: 0,
     });
     expect(await count("SELECT count(*) AS n FROM articles")).toBe(2);
     expect(await count("SELECT count(*) AS n FROM user_article_removals")).toBe(0);
@@ -190,6 +192,70 @@ describe("通知の行の片付け（docs/decisions/notifications.md の 10）",
     await runJob(platform, { type: "clean-up" });
     expect(await rows()).toBe(1);
     expect(enqueued).toEqual([]);
+  });
+});
+
+describe("仕事の実行の記録の片付け（docs/decisions/system-status.md の 4）", () => {
+  const jobRunCount = () => count("SELECT count(*) AS n FROM job_runs");
+
+  /** ジョブの表で仕事を 1 つ動かし、at に終えた記録を残す（本番と同じ道） */
+  async function runAt(at: Date) {
+    const queue = createSqliteJobQueue(createTestPlatform().platform.db, { now: () => at });
+    await queue.enqueue([{ type: "index-article-search" }]);
+    expect(await queue.runDue(async () => {})).toBe(1);
+  }
+
+  beforeEach(async () => {
+    await testDb.exec("DELETE FROM job_runs");
+    await testDb.exec("DELETE FROM job_queue");
+  });
+
+  it("既定の 7 日より古い記録を消し、ちょうど 7 日前のものは残す", async () => {
+    const { platform } = createTestPlatform({ now: () => NOW });
+    await runAt(new Date(daysAgo(7).getTime() - 1));
+    await runAt(daysAgo(7));
+    await runAt(daysAgo(1));
+
+    await runJob(platform, { type: "clean-up" });
+
+    const left = await testDb
+      .prepare("SELECT finished_at FROM job_runs ORDER BY finished_at")
+      .all();
+    expect(left.results.map((row) => row.finished_at)).toEqual([
+      daysAgo(7).getTime(),
+      daysAgo(1).getTime(),
+    ]);
+  });
+
+  it("残す日数は設定で変えられる", async () => {
+    const { platform } = createTestPlatform({
+      now: () => NOW,
+      systemStatusConfig: { jobRunRetentionDays: 1 },
+    });
+    await runAt(new Date(daysAgo(1).getTime() - 1));
+    await runAt(daysAgo(1));
+
+    expect((await runCleanUp(platform)).jobRuns).toBe(1);
+    expect(await jobRunCount()).toBe(1);
+  });
+
+  it("1 回の片付けで消すのは上限まで。残りは次の片付けで消す", async () => {
+    const { platform } = createTestPlatform({ now: () => NOW });
+    const limit = SWEEP_ROUNDS.jobRuns * SWEEP_BATCH;
+    // 上限より 1 行多い古い記録（動かして作るには多すぎるので、直接入れる）
+    await testDb
+      .prepare(`
+        WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?)
+        INSERT INTO job_runs (id, job_id, type, attempt, result, started_at, finished_at)
+        SELECT 'run-' || i, 'job-' || i, 'clean-up', 1, 'succeeded', ?, ? FROM n
+      `)
+      .bind(limit + 1, daysAgo(10).getTime(), daysAgo(10).getTime())
+      .run();
+
+    expect((await runCleanUp(platform)).jobRuns).toBe(limit);
+    expect(await jobRunCount()).toBe(1);
+    expect((await runCleanUp(platform)).jobRuns).toBe(1);
+    expect(await jobRunCount()).toBe(0);
   });
 });
 
