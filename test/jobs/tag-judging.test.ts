@@ -12,6 +12,7 @@ import {
   recordJudgingRevisions,
   STATS_MIN_COUNT,
   TAG_SCORE_THRESHOLD,
+  TAG_WORD_BONUS,
 } from "../../src/db/tag-judging";
 import { runJob } from "../../src/jobs";
 import { runFetchFeed } from "../../src/jobs/fetch-feed";
@@ -22,6 +23,7 @@ import {
   enqueueStalledTagJudging,
   prepareTagJudging,
   similarityStats,
+  tagScore,
 } from "../../src/jobs/tag-judging";
 import type { ArticleAnalysisInput, Platform } from "../../src/platform";
 import { createSqliteJobQueue } from "../../src/platform/node/job-queue";
@@ -502,9 +504,11 @@ describe("判定し直し", () => {
     expect(row?.mean).toBeCloseTo(expected.mean, 5);
     expect(row?.stdDev).toBeCloseTo(expected.stdDev, 5);
     expect(Array.from(fromBytes(row?.vector ?? new Uint8Array()))).toEqual(Array.from(axis(0)));
-    // 正規化した値の境目：Rust の記事は係数以上、関係のない記事は下回る
+    // 組の合計の境目：Rust の記事は正規化した値だけでは係数に届かず、タイトルの語（rust-0 の rust）の加点で
+    // 付く。関係のない記事（語もない）は下回る
     const z = (vector: Float32Array) => ((vector[0] ?? 0) - expected.mean) / expected.stdDev;
-    expect(z(near(0, 0))).toBeGreaterThanOrEqual(TAG_SCORE_THRESHOLD);
+    expect(z(near(0, 0))).toBeLessThan(TAG_SCORE_THRESHOLD);
+    expect(z(near(0, 0)) + TAG_WORD_BONUS).toBeGreaterThanOrEqual(TAG_SCORE_THRESHOLD);
     expect(z(noise(1_000))).toBeLessThan(TAG_SCORE_THRESHOLD);
   });
 
@@ -1674,7 +1678,7 @@ describe("判定待ちの表で新しい記事を判定する（#445）", () => 
   }, async () => {
     const t = await judged();
     const more = Array.from({ length: JUDGE_QUEUE_PER_JOB + 1 }, (_, i) => ({
-      title: `queued-${i}`,
+      title: i === 0 ? "rust-queued" : `queued-${i}`,
       embedding: i === 0 ? near(0, 700) : noise(10_000 + i),
     }));
     await t.feed(more.slice(0, 200));
@@ -1689,7 +1693,7 @@ describe("判定待ちの表で新しい記事を判定する（#445）", () => 
     for (const job of next) await runJob(t.platform, job);
     expect(await t.queue()).toEqual([]);
     expect(t.takeJudges()).toEqual([]);
-    expect(await t.autoTitles(t.rust)).toContain("queued-0");
+    expect(await t.autoTitles(t.rust)).toContain("rust-queued");
   });
 
   it("行を新しく作ると 90% を超えるなら作らず、その記事の行を残す。定期実行が判定の仕事を積む", async () => {
@@ -1819,7 +1823,8 @@ describe("類似度の表（#425）", () => {
 
   it("値が変わらない行は書かず、保存の係数を下回った組の行は消す", async () => {
     const t = await setup();
-    await t.feed(standardArticles());
+    // related-0 は Rust に似ているが、タイトルにタグの語がない（類似度だけで保存の係数を超える）
+    await t.feed([...standardArticles(), { title: "related-0", embedding: near(0, 800) }]);
     const rust = await t.tag("Rust");
     await t.rejudge();
     // 取り消しで rust-1 を判定待ちに積み、値の変わらない判定をする
@@ -1833,15 +1838,18 @@ describe("類似度の表（#425）", () => {
     expect(hook.fired()).toBe(false);
     expect(await t.queue()).toEqual([]);
 
-    // rust-0 が関係のない記事になると、行を消す
-    const rust0 = await t.articleId("rust-0");
+    // related-0 が関係のない記事になると、行を消す（タイトルに語のある rust-0 は、語の加点で残る）
+    expect((await similarityRows(rust)).map((row) => row.title)).toContain("related-0");
+    const related0 = await t.articleId("related-0");
     await testDb
       .prepare("UPDATE article_analyses SET embedding = ? WHERE article_id = ?")
-      .bind(toBytes(noise(9_900)), rust0)
+      .bind(toBytes(noise(9_900)), related0)
       .run();
     await t.touch(rust);
     await t.rejudge();
-    expect((await similarityRows(rust)).map((row) => row.title)).not.toContain("rust-0");
+    const titles = (await similarityRows(rust)).map((row) => row.title);
+    expect(titles).not.toContain("related-0");
+    expect(titles).toContain("rust-0");
   });
 
   it("書く文と消す文の直前に版が上がったら、書かず消さない", async () => {
@@ -1856,13 +1864,13 @@ describe("類似度の表（#425）", () => {
     expect(await similarityRows(rust)).toEqual([]);
 
     const remove = await setup();
-    await remove.feed(standardArticles());
+    await remove.feed([...standardArticles(), { title: "related-0", embedding: near(0, 801) }]);
     const rust2 = await remove.tag("Rust");
     await remove.rejudge();
-    const rust0 = await remove.articleId("rust-0");
+    const related0 = await remove.articleId("related-0");
     await testDb
       .prepare("UPDATE article_analyses SET embedding = ? WHERE article_id = ?")
-      .bind(toBytes(noise(9_901)), rust0)
+      .bind(toBytes(noise(9_901)), related0)
       .run();
     await remove.touch(rust2);
     const removeHook = statementHook(/delete from tag_similarities/i, async () => {
@@ -1870,7 +1878,7 @@ describe("類似度の表（#425）", () => {
     });
     await remove.rejudge({ ...remove.platform, db: removeHook.db });
     expect(removeHook.fired()).toBe(true);
-    expect((await similarityRows(rust2)).map((row) => row.title)).toContain("rust-0");
+    expect((await similarityRows(rust2)).map((row) => row.title)).toContain("related-0");
   });
 
   it("タグを消すか受信箱の行が消えると行が消え、埋め込みが空・失敗になった記事の行も消える。版の合わない記事の行は残す", async () => {
@@ -2385,3 +2393,117 @@ describe("手で外した記事はベクトルに使わない（#456）", () => 
     expect(Math.abs((second[0] ?? 0) - (first[0] ?? 0))).toBeGreaterThan(0.001);
   });
 });
+
+describe("記事にタグの語があれば加点して付ける（#473）", () => {
+  /** 指定したタイトルの記事に、候補の鍵を返す解析にする（ほかの記事は候補なし） */
+  const withCandidates = (t: Awaited<ReturnType<typeof setup>>, keys: Record<string, string[]>) => {
+    t.articleAnalysis.analyze.mockImplementation(async (input: ArticleAnalysisInput) => ({
+      candidates: (keys[input.title ?? ""] ?? []).map((key) => ({
+        surface: key,
+        key,
+        source: "text" as const,
+      })),
+      embedding: t.embeddings.get(input.title ?? "") ?? null,
+    }));
+  };
+
+  it("合計の境目ちょうど：語のある記事は正規化した値 1.5 で、ない記事は 4.5 で付き、わずかに下回れば付かない", () => {
+    expect(tagScore(1.5, true)).toBe(TAG_SCORE_THRESHOLD);
+    expect((tagScore(1.4999, true) ?? 0) < TAG_SCORE_THRESHOLD).toBe(true);
+    expect(tagScore(4.5, false)).toBe(TAG_SCORE_THRESHOLD);
+    expect((tagScore(4.4999, false) ?? 0) < TAG_SCORE_THRESHOLD).toBe(true);
+    expect(tagScore(null, true)).toBeNull();
+  });
+
+  it("候補の鍵かタイトルに語のある、似た記事には付き、語のない似た記事には付かない。類似度は合計で保存する", async () => {
+    const t = await setup();
+    // 似た記事 3 件（正規化した値は 1.5 以上 4.5 未満）：候補の鍵に語、タイトルに語、どちらもなし
+    withCandidates(t, { "candidate-word": ["rust"] });
+    await t.feed([
+      ...standardArticles(),
+      { title: "candidate-word", embedding: near(0, 900) },
+      { title: "Rust 入門", embedding: near(0, 901) },
+      { title: "Rusty の話", embedding: near(0, 902) },
+      { title: "no-word", embedding: near(0, 903) },
+      // 語があるが似ていない記事（正規化した値は 0 前後）
+      { title: "rust と関係ない話", embedding: noise(904) },
+    ]);
+    const rust = await t.tag("Rust");
+    await t.rejudge();
+    const titles = await t.autoTitles(rust);
+    expect(titles).toContain("candidate-word");
+    expect(titles).toContain("Rust 入門");
+    expect(titles).not.toContain("Rusty の話");
+    expect(titles).not.toContain("no-word");
+    expect(titles).not.toContain("rust と関係ない話");
+    // 類似度：語のない no-word は正規化した値で、語のある「rust と関係ない話」は加点した合計で保存の係数を超える
+    const saved = (await similarityRowsOf(rust)).map((row) => row.title);
+    expect(saved).toContain("no-word");
+    expect(saved).toContain("rust と関係ない話");
+  });
+
+  it("判定待ちの表の判定の仕事でも、同じ決まりで付ける", async () => {
+    const t = await setup();
+    await t.feed(standardArticles());
+    const rust = await t.tag("Rust");
+    await t.rejudge();
+    t.takeJudges();
+    await t.feed([
+      { title: "Rust の新しい版", embedding: near(0, 910) },
+      { title: "late-no-word", embedding: near(0, 911) },
+    ]);
+    for (const job of t.takeJudges()) await runJob(t.platform, job);
+    expect(await t.queue()).toEqual([]);
+    const titles = await t.autoTitles(rust);
+    expect(titles).toContain("Rust の新しい版");
+    expect(titles).not.toContain("late-no-word");
+  });
+
+  it("候補だけを作り直すと判定待ちに積み、作り直した候補の鍵で判定し直す", async () => {
+    const t = await setup();
+    withCandidates(t, {});
+    await t.feed([...standardArticles(), { title: "later-word", embedding: near(0, 920) }]);
+    const rust = await t.tag("Rust");
+    await t.rejudge();
+    for (const job of t.takeJudges()) await runJob(t.platform, job);
+    expect(await t.autoTitles(rust)).not.toContain("later-word");
+    expect(await t.queue()).toEqual([]);
+
+    // 候補の版を上げて解析し直す（候補だけを作り直す。埋め込みの版は変わらない）
+    withCandidates(t, { "later-word": ["rust"] });
+    t.articleAnalysis.candidateRevision = 2;
+    const later = await t.articleId("later-word");
+    await runJob(t.platform, { type: "analyze-articles", articleIds: [later] });
+    expect((await t.queue()).map((row) => row.title)).toEqual(["later-word"]);
+    for (const job of t.takeJudges()) await runJob(t.platform, job);
+    expect(await t.autoTitles(rust)).toContain("later-word");
+  });
+
+  it("手で付け外しした行は、語があっても変えない", async () => {
+    const t = await setup();
+    await t.feed(standardArticles());
+    const rust = await t.tag("Rust");
+    const rust2 = await t.articleId("rust-2");
+    await t.request(`/articles/${rust2}/tags/${rust}`, "PUT", { on: false });
+    await t.rejudge();
+    expect(await t.autoTitles(rust)).not.toContain("rust-2");
+    expect(
+      await testDb
+        .prepare(`SELECT kind, "on" FROM article_tags WHERE tag_id = ? AND article_id = ?`)
+        .bind(rust, rust2)
+        .first(),
+    ).toEqual({ kind: "manual", on: 0 });
+  });
+});
+
+/** そのタグの類似度の行（記事のタイトルと） */
+async function similarityRowsOf(tagId: string) {
+  return (
+    await testDb
+      .prepare(
+        "SELECT a.title, s.similarity FROM tag_similarities s JOIN articles a ON a.id = s.article_id WHERE s.tag_id = ? ORDER BY a.title",
+      )
+      .bind(tagId)
+      .all<{ title: string; similarity: number }>()
+  ).results;
+}

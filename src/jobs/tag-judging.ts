@@ -24,6 +24,7 @@ import {
   REJUDGE_ARTICLES_PER_JOB,
   REJUDGE_DELAY_MS,
   readArticleTagStates,
+  readArticleWordKeys,
   readJudgeQueue,
   readJudgingState,
   readManualEmbeddings,
@@ -35,12 +36,14 @@ import {
   STATS_MIN_COUNT,
   STATS_MIN_STD_DEV,
   TAG_SCORE_THRESHOLD,
+  TAG_WORD_BONUS,
   writeSimilarity,
   writeTagVector,
 } from "../db/tag-judging";
 import { sha256Hex } from "../lib/crypto";
 import { notifySync } from "../lib/sync-notify";
 import type { Platform } from "../platform";
+import { normalizedTitle, tagWord, titleHasWord } from "../tags/word-match";
 
 /*
  * 自動のタグ付けの判定し直しと判定（docs/decisions/auto-tagging.md の 1、2、5、6、7）。
@@ -302,13 +305,15 @@ export async function runRejudgeTags(platform: JudgingPlatform, userId: string):
 
 type JudgeRow = {
   articleId: string;
+  /** 記事の元のタイトル（2） */
+  title: string | null;
   embeddingRevision: number | null;
   embedding: Uint8Array | null;
 };
 
 /**
- * 記事を順に、指定したタグで判定して書く（2、7）。正規化した類似度が係数以上なら付け、下回った自動の行に消した
- * 印を付ける。手で付け外しした行は変えない。解析の済んでいない記事と、埋め込みの版の古い記事は書き換えずに
+ * 記事を順に、指定したタグで判定して書く（2、7）。正規化した類似度に、記事にタグの語（候補の鍵か元のタイトル）
+ * があれば加点し、その合計が係数以上なら付け、下回った自動の行に消した印を付ける。手で付け外しした行は変えない。解析の済んでいない記事と、埋め込みの版の古い記事は書き換えずに
  * 飛ばし、今の版で埋め込みが空・失敗の記事の自動の行には消した印を付ける。行を新しく作れなければ、その記事で
  * 止める（使用量が足りないか、版・タグ・受信箱が変わった）。判定し直しの仕事と判定の仕事で使う。
  *
@@ -338,6 +343,15 @@ async function judgeArticles(
   })) {
     states.set(`${row.tagId}\n${row.articleId}`, row);
   }
+  // タグの語（判定するときに名前から作る）と、記事の候補の鍵のうちタグの語と同じもの（2）
+  const words = new Map(tags.map((tag) => [tag.id, tagWord(tag.name)]));
+  const candidateWords = new Set<string>();
+  for (const row of await readArticleWordKeys(db, {
+    articleIds: input.rows.map((row) => row.articleId),
+    words: [...new Set(words.values())],
+  })) {
+    candidateWords.add(`${row.articleId}\n${row.key}`);
+  }
   const similarities = new Map<string, number>();
   for (const row of await readSimilarities(db, {
     userId,
@@ -361,14 +375,18 @@ async function judgeArticles(
       continue;
     }
     const article = fromLittleEndian(row.embedding);
+    const title = normalizedTitle(row.title ?? "");
     for (const tag of tags) {
       const current = states.get(`${tag.id}\n${row.articleId}`);
       const judge = judges.get(tag.id);
       const similarity = judge ? cosine(judge.vector, judge.norm, article) : null;
       const normalized =
         judge && similarity !== null ? (similarity - judge.mean) / judge.stdDev : null;
-      // 記事のタグ：係数以上なら付け、自動で付いた行が下回れば消した印を付ける（2）
-      const on = normalized !== null && normalized >= TAG_SCORE_THRESHOLD;
+      const word = words.get(tag.id) ?? "";
+      const hasWord = candidateWords.has(`${row.articleId}\n${word}`) || titleHasWord(title, word);
+      const score = tagScore(normalized, hasWord);
+      // 記事のタグ：合計が係数以上なら付け、自動で付いた行が下回れば消した印を付ける（2）
+      const on = score !== null && score >= TAG_SCORE_THRESHOLD;
       if (on && !(current && !current.deleted)) {
         // 付いている行（手で付けた・外した行、自動で付いた行）は変えない
         const written = await attachAutoTag(db, {
@@ -391,11 +409,11 @@ async function judgeArticles(
           tagId: tag.id,
         });
       }
-      // 類似度：正規化した値が保存の係数以上なら書き（値が変わらなければ書かない）、下回れば消す（3）。統計が
+      // 類似度：組の合計が保存の係数以上なら書き（値が変わらなければ書かない）、下回れば消す（3）。統計が
       // 条件を満たさないタグでは保存しない。記事のタグのあとに書くので、類似度の行を作れずに止まっても、記事の
       // タグの生き返り（使用量によらない）は済んでいる
       const saved = similarities.get(`${tag.id}\n${row.articleId}`);
-      if (similarity !== null && normalized !== null && normalized >= SIMILARITY_SAVE_THRESHOLD) {
+      if (similarity !== null && score !== null && score >= SIMILARITY_SAVE_THRESHOLD) {
         if (saved !== similarity) {
           const written = await writeSimilarity(db, {
             userId,
@@ -415,6 +433,14 @@ async function judgeArticles(
     judged++;
   }
   return { changed, judged, stopped: false };
+}
+
+/**
+ * 組の合計（正規化した値＋語の加点。2）。統計が条件を満たさないタグ（正規化した値がない）は null。合計が係数
+ * 以上なら付け、保存の係数以上なら類似度を保存する（3）
+ */
+export function tagScore(normalized: number | null, hasWord: boolean): number | null {
+  return normalized === null ? null : normalized + (hasWord ? TAG_WORD_BONUS : 0);
 }
 
 /** 正規化に使えるタグ（ベクトルがあり、統計が条件を満たす。2） */
