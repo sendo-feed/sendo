@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { JOB_RUN_PAGE_MAX, MAX_SUMMARY_BUCKETS, STATUS_CACHE_MS } from "../../src/api/admin";
 import { jobQueue } from "../../src/db/schema";
+import { createAccessToken } from "../../src/db/tokens";
 import type { Job } from "../../src/jobs/job";
 import type { Platform } from "../../src/platform";
 import {
@@ -112,6 +113,20 @@ describe("管理者の判定（docs/decisions/system-status.md の 5）", () => 
     const { platform } = setup();
     for (const path of paths) {
       expect((await requestApp(platform, path, { token: null })).status, path).toBe(401);
+    }
+  });
+
+  it("MCP 用のトークンは、管理者のものでも REST の管理者の API には使えない（401）", async () => {
+    const { platform } = setup();
+    const { token } = await createAccessToken(platform.db, {
+      userId: TEST_USER.id,
+      name: "admin mcp test",
+      now: new Date(),
+      purpose: "mcp",
+      scopes: ["read", "write"],
+    });
+    for (const path of paths) {
+      expect((await requestApp(platform, path, { token })).status, path).toBe(401);
     }
   });
 
