@@ -1,6 +1,7 @@
 import { rewindBackfill } from "../db/article-analysis-backfill";
 import { leaseDueFeeds, MAX_LEASE } from "../db/feeds";
 import { type Platform, SCHEDULE_INTERVAL_MINUTES } from "../platform";
+import type { SystemSampler } from "../system-status/sampler";
 import { enqueueAnalysisBackground } from "./article-analyses";
 import { enqueueStalledTagJudging } from "./tag-judging";
 
@@ -107,11 +108,16 @@ export function isBackgroundSlot(scheduledTime: Date): boolean {
  * から呼ぶ。取得の時期が来たフィードは毎回積み、言語の判定と検索の索引は 10 分の区切りでだけ積む
  *
  * @param scheduledTime 定期実行が予定された時刻
+ * @param options.sampler 裏の仕組みの標本。10 分の区切りで、始めに走らせ、終わりを待たない
+ *   （docs/decisions/system-status.md の 3）
  */
 export async function runScheduled(
   platform: Pick<Platform, "db" | "jobs" | "now" | "articleAnalysis" | "syncUpdates">,
   scheduledTime: Date,
+  options: { sampler?: Pick<SystemSampler, "take"> } = {},
 ): Promise<void> {
+  // ほかの手順の成否にかかわらず取るよう、始めに走らせる
+  if (options.sampler && isBackgroundSlot(scheduledTime)) options.sampler.take(scheduledTime);
   if (await enqueueDailyCleanUp(platform, scheduledTime)) {
     console.info("enqueued daily clean-up");
     // 1 日 1 回の片付けのときに、記事の解析の遡及を先頭に戻す（docs/decisions/article-analysis.md の 2）。

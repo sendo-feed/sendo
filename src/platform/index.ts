@@ -122,6 +122,8 @@ export interface FetchConfig {
 export interface SystemStatusConfig {
   /** 実行の記録を残す日数 */
   jobRunRetentionDays: number;
+  /** 標本を残す日数 */
+  sampleRetentionDays: number;
 }
 
 /** 古い記事の片付けの設定（docs/decisions/retention.md の 1） */
@@ -490,6 +492,21 @@ export function parseJobRunRetentionDays(value: string | undefined): number | un
   const days = parseIntegerSetting(value, 1, "job run retention (days)");
   if (days !== undefined && days > MAX_JOB_RUN_RETENTION_DAYS) {
     throw new RangeError(`job run retention must be at most ${MAX_JOB_RUN_RETENTION_DAYS} days`);
+  }
+  return days;
+}
+
+/** 標本を残す日数の既定と範囲（docs/decisions/system-status.md の 4） */
+export const DEFAULT_SAMPLE_RETENTION_DAYS = 30;
+export const MAX_SAMPLE_RETENTION_DAYS = 90;
+
+/** 標本を残す日数（1〜90）。空なら undefined（既定を使う）。範囲の整数でなければ例外 */
+export function parseSampleRetentionDays(value: string | undefined): number | undefined {
+  const days = parseIntegerSetting(value, 1, "system sample retention (days)");
+  if (days !== undefined && days > MAX_SAMPLE_RETENTION_DAYS) {
+    throw new RangeError(
+      `system sample retention must be at most ${MAX_SAMPLE_RETENTION_DAYS} days`,
+    );
   }
   return days;
 }

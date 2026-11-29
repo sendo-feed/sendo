@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   parseFetchIntervalMinutes,
   parseJobRunRetentionDays,
+  parseSampleRetentionDays,
   parseStorageLimitMiB,
 } from "../../src/platform";
 import {
@@ -59,8 +60,8 @@ describe("実行の記録を残す日数（docs/decisions/system-status.md の 4
     expect(parseJobRunRetentionDays("30")).toBe(30);
     expect(parseJobRunRetentionDays(undefined)).toBeUndefined();
     expect(parseJobRunRetentionDays("")).toBeUndefined();
-    expect(readSystemStatusConfig({})).toEqual({ jobRunRetentionDays: 7 });
-    expect(readSystemStatusConfig({ JOB_RUN_RETENTION_DAYS: "14" })).toEqual({
+    expect(readSystemStatusConfig({})).toMatchObject({ jobRunRetentionDays: 7 });
+    expect(readSystemStatusConfig({ JOB_RUN_RETENTION_DAYS: "14" })).toMatchObject({
       jobRunRetentionDays: 14,
     });
   });
@@ -68,8 +69,31 @@ describe("実行の記録を残す日数（docs/decisions/system-status.md の 4
   it("形が正しくないか範囲の外なら、エラーをログに出して 7 日にする（起動は止めない）", () => {
     const errors = vi.spyOn(console, "error").mockImplementation(() => {});
     for (const value of ["0", "31", "-1", "7.5", "week"]) {
-      expect(readSystemStatusConfig({ JOB_RUN_RETENTION_DAYS: value }), value).toEqual({
+      expect(readSystemStatusConfig({ JOB_RUN_RETENTION_DAYS: value }), value).toMatchObject({
         jobRunRetentionDays: 7,
+      });
+    }
+    expect(errors).toHaveBeenCalledTimes(5);
+    errors.mockRestore();
+  });
+});
+
+describe("標本を残す日数（docs/decisions/system-status.md の 4）", () => {
+  it("1〜90 の整数を受け、ないか空なら 30 日", () => {
+    expect(parseSampleRetentionDays(" 1 ")).toBe(1);
+    expect(parseSampleRetentionDays("90")).toBe(90);
+    expect(parseSampleRetentionDays("")).toBeUndefined();
+    expect(readSystemStatusConfig({})).toEqual({ jobRunRetentionDays: 7, sampleRetentionDays: 30 });
+    expect(readSystemStatusConfig({ SYSTEM_SAMPLE_RETENTION_DAYS: "60" })).toMatchObject({
+      sampleRetentionDays: 60,
+    });
+  });
+
+  it("形が正しくないか範囲の外なら、エラーをログに出して 30 日にする（起動は止めない）", () => {
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    for (const value of ["0", "91", "-1", "7.5", "month"]) {
+      expect(readSystemStatusConfig({ SYSTEM_SAMPLE_RETENTION_DAYS: value }), value).toMatchObject({
+        sampleRetentionDays: 30,
       });
     }
     expect(errors).toHaveBeenCalledTimes(5);

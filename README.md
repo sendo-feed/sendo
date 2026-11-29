@@ -76,6 +76,7 @@ docker compose pull && docker compose up -d
 | `ALLOWED_EMAILS`、`GOOGLE_CLIENT_ID`、`GOOGLE_CLIENT_SECRET` | なし | ブラウザのログイン。[ブラウザでログインする](#ブラウザでログインするgoogle) |
 | `ADMIN_EMAILS` | なし | 管理者のメール（カンマか空白で区切る）。管理者だけが裏の仕事の実行状況を読める。[裏の仕事の実行状況](#裏の仕事の実行状況) |
 | `JOB_RUN_RETENTION_DAYS` | 7 | 仕事の実行の記録を残す日数（1〜30）。[裏の仕事の実行状況](#裏の仕事の実行状況) |
+| `SYSTEM_SAMPLE_RETENTION_DAYS` | 30 | 裏の仕組みの標本を残す日数（1〜90）。[裏の仕事の実行状況](#裏の仕事の実行状況) |
 | `DISCORD_CLIENT_ID`、`DISCORD_CLIENT_SECRET`、`DISCORD_BOT_TOKEN` | なし | Discord の購読。[Discord のチャンネルを購読する](#discord-のチャンネルを購読する) |
 | `VAPID_SUBJECT` | なし | Web Push（ベルの通知を端末に送る）の送り手の連絡先。`mailto:` か `https:` の URL で、VAPID の `sub` に入れる。`READER_URL` とそろわないと、Web Push は使えない（[決定](docs/decisions/web-push.md)の 2、3） |
 | `ANTHROPIC_API_KEY` | なし | Claude API のキー。入れると、日本語以外の記事を Claude API で日本語に訳す。空なら翻訳は動かず、記事を外へ送らない。[記事を日本語に訳す](#記事を日本語に訳すclaude-api) |
@@ -110,8 +111,9 @@ docker compose pull && docker compose up -d
 取得などの裏の仕事を 1 回動かすごとに、種類、始めた・終えた時刻、結果（成功、やり直し、諦めた）、何回目か、失敗の種類を DB に記録します。仕事の対象（フィードや記事、ユーザー）と失敗のメッセージは記録しません（[決定](docs/decisions/system-status.md)）。
 
 - 記録は既定で 7 日残し、1 日 1 回の片付けで消します。日数は `JOB_RUN_RETENTION_DAYS`（1〜30 の整数）で変えられます。形が正しくないか範囲の外なら、エラーをログに出して既定を使います
-- 記録は保存容量（`STORAGE_LIMIT_MIB`）に含めません
-- 記録と今のジョブの表の様子は、管理者だけが `/api/v1/admin/` の API で読めます。管理者は、メールが `ADMIN_EMAILS` にあるユーザーです。ほかのユーザーには 403（`admin_required`）を返します。`ADMIN_EMAILS` がなければ管理者はいませんが、記録は取ります
+- 10 分ごとに、裏の仕組みの積み残し、ジョブの表の種類ごとの数、保存容量、メモリの標本を DB に残します。標本は既定で 30 日残し、`SYSTEM_SAMPLE_RETENTION_DAYS`（1〜90 の整数）で変えられます
+- 記録と標本は保存容量（`STORAGE_LIMIT_MIB`）に含めません
+- 記録、標本、今の状態は、管理者だけが `/api/v1/admin/` の API で読めます。管理者は、メールが `ADMIN_EMAILS` にあるユーザーです。ほかのユーザーには 403（`admin_required`）を返します。`ADMIN_EMAILS` がなければ管理者はいませんが、記録と標本は取ります
 
 ## 手元で動かす
 

@@ -17,7 +17,7 @@ import {
   DELETED_SETTING_RETENTION_MS,
   raiseSettingHorizons,
 } from "../db/settings";
-import { collectOldJobRuns } from "../db/system-status";
+import { collectOldJobRuns, collectOldSystemSamples } from "../db/system-status";
 import { collectRemovedTags, TAG_REMOVAL_RETENTION_MS } from "../db/tags";
 import type { Platform } from "../platform";
 import { measureExistingContents, reclaimStorage } from "./storage";
@@ -48,6 +48,8 @@ export const SWEEP_ROUNDS = {
   // 実行の記録は 1 日に数千行増える（本番で購読 75 のとき）。消しきれなければ続きの仕事に回す
   // （sweepJobRuns。docs/decisions/system-status.md の 4）
   jobRuns: 20,
+  // 標本は 1 日 144 行。残す日数を縮めた直後の分は、翌日以降に回す
+  systemSamples: 4,
 } as const;
 
 export type CleanUpOutcome = {
@@ -72,6 +74,8 @@ export type CleanUpOutcome = {
   candidates: number;
   /** 残す日数より古い、仕事の実行の記録 */
   jobRuns: number;
+  /** 残す日数より古い、裏の仕組みの標本 */
+  systemSamples: number;
 };
 
 /** 消し切るか、文の数の上限に届くまで、消すのを繰り返す */
@@ -244,6 +248,12 @@ export async function runCleanUp(
   // 残す日数より古い仕事の実行の記録。消しきれなければ、続きの仕事を積む
   const jobRuns = await sweepJobRuns(platform);
 
+  // 残す日数より古い標本（docs/decisions/system-status.md の 4）。ちょうどその日数のものは残す
+  const sampleRetentionMs = platform.systemStatusConfig.sampleRetentionDays * DAY_MS;
+  const systemSamples = await repeat(SWEEP_ROUNDS.systemSamples, () =>
+    collectOldSystemSamples(db, { before: new Date(now - sampleRetentionMs), limit: SWEEP_BATCH }),
+  );
+
   return {
     inbox,
     articles,
@@ -259,5 +269,6 @@ export async function runCleanUp(
     contents,
     candidates,
     jobRuns,
+    systemSamples,
   };
 }

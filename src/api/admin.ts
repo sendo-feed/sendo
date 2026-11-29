@@ -14,6 +14,8 @@ import {
   decodeJobRunCursor,
   encodeJobRunCursor,
   listJobRuns,
+  listSystemSamples,
+  readLastSampleAt,
   summarizeJobRuns,
 } from "../db/system-status";
 import type { AuthConfig, Platform } from "../platform";
@@ -48,6 +50,10 @@ export const JOB_RUN_PAGE_MAX = 200;
 /** 集計の区切り */
 const BUCKETS = { "10m": 10 * 60 * 1000, "1h": 60 * 60 * 1000, "1d": 24 * 60 * 60 * 1000 } as const;
 type Bucket = keyof typeof BUCKETS;
+
+/** 標本の間隔（10 分）と、1 回に返す標本の数の上限 */
+const SAMPLE_INTERVAL_MS = 10 * 60 * 1000;
+export const MAX_SAMPLES_PER_RESPONSE = 1000;
 
 /** 集計で返す区切りの数の上限（10 分の区切りで 2 週間ほど） */
 export const MAX_SUMMARY_BUCKETS = 2016;
@@ -138,10 +144,58 @@ const statusRoute = createRoute({
               rssBytes: z.int().nonnegative(),
               heapUsedBytes: z.int().nonnegative(),
             }),
+            lastSampleAt: dateTime.nullable().openapi({
+              description: "最後に取った標本の時刻。まだなければ null",
+            }),
           }),
         },
       },
     },
+    403: adminRequired,
+  },
+});
+
+const SampleSchema = z
+  .object({
+    takenAt: dateTime.openapi({ description: "取った時刻（予定された 10 分の区切りの時刻）" }),
+    backlogs: z.array(BacklogSchema),
+    jobQueue: z.array(JobQueueTypeSchema),
+    storage: z.object({
+      usedBytes: z.int().nonnegative(),
+      limitBytes: z.int().nonnegative(),
+      databaseBytes: z.int().nonnegative(),
+    }),
+    memory: z.object({ rssBytes: z.int().nonnegative(), heapUsedBytes: z.int().nonnegative() }),
+  })
+  .openapi("AdminSample");
+
+const samplesRoute = createRoute({
+  method: "get",
+  path: "/admin/samples",
+  summary: "裏の仕組みの標本（管理者だけ）",
+  description:
+    "[since, until) に取った標本を古い順に返す。既定は直近 24 時間。標本は 10 分おきに取る。範囲の標本が 1,000 を超えるときは、間隔を 10 分の倍数に広げて間引き（その倍数の区切りの時刻に取った標本だけを返す）、使った間隔を stepMinutes で返す。",
+  request: {
+    query: z.object({
+      since: z.iso.datetime({ offset: true }).optional(),
+      until: z.iso.datetime({ offset: true }).optional(),
+    }),
+  },
+  responses: {
+    200: {
+      description: "標本",
+      content: {
+        "application/json": {
+          schema: z.object({
+            since: dateTime,
+            until: dateTime,
+            stepMinutes: z.int().positive(),
+            samples: z.array(SampleSchema),
+          }),
+        },
+      },
+    },
+    400: badRequest,
     403: adminRequired,
   },
 });
@@ -301,6 +355,58 @@ export function adminApi(platform: Platform) {
           })),
           storage: { usedBytes: usage.bytes, limitBytes: usage.limitBytes, databaseBytes },
           memory: platform.memory(),
+          lastSampleAt: (await readLastSampleAt(platform.db))?.toISOString() ?? null,
+        },
+        200,
+      );
+    })
+    .openapi(samplesRoute, async (c) => {
+      const query = c.req.valid("query");
+      const until = query.until === undefined ? platform.now() : new Date(query.until);
+      const since =
+        query.since === undefined
+          ? new Date(until.getTime() - 24 * 60 * 60 * 1000)
+          : new Date(query.since);
+      if (since.getTime() >= until.getTime()) {
+        return c.json(errorBody("invalid_request", "since must be before until"), 400);
+      }
+      // 範囲にかかる 10 分の区切りの数から、返す数が上限に収まる間隔（10 分の倍数）を決める
+      const slots =
+        Math.floor((until.getTime() - 1) / SAMPLE_INTERVAL_MS) -
+        Math.ceil(since.getTime() / SAMPLE_INTERVAL_MS) +
+        1;
+      const factor = Math.max(1, Math.ceil(slots / MAX_SAMPLES_PER_RESPONSE));
+      const stepMs = factor * SAMPLE_INTERVAL_MS;
+      const samples = await listSystemSamples(platform.heavyRead, {
+        since,
+        until,
+        stepMs,
+        limit: MAX_SAMPLES_PER_RESPONSE,
+      });
+      return c.json(
+        {
+          since: since.toISOString(),
+          until: until.toISOString(),
+          stepMinutes: stepMs / 60_000,
+          samples: samples.map((sample) => ({
+            takenAt: sample.takenAt.toISOString(),
+            backlogs: sample.backlogs.map((row) => ({
+              name: row.name,
+              pending: row.pending,
+              oldestPendingAt: row.oldestPendingAt?.toISOString() ?? null,
+              lastProgressAt: row.lastProgressAt?.toISOString() ?? null,
+            })),
+            jobQueue: sample.jobQueue.map((row) => ({
+              ...row,
+              oldestUnclaimedDueAt: row.oldestUnclaimedDueAt?.toISOString() ?? null,
+            })),
+            storage: {
+              usedBytes: sample.storageUsedBytes,
+              limitBytes: sample.storageLimitBytes,
+              databaseBytes: sample.databaseBytes,
+            },
+            memory: { rssBytes: sample.rssBytes, heapUsedBytes: sample.heapUsedBytes },
+          })),
         },
         200,
       );

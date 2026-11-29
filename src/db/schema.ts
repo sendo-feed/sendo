@@ -1455,6 +1455,24 @@ export const backlogProgress = sqliteTable("backlog_progress", {
   progressedAt: integer("progressed_at", { mode: "timestamp_ms" }).notNull(),
 });
 
+/**
+ * 裏の仕組みの標本（docs/decisions/system-status.md の 3）。10 分の区切りの定期実行が 1 行取る。取った時刻は
+ * 予定された区切りの時刻で、同じ時刻の行は 1 つだけ。積み残しとジョブの表の数は JSON で持つ（時刻は
+ * ミリ秒）。保存容量には含めず、1 日 1 回の片付けが、残す日数より古い行を消す（同じく 4）。同期に載せない
+ */
+export const systemSamples = sqliteTable("system_samples", {
+  takenAt: integer("taken_at", { mode: "timestamp_ms" }).primaryKey(),
+  /** 積み残しの口の値（db/backlogs.ts の BacklogReport の並び） */
+  backlogs: text("backlogs").notNull(),
+  /** ジョブの表の種類ごとの数（db/system-status.ts の JobQueueTypeCounts の並び） */
+  jobQueue: text("job_queue").notNull(),
+  storageUsedBytes: integer("storage_used_bytes").notNull(),
+  storageLimitBytes: integer("storage_limit_bytes").notNull(),
+  databaseBytes: integer("database_bytes").notNull(),
+  rssBytes: integer("rss_bytes").notNull(),
+  heapUsedBytes: integer("heap_used_bytes").notNull(),
+});
+
 export type User = typeof users.$inferSelect;
 export type PageContent = typeof pageContents.$inferSelect;
 export type Identity = typeof identities.$inferSelect;
