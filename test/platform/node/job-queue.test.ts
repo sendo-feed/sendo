@@ -305,33 +305,27 @@ describe("仕事の表", () => {
 
     it("同じプロセスで借りの期限が切れて取り出し直しても、両方が動いている仕事に見え、終わったほうだけ消える", async () => {
       vi.spyOn(console, "error").mockImplementation(() => {});
-      await queue.enqueue([CLEAN_UP]);
-      let finishFirst: () => void = () => {};
-      const first = queue.runDue(
-        () =>
-          new Promise<void>((resolve) => {
-            finishFirst = resolve;
-          }),
+      // 本番と同じく start（取り出しのループ）で動かす。片付けの仕事は終わらせるまで止めておく
+      const finish: (() => void)[] = [];
+      queue.start((job) =>
+        job.type === "clean-up"
+          ? new Promise<void>((resolve) => {
+              finish.push(resolve);
+            })
+          : Promise.resolve(),
       );
+      await queue.enqueue([CLEAN_UP]);
       await vi.waitFor(() => expect(queue.running()).toHaveLength(1));
 
+      // 借りの期限を過ぎたところで、ループを起こす（積まれた知らせで起きる）
       advance(LEASE_MS);
-      let finishSecond: () => void = () => {};
-      const second = queue.runDue(
-        () =>
-          new Promise<void>((resolve) => {
-            finishSecond = resolve;
-          }),
-      );
-      await vi.waitFor(() => expect(queue.running()).toHaveLength(2));
-      expect(queue.running().map((job) => job.attempt)).toEqual([1, 2]);
+      await queue.enqueue([{ type: "index-article-search" }]);
+      await vi.waitFor(() => expect(queue.running().map((job) => job.attempt)).toEqual([1, 2]));
 
-      finishFirst();
-      await first;
-      expect(queue.running().map((job) => job.attempt)).toEqual([2]);
-      finishSecond();
-      await second;
-      expect(queue.running()).toEqual([]);
+      finish[0]?.();
+      await vi.waitFor(() => expect(queue.running().map((job) => job.attempt)).toEqual([2]));
+      finish[1]?.();
+      await vi.waitFor(() => expect(queue.running()).toEqual([]));
     });
 
     it("やり直しの回で記録を書くのに失敗しても、やり直しの時刻へ送る", async () => {
