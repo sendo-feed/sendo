@@ -1,7 +1,7 @@
 # コンテナ版
 
 - 状態：提案中
-- 関連：[テックスタック](tech-stack.md)（緩衝層、Rust）、[記事のタグ](tags.md)（5 の重い読み取りを使う候補の一覧）、[仕事の流し方](jobs.md)（仕事の動かし方）、[Web Push](web-push.md)（3 の有無）、sendo-reader の[コンテナ版](https://github.com/sendo-feed/sendo-reader/blob/main/docs/decisions/container.md)（画面のコンテナと中継）
+- 関連：[テックスタック](tech-stack.md)（緩衝層、Rust）、[記事のタグ](tags.md)（5 の重い読み取りを使う候補の一覧）、[仕事の流し方](jobs.md)（仕事の動かし方）、[Web Push](web-push.md)（3 の有無）、[裏の仕事の実行状況](system-status.md)（5 の重い読み取りを使う集計、管理者と記録の設定）、sendo-reader の[コンテナ版](https://github.com/sendo-feed/sendo-reader/blob/main/docs/decisions/container.md)（画面のコンテナと中継）
 
 Sendo は、コンテナ（Node ＋ SQLite）だけで動かす（[テックスタック](tech-stack.md)の 2）。Cloudflare（Workers・D1・Queues）で動かす版は持たない。
 
@@ -26,7 +26,7 @@ Sendo は、コンテナ（Node ＋ SQLite）だけで動かす（[テックス�
 5. **DB は SQLite のファイルにし、ドライバは libsql を使う。**
    - マイグレーションは、コンテナを起動したあと、リクエストを受ける前に当てる
    - Postgres は、今は支えない
-   - 重い読み取り（1 回で数百 ms を超える集計。いまは候補の一覧。[記事のタグ](tags.md)の 1）は、主のスレッドとは別のスレッド（worker）で、そのスレッドが開いた接続で流す。その接続には、主の接続と同じ待ち時間（busy_timeout）を付け、文ごとに `PRAGMA query_only` を当てて書けないようにする（設定は接続ごとのもので、接続が開き直されても外れないように）。別のスレッドは 1 本で、重い読み取りを 1 つずつ、受けた順に流す（CPU を食い合わせない）。書く接続は、主のスレッドの 1 本だけにする。WAL なので、読む接続は書き込みを待たせず、書き込みにも待たされない
+   - 重い読み取り（1 回で数百 ms を超える集計。いまは候補の一覧（[記事のタグ](tags.md)の 1）と、裏の仕事の実行状況の集計（[裏の仕事の実行状況](system-status.md)の 2、6））は、主のスレッドとは別のスレッド（worker）で、そのスレッドが開いた接続で流す。その接続には、主の接続と同じ待ち時間（busy_timeout）を付け、文ごとに `PRAGMA query_only` を当てて書けないようにする（設定は接続ごとのもので、接続が開き直されても外れないように）。別のスレッドは 1 本で、重い読み取りを 1 つずつ、受けた順に流す（CPU を食い合わせない）。書く接続は、主のスレッドの 1 本だけにする。WAL なので、読む接続は書き込みを待たせず、書き込みにも待たされない
    - 別のスレッドは、最初の重い読み取りで起こす。開けないか、落ちたら、そのとき流していた読み取りだけを失敗にし、順番を待っていた読み取りは起こし直したスレッドで流す（起動は止めない。重い読み取りを使う機能だけが失敗する）。待つ時間の上限は置かない（流している文は、スレッドを止めても途中では止まらないため）
 6. **仕事は SQLite のジョブの表に積み、同じプロセスの中で取り出して動かす。** 定期実行も、同じプロセスのタイマーで動かす（5 分おきと、日本時間 3:00 の片付け）。詳しくは[仕事の流し方](jobs.md)に書く。
 7. **sendo は、1 つのコンテナ・1 つのプロセスで動かす。** データ（SQLite のファイルと記事の本文）は、1 つのボリューム（`/data`）にまとめる。記事の本文は、そのボリュームにファイルとして置く。
@@ -45,7 +45,7 @@ Sendo は、コンテナ（Node ＋ SQLite）だけで動かす（[テックス�
     - `main` に変更が入るたびに、`main` のタグと、コミットごとの `sha-<コミット>` のタグを付けて出す。版を切るようになったら、版のタグ（`1.2.3`、`1.2`）と `latest` も付ける
     - amd64 と arm64 の両方で作る。Rust のネイティブのモジュールも、それぞれの CPU 向けにビルドしてイメージに入れる
     - イメージは公開する。使う人は `docker login` せずに取ってこられる
-11. **設定は環境変数で渡す**（`PUBLIC_URL`、`READER_URL`、`ALLOWED_EMAILS`、`FETCH_INTERVAL_MINUTES`、`STORAGE_LIMIT_MIB`、`ANTHROPIC_API_KEY`、`TRANSLATION_MODEL`、`TRANSLATION_EFFORT`、`TRANSLATION_LONG_MODEL`、`TRANSLATION_LONG_EFFORT`、`TRANSLATION_LONG_THRESHOLD_CHARS`、`RETRANSLATION_MODEL`、`RETRANSLATION_EFFORT`、`VAPID_SUBJECT` など）。秘密も、`.env` から環境変数として渡す。何も入れなければ、コードの既定値で動く。
+11. **設定は環境変数で渡す**（`PUBLIC_URL`、`READER_URL`、`ALLOWED_EMAILS`、`FETCH_INTERVAL_MINUTES`、`STORAGE_LIMIT_MIB`、`ANTHROPIC_API_KEY`、`TRANSLATION_MODEL`、`TRANSLATION_EFFORT`、`TRANSLATION_LONG_MODEL`、`TRANSLATION_LONG_EFFORT`、`TRANSLATION_LONG_THRESHOLD_CHARS`、`RETRANSLATION_MODEL`、`RETRANSLATION_EFFORT`、`VAPID_SUBJECT`、`ADMIN_EMAILS`、`JOB_RUN_RETENTION_DAYS`、`SYSTEM_SAMPLE_RETENTION_DAYS` など）。秘密も、`.env` から環境変数として渡す。何も入れなければ、コードの既定値で動く。
 12. **テストは Node で動かす。Rust の処理は cargo test で確かめ、Node から呼べることは Node のテストで確かめる。** CI では、`main` への push と、Markdown 以外のファイルを変える PR で、すべてを通す。Markdown だけを変える PR では、決定の文書の検査だけを動かす。
 13. **自動で更新したい人には、上流に置いた更新のスクリプトの例を勧める。** 基本の手順は、手で `docker compose pull` するまま（10）にし、自動の更新を既定にしない。
     - 例は sendo のリポジトリに置き、README の更新の手順から案内する。使う人が、`compose.yaml` を置いたマシンで cron などから動かす。コンテナの中には更新の仕組みを入れない（Docker のソケットをコンテナに渡さない）。対象は sendo と sendo-reader を並べた構成（7）だけにし、sendo-reader のない構成では使わない
