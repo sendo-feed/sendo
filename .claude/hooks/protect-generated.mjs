@@ -1,12 +1,27 @@
-// PreToolUse（Edit / Write）：生成物を手で直させない。
+// PreToolUse（Edit / Write）：生成物と、もう当たったマイグレーションを手で直させない。
 // マイグレーションと OpenAPI の定義は、CI が生成し直して食い違いを検査している（AGENTS.md の「開発コマンド」）
+import { spawnSync } from "node:child_process";
 import { locate, readInput } from "./lib.mjs";
 
-const generated = [
+// main に入ったマイグレーションは、もう当たった DB がある。直しても当たり直さないので、新しいマイグレーションで直す。
+// まだ main にないものは通す。トリガーのように drizzle-kit が扱わないものは、
+// drizzle-kit generate --custom で作った枠に手で書くため（migrations/0001_seq_floor_triggers.sql など）
+function isInMain(root, path) {
+  return ["origin/main", "main"].some(
+    (ref) => spawnSync("git", ["cat-file", "-e", `${ref}:${path}`], { cwd: root }).status === 0,
+  );
+}
+
+const rules = [
   {
-    test: (path) => path.startsWith("migrations/"),
+    test: (path) => path.startsWith("migrations/meta/"),
     reason:
-      "migrations/ は src/db/schema.ts から pnpm db:generate で作る生成物で、手で直さない（AGENTS.md）。スキーマを直して pnpm db:generate を実行する",
+      "migrations/meta/ は pnpm db:generate が作る生成物で、手で直さない（AGENTS.md）。スキーマを直して pnpm db:generate を実行する",
+  },
+  {
+    test: (path, root) => path.startsWith("migrations/") && isInMain(root, path),
+    reason:
+      "このマイグレーションは main に入っていて、もう当たった DB がある。直しても当たり直さないので、新しいマイグレーションで直す（スキーマなら src/db/schema.ts を直して pnpm db:generate、トリガーなら pnpm db:generate --custom で作った枠に書く）",
   },
   {
     test: (path) => path === "spec/openapi.json",
@@ -16,7 +31,7 @@ const generated = [
 ];
 
 const location = locate(readInput());
-const rule = location && generated.find(({ test }) => test(location.path));
+const rule = location && rules.find(({ test }) => test(location.path, location.root));
 if (rule) {
   process.stdout.write(
     JSON.stringify({

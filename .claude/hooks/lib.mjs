@@ -7,13 +7,22 @@ export function readInput() {
   return JSON.parse(readFileSync(0, "utf8"));
 }
 
-// 編集したファイルを含むリポジトリの直下を探す。Claude Code が作る worktree
-// （.claude/worktrees/ の下）で編集したときも、その worktree の直下を返す
+function isSendoRoot(directory) {
+  try {
+    return JSON.parse(readFileSync(join(directory, "package.json"), "utf8")).name === "sendo";
+  } catch {
+    return false;
+  }
+}
+
+// 編集したファイルを含む sendo のリポジトリの直下を探す。Claude Code が作る worktree
+// （.claude/worktrees/ の下）で編集したときも、その worktree の直下を返す。
+// 隣の sendo-reader のような、ほかのリポジトリのファイルでは undefined
 export function findRoot(filePath) {
   let directory = dirname(filePath);
   for (;;) {
-    if (existsSync(join(directory, "AGENTS.md")) && existsSync(join(directory, "biome.json"))) {
-      return directory;
+    if (existsSync(join(directory, "package.json"))) {
+      return isSendoRoot(directory) ? directory : undefined;
     }
     const parent = dirname(directory);
     if (parent === directory) return undefined;

@@ -1,7 +1,7 @@
 // PostToolUse（Edit / Write）：編集したファイルをその場で整形し、lint のエラーを返す。
 // 編集したファイルによっては、ほかに直すところを伝える
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { extname, join } from "node:path";
 import { locate, readInput } from "./lib.mjs";
 
@@ -11,6 +11,7 @@ const { root, filePath, path } = location;
 
 const errors = [];
 const notes = [];
+const before = existsSync(filePath) ? readFileSync(filePath, "utf8") : undefined;
 
 // Biome：整形と、安全な直しだけを当てる（使っていない import を消すような unsafe な直しは当てない）。
 // エラーだけを返す。編集の途中で出る警告（使っていない変数など）は返さない。
@@ -21,7 +22,11 @@ if (biomeExtensions.has(extname(path))) {
     .filter(Boolean)
     .map((directory) => join(directory, "node_modules/.bin/biome"))
     .find((candidate) => existsSync(candidate));
-  if (biome) {
+  if (biome === undefined) {
+    notes.push(
+      "Biome が見つからないので、整形も lint もしていない。pnpm install のあとで pnpm lint を実行する",
+    );
+  } else {
     const result = spawnSync(
       biome,
       [
@@ -36,20 +41,29 @@ if (biomeExtensions.has(extname(path))) {
       { cwd: root, encoding: "utf8" },
     );
     if (result.status !== 0) {
-      errors.push(`Biome のエラー（${path}）:\n${result.stdout}${result.stderr}`.trimEnd());
+      errors.push(
+        `Biome のエラー（${path}）:\n${result.error?.message ?? ""}${result.stdout ?? ""}${result.stderr ?? ""}`.trimEnd(),
+      );
     }
   }
 }
 
-// rustfmt：cargo fmt と同じ版（rust-toolchain.toml）と edition で整形する
-if (extname(path) === ".rs") {
+// rustfmt：cargo fmt と同じ版（rust-toolchain.toml）と edition で整形する。
+// 標準入力で渡すのは、mod の宣言をたどって編集していない子のモジュールまで書き換えないため
+// （まだ作っていないモジュールの mod の宣言があっても止まらない）
+if (extname(path) === ".rs" && before !== undefined) {
   const edition = /^edition\s*=\s*"(\d+)"/m.exec(readFileSync(join(root, "Cargo.toml"), "utf8"));
-  const result = spawnSync("rustfmt", ["--edition", edition?.[1] ?? "2024", filePath], {
+  const result = spawnSync("rustfmt", ["--edition", edition?.[1] ?? "2024"], {
     cwd: root,
+    input: before,
     encoding: "utf8",
   });
-  if (result.error === undefined && result.status !== 0) {
-    errors.push(`rustfmt のエラー（${path}）:\n${result.stdout}${result.stderr}`.trimEnd());
+  if (result.error !== undefined) {
+    notes.push(`rustfmt を動かせなかったので、整形していない（${result.error.message}）`);
+  } else if (result.status !== 0) {
+    errors.push(`rustfmt のエラー（${path}）:\n${result.stderr}`.trimEnd());
+  } else if (result.stdout !== before) {
+    writeFileSync(filePath, result.stdout);
   }
 }
 
