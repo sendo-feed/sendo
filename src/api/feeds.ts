@@ -14,6 +14,7 @@ import { DiscoverError, findFeedLinks } from "../fetcher/discover";
 import { FetchFeedError, fetchFeed } from "../fetcher/fetch-feed";
 import { ParseFeedError, parseFeed } from "../fetcher/parse-feed";
 import { toFetchableUrl, UrlNotAllowedError } from "../fetcher/url-guard";
+import { enqueueRejudgeAfterWrite } from "../jobs/tag-judging";
 import type { Platform } from "../platform";
 import type { AuthVariables } from "./auth";
 import { defaultHook } from "./hook";
@@ -150,10 +151,20 @@ const updateRoute = createRoute({
               displayName: FeedDisplayNameInput.openapi({
                 description: "前後の空白を除いた購読の表示名。null なら配信元の名前に戻す",
               }).optional(),
+              autoTagging: z
+                .boolean()
+                .openapi({
+                  description:
+                    "自動のタグを付けるか。false なら、この購読の記事に自動ではタグを付けず、自動で付いたタグを外す（手で付けたタグは残す）",
+                })
+                .optional(),
             })
             .refine(
-              ({ folderId, displayName, workspaceId }) =>
-                folderId !== undefined || displayName !== undefined || workspaceId !== undefined,
+              ({ folderId, displayName, workspaceId, autoTagging }) =>
+                folderId !== undefined ||
+                displayName !== undefined ||
+                workspaceId !== undefined ||
+                autoTagging !== undefined,
               { message: "at least one subscription field is required" },
             )
             .refine(
@@ -166,7 +177,11 @@ const updateRoute = createRoute({
                 { required: ["workspaceId", "subscriptionId"] },
                 {
                   not: { required: ["workspaceId"] },
-                  anyOf: [{ required: ["folderId"] }, { required: ["displayName"] }],
+                  anyOf: [
+                    { required: ["folderId"] },
+                    { required: ["displayName"] },
+                    { required: ["autoTagging"] },
+                  ],
                 },
               ],
             }),
@@ -278,7 +293,8 @@ export function feedsApi(platform: Platform) {
     .openapi(updateRoute, async (c) => {
       const user = c.get("user");
       const { id } = c.req.valid("param");
-      const { folderId, displayName, workspaceId, subscriptionId } = c.req.valid("json");
+      const { folderId, displayName, workspaceId, subscriptionId, autoTagging } =
+        c.req.valid("json");
       const updated = await updateSubscription(db, {
         userId: user.id,
         feedId: id,
@@ -286,7 +302,10 @@ export function feedsApi(platform: Platform) {
         displayName,
         workspaceId,
         subscriptionId,
+        autoTagging,
       });
+      // 自動のタグ付けの設定が変わっていれば、トリガーがタグの版を上げている（docs/decisions/auto-tagging.md の 9）
+      if (updated && autoTagging !== undefined) await enqueueRejudgeAfterWrite(platform, user.id);
       if (!updated && subscriptionId !== undefined) {
         const current = await getSubscription(db, { userId: user.id, feedId: id });
         if (current?.id !== subscriptionId) {
@@ -315,9 +334,13 @@ export function feedsApi(platform: Platform) {
     })
     .openapi(deleteRoute, async (c) => {
       const { id } = c.req.valid("param");
-      if (!(await unsubscribe(db, { userId: c.get("user").id, feedId: id, now: platform.now() }))) {
+      const userId = c.get("user").id;
+      const before = await getSubscription(db, { userId, feedId: id });
+      if (!(await unsubscribe(db, { userId, feedId: id, now: platform.now() }))) {
         return c.json(errorBody("not_found", "feed is not subscribed"), 404);
       }
+      // 付けない設定の購読をやめたら、トリガーがタグの版を上げている（docs/decisions/auto-tagging.md の 9）
+      if (before?.autoTagging === false) await enqueueRejudgeAfterWrite(platform, userId);
       return c.body(null, 204);
     });
 }

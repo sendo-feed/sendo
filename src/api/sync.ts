@@ -139,6 +139,7 @@ const SyncFeedSchema = z
     siteUrl: z.string().nullable(),
     iconUrl: FeedIconUrlSchema,
     folderId: z.string().nullable(),
+    autoTagging: z.boolean().openapi({ description: "自動のタグを付けるか" }),
     workspaceId: z.string().nullable().optional().openapi({
       description: "includeWorkspaces=true の有効な購読に付く。未割り当てなら null",
     }),
@@ -412,6 +413,7 @@ export function syncApi(platform: Platform) {
               siteUrl: subscription.feed.siteUrl,
               iconUrl: await images.toRelayUrl(subscription.feed.iconUrl),
               folderId: subscription.folderId,
+              autoTagging: subscription.autoTagging,
               ...(withWorkspaces &&
                 subscription.deletedAt === null && {
                   workspaceId: subscription.workspaceId,

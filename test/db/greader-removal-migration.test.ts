@@ -38,7 +38,8 @@ it("起動時の移行で互換用 ID を削除し、記事と受信箱を使い
     const userId = crypto.randomUUID();
     const old = await openDatabase(url, { migrationsFolder: oldMigrations });
     let token: string;
-    let cursor: string;
+    let cursor = "";
+    let seqsBefore: unknown[] = [];
     try {
       const { platform } = createTestPlatform({ db: old.db, now: () => now });
       await old.db.run(sql`insert into users (id, email, created_at) values
@@ -60,11 +61,9 @@ it("起動時の移行で互換用 ID を削除し、記事と受信箱を使い
         json: { read: true, starred: true },
       });
       expect(updated.status).toBe(200);
-      const initial = await requestApp(platform, "/api/v1/sync", { token });
-      expect(initial.status).toBe(200);
-      const synced = (await initial.json()) as { cursor: string; hasMore: boolean };
-      expect(synced.hasMore).toBe(false);
-      cursor = synced.cursor;
+      seqsBefore =
+        await old.db.all(sql`select 'user_articles' as t, seq, read_seq as readSeq from user_articles
+        union all select 'subscriptions', seq, null from subscriptions order by 1, 2`);
     } finally {
       old.close();
     }
@@ -87,6 +86,19 @@ it("起動時の移行で互換用 ID を削除し、記事と受信箱を使い
         expect(await db.all(sql`pragma foreign_key_check`)).toEqual([]);
 
         if (boot === 0) {
+          // 移行は人ごとの表の変更番号を変えない（移行の前に同期したクライアントのカーソルが、そのまま使える）
+          expect(
+            await db.all(sql`select 'user_articles' as t, seq, read_seq as readSeq from user_articles
+              union all select 'subscriptions', seq, null from subscriptions order by 1, 2`),
+          ).toEqual(seqsBefore);
+          // 移行の前の状態の位置のカーソル。今のコードは、あとから足した列（購読の auto_tagging など）を読むので、
+          // 古いスキーマの DB では差分同期を呼べない。カーソルは変更番号の位置だけで決まり、この移行は変更番号を
+          // 変えないので、移行の直後・新しい記事を取り込む前に取れば、移行の前に取ったカーソルと同じ位置になる
+          const initial = await requestApp(platform, "/api/v1/sync", { token });
+          expect(initial.status).toBe(200);
+          const synced = (await initial.json()) as { cursor: string; hasMore: boolean };
+          expect(synced.hasMore).toBe(false);
+          cursor = synced.cursor;
           expect(await runFetchFeed(platform, feedId)).toMatchObject({ status: "fetched" });
         }
         const oldArticle = {

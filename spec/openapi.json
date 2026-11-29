@@ -196,6 +196,10 @@
             "type": "string",
             "description": "購読の ID。購読し直すと変わる"
           },
+          "autoTagging": {
+            "type": "boolean",
+            "description": "自動のタグを付けるか。購読し直すと、既定の true に戻る"
+          },
           "lastFetchedAt": {
             "type": [
               "string",
@@ -303,6 +307,7 @@
           "folderId",
           "workspaceId",
           "subscriptionId",
+          "autoTagging",
           "lastFetchedAt",
           "lastSuccessfulFetchAt",
           "nextFetchAt",
@@ -380,6 +385,10 @@
             "minLength": 1,
             "maxLength": 200,
             "description": "前後の空白を除いた購読の表示名。null なら配信元の名前に戻す"
+          },
+          "autoTagging": {
+            "type": "boolean",
+            "description": "自動のタグを付けるか。false なら、この購読の記事に自動ではタグを付けず、自動で付いたタグを外す（手で付けたタグは残す）"
           }
         },
         "anyOf": [
@@ -404,6 +413,11 @@
               {
                 "required": [
                   "displayName"
+                ]
+              },
+              {
+                "required": [
+                  "autoTagging"
                 ]
               }
             ]
@@ -1432,6 +1446,10 @@
               "null"
             ]
           },
+          "autoTagging": {
+            "type": "boolean",
+            "description": "自動のタグを付けるか"
+          },
           "workspaceId": {
             "type": [
               "string",
@@ -1464,6 +1482,7 @@
           "siteUrl",
           "iconUrl",
           "folderId",
+          "autoTagging",
           "createdAt",
           "deleted"
         ]

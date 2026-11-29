@@ -239,6 +239,11 @@ export async function writeTagVector(
      */
     sourceHash: string;
     vectorHash: string;
+    /**
+     * このベクトルで判定し終えたときに書く値（判定し直しの対象を決めるハッシュに、付けない設定の購読の集まりを
+     * 合わせたもの。6、9）。判定し終えたハッシュがこれと違えば、判定を書き始める前に空にする
+     */
+    judgedKey: string;
   },
 ): Promise<boolean> {
   const row = await getRow<{ id: string }>(
@@ -256,8 +261,9 @@ export async function writeTagVector(
       stats_count = ${input.stats?.count ?? null},
       vector_source_hash = ${input.sourceHash},
       vector_hash = ${input.vectorHash},
-      -- ハッシュが変わったタグは、判定を書き始める前に、判定し終えたハッシュを空にする（6）
-      judged_hash = case when judged_hash = ${input.vectorHash} then judged_hash else null end
+      -- 判定し直しの対象を決めるハッシュ（付けない設定の購読の集まりを含む）が変わったタグは、判定を書き始める
+      -- 前に、判定し終えたハッシュを空にする（6、9）。途中で設定を元に戻しても、空にしてあるので判定し直す
+      judged_hash = case when judged_hash = ${input.judgedKey} then judged_hash else null end
     where id = ${input.tagId} and user_id = ${input.userId} and deleted_at is null
       and vector_tag_revision is ${input.readVectorTagRevision}
       and ${sameRevision(input.userId, input.revision)}
@@ -271,10 +277,28 @@ export type RejudgeRow = {
   articleId: string;
   /** 記事の元のタイトル（訳したタイトルではない。2） */
   title: string | null;
+  /** 記事のフィードに、その人の自動のタグを付けない設定の購読（消した印のないもの）があるか（9） */
+  excluded: number;
   candidateGeneration: string | null;
   embeddingRevision: number | null;
   embedding: Uint8Array | null;
 };
+
+/** 記事のフィードに、その人の自動のタグを付けない設定の購読（消した印のないもの）があるか（9） */
+const excludedFeed = (userId: SQL, feedId: SQL) => sql`exists (
+    select 1 from subscriptions s
+    where s.user_id = ${userId} and s.feed_id = ${feedId} and s.deleted_at is null and s.auto_tagging = 0
+  )`;
+
+/** その人の自動のタグを付けない設定の購読のフィード（消した印のないもの。ID の順。9） */
+export async function readExcludedFeeds(db: Database, userId: string): Promise<string[]> {
+  const rows = await db.all<{ feedId: string }>(sql`
+    select feed_id as "feedId" from subscriptions
+    where user_id = ${userId} and deleted_at is null and auto_tagging = 0
+    order by feed_id
+  `);
+  return rows.map((row) => row.feedId);
+}
 
 /** 判定し直しの次の受信箱の行（受信箱に入った時刻と記事の ID の新しい順に、位置のあとから） */
 export async function readRejudgePage(
@@ -287,7 +311,7 @@ export async function readRejudgePage(
     : sql``;
   const rows = await db.all<RejudgeRow>(sql`
     select ua.created_at as "createdAt", ua.article_id as "articleId", a.title,
-      x.candidate_generation as "candidateGeneration", x.embedding_revision as "embeddingRevision",
+      ${excludedFeed(sql`ua.user_id`, sql`a.feed_id`)} as "excluded", x.candidate_generation as "candidateGeneration", x.embedding_revision as "embeddingRevision",
       x.embedding
     from user_articles ua
     left join articles a on a.id = ua.article_id
@@ -449,7 +473,8 @@ export async function markTagsJudged(
     userId: string;
     revision: number;
     cursor: JudgingCursor | null;
-    tags: readonly { id: string; hash: string }[];
+    /** hash は判定に使ったベクトルのハッシュ、judged は判定し終えたハッシュとして書く値（9） */
+    tags: readonly { id: string; hash: string; judged: string }[];
   },
 ): Promise<boolean> {
   const cursor = input.cursor
@@ -461,7 +486,10 @@ export async function markTagsJudged(
     )`;
   if (input.tags.length > 0) {
     await db.run(sql`
-      update tags set judged_hash = vector_hash
+      update tags set judged_hash = (
+          select used.value ->> 'judged' from json_each(${JSON.stringify(input.tags)}) used
+          where used.value ->> 'id' = tags.id
+        )
       where user_id = ${input.userId} and deleted_at is null
         and exists (
           select 1 from json_each(${JSON.stringify(input.tags)}) used
@@ -587,6 +615,8 @@ export type JudgeQueueRow = {
   articleId: string;
   /** 記事の元のタイトル（2） */
   title: string | null;
+  /** 記事のフィードに、その人の自動のタグを付けない設定の購読があるか（9） */
+  excluded: number;
   candidateGeneration: string | null;
   embeddingRevision: number | null;
   embedding: Uint8Array | null;
@@ -598,7 +628,8 @@ export async function readJudgeQueue(
   input: { userId: string; limit: number },
 ): Promise<JudgeQueueRow[]> {
   const rows = await db.all<JudgeQueueRow>(sql`
-    select q.id, q.article_id as "articleId", a.title, x.candidate_generation as "candidateGeneration",
+    select q.id, q.article_id as "articleId", a.title,
+      ${excludedFeed(sql`q.user_id`, sql`a.feed_id`)} as "excluded", x.candidate_generation as "candidateGeneration",
       x.embedding_revision as "embeddingRevision", x.embedding
     from tag_judge_queue q
     left join articles a on a.id = q.article_id

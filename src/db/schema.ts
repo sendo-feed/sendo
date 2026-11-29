@@ -341,6 +341,8 @@ export const subscriptions = sqliteTable(
     folderId: text("folder_id").references(() => folders.id),
     workspaceId: text("workspace_id").references(() => workspaces.id),
     displayName: text("display_name"),
+    /** 自動のタグを付けるか（docs/decisions/auto-tagging.md の 9）。既定は付ける */
+    autoTagging: integer("auto_tagging", { mode: "boolean" }).notNull().default(true),
     createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
     /**
      * 購読を始めたときに、すでに取り込んであった最近の記事を受信箱に入れ終えた時刻。
@@ -1098,7 +1100,10 @@ export const tags = sqliteTable(
      * だけ）と統計を加えたもの。1）
      */
     vectorHash: text("vector_hash"),
-    /** 判定し終えたときの、判定し直しの対象を決めるハッシュ（6）。vector_hash と違うタグを判定し直す */
+    /**
+     * 判定し終えたときの値（判定し直しの対象を決めるハッシュに、付けない設定の購読の集まりを合わせたもの。1、6、9）。
+     * 今の値と違うタグを判定し直す
+     */
     judgedHash: text("judged_hash"),
   },
   (t) => [

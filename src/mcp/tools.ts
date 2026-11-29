@@ -54,6 +54,7 @@ import { subscribeToUrl } from "../feeds/subscribe";
 import { DiscoverError } from "../fetcher/discover";
 import { htmlToText } from "../fetcher/parse-feed";
 import { UrlNotAllowedError } from "../fetcher/url-guard";
+import { enqueueRejudgeAfterWrite } from "../jobs/tag-judging";
 import { base64UrlDecode, base64UrlEncode, sha256Hex } from "../lib/crypto";
 import { notifySync } from "../lib/sync-notify";
 import {
@@ -931,8 +932,13 @@ export function createMcpServer(
       scopeChallenge: writeScope,
     },
     async ({ feedId }) => {
+      const before = await getSubscription(db, { userId, feedId });
       const unsubscribed = await unsubscribe(db, { userId, feedId, now: platform.now() });
-      if (unsubscribed) await changed();
+      if (unsubscribed) {
+        // 付けない設定の購読をやめたら、トリガーがタグの版を上げている（docs/decisions/auto-tagging.md の 9）
+        if (before?.autoTagging === false) await enqueueRejudgeAfterWrite(platform, userId);
+        await changed();
+      }
       return result({ unsubscribed });
     },
   );

@@ -936,6 +936,46 @@ describe.each<Era>(["legacy", "2026-07-28"])("MCP サーバー（/mcp、%s の�
     expect(recording.notified).toEqual([user.id, user.id, user.id]);
   });
 
+  it("unsubscribe で自動のタグを付けない設定の購読をやめると、タグの版が上がり、判定し直しの仕事を積む（auto-tagging.md の 9）", async () => {
+    const { platform, token, user, feed } = await setup(["read", "write"]);
+    const enqueued: unknown[] = [];
+    const enqueue = platform.jobs.enqueue.bind(platform.jobs);
+    platform.jobs.enqueue = async (jobs, options) => {
+      enqueued.push(...jobs);
+      return enqueue(jobs, options);
+    };
+    // タグを作り（人ごとのタグの版の行ができる）、購読を付けない設定にする
+    expect(
+      (
+        await requestApp(platform, "/api/v1/tags", {
+          method: "POST",
+          json: { name: "Rust" },
+          token: user.token,
+        })
+      ).status,
+    ).toBe(201);
+    expect(
+      (
+        await requestApp(platform, `/api/v1/feeds/${feed.id}`, {
+          method: "PATCH",
+          json: { autoTagging: false },
+          token: user.token,
+        })
+      ).status,
+    ).toBe(200);
+    const revision = async () =>
+      (await testDb
+        .prepare("SELECT revision FROM tag_judging WHERE user_id = ?")
+        .bind(user.id)
+        .first<number>("revision")) ?? 0;
+    const before = await revision();
+    enqueued.length = 0;
+    const { client } = await connect(platform, token, era);
+    await client.callTool({ name: "unsubscribe", arguments: { feedId: feed.id } });
+    expect(await revision()).toBe(before + 1);
+    expect(enqueued).toContainEqual({ type: "rejudge-tags", userId: user.id });
+  });
+
   it("mark_read と star は、受信箱の記事を指したときだけ、開いている画面に知らせる", async () => {
     const { platform, token, user, a1 } = await setup(["read", "write"]);
     const recording = recordingSyncUpdates();
