@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import { insertArticles } from "../../src/db/articles";
 import { readRemovalHorizon } from "../../src/db/retention";
 import { unsubscribe } from "../../src/db/subscriptions";
@@ -196,10 +196,6 @@ describe("通知の行の片付け（docs/decisions/notifications.md の 10）",
 });
 
 describe("仕事の実行の記録の片付け（docs/decisions/system-status.md の 4）", () => {
-  afterEach(() => {
-    vi.restoreAllMocks();
-  });
-
   const jobRunCount = () => count("SELECT count(*) AS n FROM job_runs");
 
   /** ジョブの表で仕事を 1 つ動かし、at に終えた記録を残す（本番と同じ道） */
@@ -243,11 +239,10 @@ describe("仕事の実行の記録の片付け（docs/decisions/system-status.md
     expect(await jobRunCount()).toBe(1);
   });
 
-  it("1 回の片付けで消すのは上限まで。残りは次の片付けで消す", async () => {
-    const warnings = vi.spyOn(console, "warn").mockImplementation(() => {});
-    const { platform } = createTestPlatform({ now: () => NOW });
+  it("最後の文まで満杯に消したら続きの仕事を積み、続きの仕事が残りを消す（流入に追いつく）", async () => {
+    const { platform, enqueued } = createTestPlatform({ now: () => NOW });
     const limit = SWEEP_ROUNDS.jobRuns * SWEEP_BATCH;
-    // 上限より 1 行多い古い記録（動かして作るには多すぎるので、直接入れる）
+    // 1 回の上限より 1 行多い古い記録（動かして作るには多すぎるので、直接入れる）
     await testDb
       .prepare(`
         WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?)
@@ -257,17 +252,35 @@ describe("仕事の実行の記録の片付け（docs/decisions/system-status.md
       .bind(limit + 1, daysAgo(10).getTime(), daysAgo(10).getTime())
       .run();
 
-    expect((await runCleanUp(platform)).jobRuns).toBe(limit);
+    await runJob(platform, { type: "clean-up" });
     expect(await jobRunCount()).toBe(1);
-    expect(warnings).toHaveBeenCalledWith(
-      "old job runs may remain; continuing at the next clean-up",
-      expect.anything(),
-    );
-    warnings.mockClear();
-    expect((await runCleanUp(platform)).jobRuns).toBe(1);
-    // 上限に届かなければ、警告は出さない
-    expect(warnings).not.toHaveBeenCalled();
+    const continuation: Job = { type: "clean-up-job-runs" };
+    expect(enqueued.filter((job) => job.type === "clean-up-job-runs")).toEqual([continuation]);
+
+    // 続きの仕事は、満杯でない文で止まり、もう積まない
+    enqueued.length = 0;
+    await runJob(platform, continuation);
     expect(await jobRunCount()).toBe(0);
+    expect(enqueued).toEqual([]);
+  });
+
+  it("上限ちょうど消して残りがなくても、続きの仕事は 1 回だけで止まる", async () => {
+    const { platform, enqueued } = createTestPlatform({ now: () => NOW });
+    const limit = SWEEP_ROUNDS.jobRuns * SWEEP_BATCH;
+    await testDb
+      .prepare(`
+        WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?)
+        INSERT INTO job_runs (id, job_id, type, attempt, result, started_at, finished_at)
+        SELECT 'run-' || i, 'job-' || i, 'clean-up', 1, 'succeeded', ?, ? FROM n
+      `)
+      .bind(limit, daysAgo(10).getTime(), daysAgo(10).getTime())
+      .run();
+
+    expect((await runCleanUp(platform)).jobRuns).toBe(limit);
+    expect(enqueued).toEqual([{ type: "clean-up-job-runs" }]);
+    enqueued.length = 0;
+    await runJob(platform, { type: "clean-up-job-runs" });
+    expect(enqueued).toEqual([]);
   });
 });
 

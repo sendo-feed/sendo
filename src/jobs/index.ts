@@ -4,7 +4,7 @@ import { analyzeArticles, runAnalysisBackfill } from "./article-analyses";
 import { detectArticleLanguages } from "./article-languages";
 import { indexArticleSearch } from "./article-search";
 import { runBundleBellNotification, runSendBellNotification } from "./bell-notifications";
-import { runCleanUp, sweepBellNotifications } from "./clean-up";
+import { runCleanUp, sweepBellNotifications, sweepJobRuns } from "./clean-up";
 import { runFetchFeed } from "./fetch-feed";
 import { runImportFeeds } from "./import-feeds";
 import type { Job } from "./job";
@@ -52,6 +52,10 @@ export async function runJob(platform: Platform, job: Job): Promise<void> {
     }
     case "clean-up-bell-notifications": {
       console.info("cleaned up", { bellNotifications: await sweepBellNotifications(platform) });
+      return;
+    }
+    case "clean-up-job-runs": {
+      console.info("cleaned up", { jobRuns: await sweepJobRuns(platform) });
       return;
     }
     case "maintain-translations": {

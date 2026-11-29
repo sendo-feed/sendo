@@ -45,8 +45,8 @@ export const SWEEP_ROUNDS = {
   bellNotifications: 4,
   contents: 2,
   candidates: 2,
-  // 実行の記録は 1 日に数千行増える（本番で購読 75 のとき）。1 日に増える量より十分に多く消せるようにする
-  // （docs/decisions/system-status.md の 4）
+  // 実行の記録は 1 日に数千行増える（本番で購読 75 のとき）。消しきれなければ続きの仕事に回す
+  // （sweepJobRuns。docs/decisions/system-status.md の 4）
   jobRuns: 20,
 } as const;
 
@@ -101,6 +101,29 @@ export async function sweepBellNotifications(
   );
   if (removed === SWEEP_ROUNDS.bellNotifications * SWEEP_BATCH) {
     await platform.jobs.enqueue([{ type: "clean-up-bell-notifications" }]);
+  }
+  return removed;
+}
+
+/**
+ * 残す日数より古い仕事の実行の記録を消す（docs/decisions/system-status.md の 4）。ちょうどその日数の
+ * ものは残す。記録は保存容量に含めないので、1 日に増える量（利用者の操作でも増える。OPML の
+ * インポートなど）に追いつかないと、残り続けてディスクを食う。最後の文まで満杯に消したら、続きの仕事を
+ * 積む。続きの仕事も同じように続け、満杯でない文が出たら止まる
+ *
+ * @returns 消した行の数
+ */
+export async function sweepJobRuns(
+  platform: Pick<Platform, "db" | "jobs" | "now" | "systemStatusConfig">,
+): Promise<number> {
+  const before = new Date(
+    platform.now().getTime() - platform.systemStatusConfig.jobRunRetentionDays * DAY_MS,
+  );
+  const removed = await repeat(SWEEP_ROUNDS.jobRuns, () =>
+    collectOldJobRuns(platform.db, { before, limit: SWEEP_BATCH }),
+  );
+  if (removed === SWEEP_ROUNDS.jobRuns * SWEEP_BATCH) {
+    await platform.jobs.enqueue([{ type: "clean-up-job-runs" }]);
   }
   return removed;
 }
@@ -218,15 +241,8 @@ export async function runCleanUp(
     }),
   );
 
-  // 残す日数より古い仕事の実行の記録（docs/decisions/system-status.md の 4）。ちょうどその日数のものは残す
-  const jobRunRetentionMs = platform.systemStatusConfig.jobRunRetentionDays * DAY_MS;
-  const jobRuns = await repeat(SWEEP_ROUNDS.jobRuns, () =>
-    collectOldJobRuns(db, { before: new Date(now - jobRunRetentionMs), limit: SWEEP_BATCH }),
-  );
-  if (jobRuns === SWEEP_ROUNDS.jobRuns * SWEEP_BATCH) {
-    // 上限まで消した。残りは翌日に回す。続くようなら上限を見直す（決定の 4）
-    console.warn("old job runs may remain; continuing at the next clean-up", { removed: jobRuns });
-  }
+  // 残す日数より古い仕事の実行の記録。消しきれなければ、続きの仕事を積む
+  const jobRuns = await sweepJobRuns(platform);
 
   return {
     inbox,
