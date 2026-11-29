@@ -5,7 +5,8 @@
  */
 import { type SQL, sql } from "drizzle-orm";
 import type { HeavyRead } from "../platform";
-import type { Database } from ".";
+import { type Database, getRow } from ".";
+import type { BacklogReport } from "./backlogs";
 import type { JobRunResult } from "./schema";
 
 /** 実行の記録の 1 行 */
@@ -265,4 +266,133 @@ export async function readDatabaseBytes(heavyRead: HeavyRead): Promise<number> {
     select c.page_count * s.page_size as bytes from pragma_page_count() c, pragma_page_size() s
   `);
   return row?.bytes ?? 0;
+}
+
+/** 標本の 1 行（決定の 3） */
+export interface SystemSample {
+  takenAt: Date;
+  backlogs: BacklogReport[];
+  jobQueue: JobQueueTypeCounts[];
+  storageUsedBytes: number;
+  storageLimitBytes: number;
+  databaseBytes: number;
+  rssBytes: number;
+  heapUsedBytes: number;
+}
+
+/** 標本を 1 行入れる。同じ時刻の行があれば入れない */
+export async function insertSystemSample(db: Database, sample: SystemSample): Promise<boolean> {
+  const rows = await db.all<{ takenAt: number }>(sql`
+    insert into system_samples (taken_at, backlogs, job_queue, storage_used_bytes, storage_limit_bytes,
+      database_bytes, rss_bytes, heap_used_bytes)
+    values (${sample.takenAt.getTime()}, ${JSON.stringify(sample.backlogs.map(backlogToJson))},
+      ${JSON.stringify(sample.jobQueue.map(jobQueueToJson))}, ${sample.storageUsedBytes},
+      ${sample.storageLimitBytes}, ${sample.databaseBytes}, ${sample.rssBytes}, ${sample.heapUsedBytes})
+    on conflict (taken_at) do nothing
+    returning taken_at as takenAt
+  `);
+  return rows.length > 0;
+}
+
+/** 取った時刻が before より前の標本を、古い順に limit 行まで消す（決定の 4）。消した行の数を返す */
+export async function collectOldSystemSamples(
+  db: Database,
+  input: { before: Date; limit: number },
+): Promise<number> {
+  const rows = await db.all<{ takenAt: number }>(sql`
+    delete from system_samples
+    where taken_at in (
+      select taken_at from system_samples where taken_at < ${input.before.getTime()}
+      order by taken_at limit ${input.limit}
+    )
+    returning taken_at as takenAt
+  `);
+  return rows.length;
+}
+
+/** 最後に取った標本の時刻。なければ null */
+export async function readLastSampleAt(db: Database): Promise<Date | null> {
+  const row = await getRow<{ takenAt: number | null }>(
+    db,
+    sql`select max(taken_at) as takenAt from system_samples`,
+  );
+  return row?.takenAt === null || row?.takenAt === undefined ? null : new Date(row.takenAt);
+}
+
+/**
+ * [since, until) に取った標本を、古い順に返す。stepMs の区切り（UNIX 時間の 0 から数える）ごとに、いちばん
+ * 早い標本を 1 つ返して間引く。欠けた標本（飛ばした回、再起動、失敗）があっても、その区切りにほかの標本が
+ * あれば返す。行の数は limit まで。重い読み取りで流す（決定の 6）
+ */
+export async function listSystemSamples(
+  heavyRead: HeavyRead,
+  input: { since: Date; until: Date; stepMs: number; limit: number },
+): Promise<SystemSample[]> {
+  const rows = await heavyRead.all<{
+    taken_at: number;
+    backlogs: string;
+    job_queue: string;
+    storage_used_bytes: number;
+    storage_limit_bytes: number;
+    database_bytes: number;
+    rss_bytes: number;
+    heap_used_bytes: number;
+  }>(sql`
+    select taken_at, backlogs, job_queue, storage_used_bytes, storage_limit_bytes, database_bytes,
+      rss_bytes, heap_used_bytes
+    from system_samples
+    where taken_at in (
+      select min(taken_at) from system_samples
+      where taken_at >= ${input.since.getTime()} and taken_at < ${input.until.getTime()}
+      group by taken_at / cast(${input.stepMs} as integer)
+    )
+    order by taken_at
+    limit ${input.limit}
+  `);
+  return rows.map((row) => ({
+    takenAt: new Date(row.taken_at),
+    backlogs: (JSON.parse(row.backlogs) as BacklogJson[]).map(backlogFromJson),
+    jobQueue: (JSON.parse(row.job_queue) as JobQueueJson[]).map(jobQueueFromJson),
+    storageUsedBytes: row.storage_used_bytes,
+    storageLimitBytes: row.storage_limit_bytes,
+    databaseBytes: row.database_bytes,
+    rssBytes: row.rss_bytes,
+    heapUsedBytes: row.heap_used_bytes,
+  }));
+}
+
+type BacklogJson = Omit<BacklogReport, "oldestPendingAt" | "lastProgressAt"> & {
+  oldestPendingAt: number | null;
+  lastProgressAt: number | null;
+};
+type JobQueueJson = Omit<JobQueueTypeCounts, "oldestUnclaimedDueAt"> & {
+  oldestUnclaimedDueAt: number | null;
+};
+
+function backlogToJson(row: BacklogReport): BacklogJson {
+  return {
+    ...row,
+    oldestPendingAt: row.oldestPendingAt?.getTime() ?? null,
+    lastProgressAt: row.lastProgressAt?.getTime() ?? null,
+  };
+}
+
+function backlogFromJson(row: BacklogJson): BacklogReport {
+  return {
+    ...row,
+    oldestPendingAt: row.oldestPendingAt === null ? null : new Date(row.oldestPendingAt),
+    lastProgressAt: row.lastProgressAt === null ? null : new Date(row.lastProgressAt),
+  };
+}
+
+function jobQueueToJson(row: JobQueueTypeCounts): JobQueueJson {
+  return { ...row, oldestUnclaimedDueAt: row.oldestUnclaimedDueAt?.getTime() ?? null };
+}
+
+function jobQueueFromJson(row: JobQueueJson): JobQueueTypeCounts {
+  return {
+    ...row,
+    oldestUnclaimedDueAt:
+      row.oldestUnclaimedDueAt === null ? null : new Date(row.oldestUnclaimedDueAt),
+  };
 }

@@ -83,6 +83,7 @@ describe("管理者の判定（docs/decisions/system-status.md の 5）", () => 
     "/api/v1/admin/status",
     "/api/v1/admin/job-runs",
     "/api/v1/admin/job-runs/summary",
+    "/api/v1/admin/samples",
   ];
 
   it("管理者でないユーザーには、どの管理者の API も 403（admin_required）を返す", async () => {

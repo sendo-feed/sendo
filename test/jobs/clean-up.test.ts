@@ -78,6 +78,7 @@ describe("runCleanUp", () => {
       contents: 0,
       candidates: 0,
       jobRuns: 0,
+      systemSamples: 0,
     });
     expect(await count("SELECT count(*) AS n FROM articles")).toBe(2);
     expect(await count("SELECT count(*) AS n FROM user_article_removals")).toBe(0);
@@ -230,7 +231,7 @@ describe("仕事の実行の記録の片付け（docs/decisions/system-status.md
   it("残す日数は設定で変えられる", async () => {
     const { platform } = createTestPlatform({
       now: () => NOW,
-      systemStatusConfig: { jobRunRetentionDays: 1 },
+      systemStatusConfig: { jobRunRetentionDays: 1, sampleRetentionDays: 30 },
     });
     await runAt(new Date(daysAgo(1).getTime() - 1));
     await runAt(daysAgo(1));

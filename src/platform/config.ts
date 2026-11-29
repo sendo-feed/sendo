@@ -6,10 +6,12 @@ import {
   type AuthConfig,
   DEFAULT_FETCH_INTERVAL_MINUTES,
   DEFAULT_JOB_RUN_RETENTION_DAYS,
+  DEFAULT_SAMPLE_RETENTION_DAYS,
   DEFAULT_STORAGE_LIMIT_MIB,
   type DiscordConfig,
   type FetchConfig,
   MAX_JOB_RUN_RETENTION_DAYS,
+  MAX_SAMPLE_RETENTION_DAYS,
   MIN_FETCH_INTERVAL_MINUTES,
   type OAuthServerConfig,
   type PushConfig,
@@ -17,6 +19,7 @@ import {
   parseFetchIntervalMinutes,
   parseJobRunRetentionDays,
   parseOrigin,
+  parseSampleRetentionDays,
   parseStorageLimitMiB,
   type RetentionConfig,
   type SystemStatusConfig,
@@ -59,17 +62,29 @@ export function readRetentionConfig(env: {
  */
 export function readSystemStatusConfig(env: {
   JOB_RUN_RETENTION_DAYS?: string;
+  SYSTEM_SAMPLE_RETENTION_DAYS?: string;
 }): SystemStatusConfig {
-  let days = DEFAULT_JOB_RUN_RETENTION_DAYS;
+  let jobRunRetentionDays = DEFAULT_JOB_RUN_RETENTION_DAYS;
   try {
-    days = parseJobRunRetentionDays(env.JOB_RUN_RETENTION_DAYS) ?? days;
+    jobRunRetentionDays =
+      parseJobRunRetentionDays(env.JOB_RUN_RETENTION_DAYS) ?? jobRunRetentionDays;
   } catch (error) {
     console.error(
-      `JOB_RUN_RETENTION_DAYS must be an integer from 1 to ${MAX_JOB_RUN_RETENTION_DAYS}; using ${days}`,
+      `JOB_RUN_RETENTION_DAYS must be an integer from 1 to ${MAX_JOB_RUN_RETENTION_DAYS}; using ${jobRunRetentionDays}`,
       error,
     );
   }
-  return { jobRunRetentionDays: days };
+  let sampleRetentionDays = DEFAULT_SAMPLE_RETENTION_DAYS;
+  try {
+    sampleRetentionDays =
+      parseSampleRetentionDays(env.SYSTEM_SAMPLE_RETENTION_DAYS) ?? sampleRetentionDays;
+  } catch (error) {
+    console.error(
+      `SYSTEM_SAMPLE_RETENTION_DAYS must be an integer from 1 to ${MAX_SAMPLE_RETENTION_DAYS}; using ${sampleRetentionDays}`,
+      error,
+    );
+  }
+  return { jobRunRetentionDays, sampleRetentionDays };
 }
 
 /** 認証の設定に使う名前 */
