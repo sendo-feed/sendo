@@ -10,6 +10,7 @@ import {
   JUDGE_REVISION,
   REJUDGE_ARTICLES_PER_JOB,
   recordJudgingRevisions,
+  SIMILARITY_SAVE_THRESHOLD,
   STATS_MIN_COUNT,
   TAG_SCORE_THRESHOLD,
   TAG_WORD_BONUS,
@@ -1545,7 +1546,7 @@ describe("判定待ちの表で新しい記事を判定する（#445）", () => 
     expect(t.takeJudges()).toEqual([]);
   });
 
-  it("候補だけを作り直しても積まず、新しい埋め込みの版で保存し直すと新しい番号で積み直す", async () => {
+  it("候補が空のまま作り直しても（世代が変わらなければ）積まず、新しい埋め込みの版で保存し直すと新しい番号で積み直す", async () => {
     const t = await judged();
     await t.feed([{ title: "new-rust", embedding: near(0, 501) }]);
     const [first] = await t.queue();
@@ -2413,6 +2414,9 @@ describe("記事にタグの語があれば加点して付ける（#473）", () 
     expect(tagScore(4.5, false)).toBe(TAG_SCORE_THRESHOLD);
     expect((tagScore(4.4999, false) ?? 0) < TAG_SCORE_THRESHOLD).toBe(true);
     expect(tagScore(null, true)).toBeNull();
+    // 類似度の保存の係数（1.0）：語のある記事は正規化した値 −2.0 ちょうどで保存する
+    expect(tagScore(-2.0, true)).toBe(SIMILARITY_SAVE_THRESHOLD);
+    expect((tagScore(-2.0001, true) ?? 0) < SIMILARITY_SAVE_THRESHOLD).toBe(true);
   });
 
   it("候補の鍵かタイトルに語のある、似た記事には付き、語のない似た記事には付かない。類似度は合計で保存する", async () => {
@@ -2477,6 +2481,31 @@ describe("記事にタグの語があれば加点して付ける（#473）", () 
     expect((await t.queue()).map((row) => row.title)).toEqual(["later-word"]);
     for (const job of t.takeJudges()) await runJob(t.platform, job);
     expect(await t.autoTitles(rust)).toContain("later-word");
+
+    // 逆の向き：候補を作り直して語がなくなると、判定待ちに積まれ、自動で付いた行に消した印が付く
+    withCandidates(t, { "later-word": ["other"] });
+    t.articleAnalysis.candidateRevision = 3;
+    await runJob(t.platform, { type: "analyze-articles", articleIds: [later] });
+    expect((await t.queue()).map((row) => row.title)).toEqual(["later-word"]);
+    for (const job of t.takeJudges()) await runJob(t.platform, job);
+    expect(await t.autoTitles(rust)).not.toContain("later-word");
+  });
+
+  it("今の世代でない候補の行（世代を書く前に落ちた解析が残したもの）の語では、加点しない", async () => {
+    const t = await setup();
+    withCandidates(t, {});
+    await t.feed([...standardArticles(), { title: "stale-word", embedding: near(0, 930) }]);
+    const stale = await t.articleId("stale-word");
+    // 解析の行の世代とは違う世代で、語のある候補の行を残す
+    await testDb
+      .prepare(
+        "INSERT INTO article_candidates (article_id, generation, key, surface, source, created_at) VALUES (?, 'stale-generation', 'rust', 'Rust', 'text', 0)",
+      )
+      .bind(stale)
+      .run();
+    const rust = await t.tag("Rust");
+    await t.rejudge();
+    expect(await t.autoTitles(rust)).not.toContain("stale-word");
   });
 
   it("手で付け外しした行は、語があっても変えない", async () => {

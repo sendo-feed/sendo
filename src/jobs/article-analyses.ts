@@ -60,7 +60,7 @@ export async function analyzeArticles(
       break;
     }
   }
-  // 埋め込みを保存した記事は、受信箱に持つ人の判定待ちに積まれている（docs/decisions/auto-tagging.md の 5）
+  // 埋め込みか候補を今の版で保存した記事は、受信箱に持つ人の判定待ちに積まれている（docs/decisions/auto-tagging.md の 5）
   await enqueueQueuedJudges(platform, {
     articleIds: articleIds.slice(0, ANALYSIS_ARTICLES_PER_JOB),
   });
@@ -313,7 +313,7 @@ export async function runAnalysisBackfill(
     }
     cursor = { createdAt: article.createdAt, id: article.id };
   }
-  // 埋め込みを保存した記事は、受信箱に持つ人の判定待ちに積まれている（docs/decisions/auto-tagging.md の 5）
+  // 埋め込みか候補を今の版で保存した記事は、受信箱に持つ人の判定待ちに積まれている（docs/decisions/auto-tagging.md の 5）
   await enqueueQueuedJudges(platform, { articleIds: analyzedIds });
   const finished = !stopped && articles.length < BACKFILL_SCAN_PER_JOB;
   const advanced = await advanceBackfill(db, { read: state, cursor, finished });
