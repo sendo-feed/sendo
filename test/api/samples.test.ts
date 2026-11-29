@@ -79,7 +79,8 @@ describe("標本（docs/decisions/system-status.md の 3）", () => {
   it("標本が重い読み取りの待ちで長引いても、定期実行は待たずに取得を積む。前の標本が終わるまで次は取らない", async () => {
     const warnings = vi.spyOn(console, "warn").mockImplementation(() => {});
     const { platform, enqueued } = admin();
-    await subscribeFeed(platform, {});
+    // 取得の時期が、定期実行の時刻（SLOT）より前に来ているフィード
+    await subscribeFeed(platform, { now: new Date(SLOT.getTime() - 10 * MINUTE) });
     let release: () => void = () => {};
     const gate = new Promise<void>((resolve) => {
       release = resolve;
@@ -123,7 +124,7 @@ describe("標本（docs/decisions/system-status.md の 3）", () => {
     expect(await sampleRows()).toHaveLength(1);
   });
 
-  it("取れなかった回は行を作らずにログに出し、定期実行は止めない。次の区切りで取る", async () => {
+  it("取れなかった回は行を作らずにログに出し、定期実行は止めない。同じ sampler で次の区切りに取る", async () => {
     const warnings = vi.spyOn(console, "warn").mockImplementation(() => {});
     const { platform } = admin();
     const original = platform.heavyRead.all.bind(platform.heavyRead);
@@ -134,18 +135,28 @@ describe("標本（docs/decisions/system-status.md の 3）", () => {
         return original(query);
       },
     };
+    // 本番と同じく、1 つの sampler を使い続ける
     const sampler = createSystemSampler(platform);
     await expect(runScheduled(platform, SLOT, { sampler })).resolves.toBeUndefined();
-    await sampler.stop();
+    await vi.waitFor(() =>
+      expect(warnings).toHaveBeenCalledWith("could not take a system sample", expect.anything()),
+    );
     expect(await sampleRows()).toEqual([]);
-    expect(warnings).toHaveBeenCalledWith("could not take a system sample", expect.anything());
 
     fail = false;
-    const retry = createSystemSampler(platform);
     const next = new Date(SLOT.getTime() + 10 * MINUTE);
-    await runScheduled(platform, next, { sampler: retry });
-    await retry.stop();
-    expect((await sampleRows()).map((row) => row.taken_at)).toEqual([next.getTime()]);
+    await runScheduled(platform, next, { sampler });
+    await vi.waitFor(async () =>
+      expect((await sampleRows()).map((row) => row.taken_at)).toEqual([next.getTime()]),
+    );
+    // 成功したあとも、次の区切りで取る
+    const third = new Date(SLOT.getTime() + 20 * MINUTE);
+    await runScheduled(platform, third, { sampler });
+    await sampler.stop();
+    expect((await sampleRows()).map((row) => row.taken_at)).toEqual([
+      next.getTime(),
+      third.getTime(),
+    ]);
   });
 });
 
@@ -227,10 +238,24 @@ describe("標本の API（docs/decisions/system-status.md の 6）", () => {
       `?since=${new Date(start).toISOString()}&until=${new Date(SLOT.getTime() + 10 * MINUTE).toISOString()}`,
     );
     expect(over.body.stepMinutes).toBe(20);
-    expect(over.body.samples.length).toBeLessThanOrEqual(MAX_SAMPLES_PER_RESPONSE);
-    for (const sample of over.body.samples) {
-      expect(Date.parse(sample.takenAt) % (20 * MINUTE)).toBe(0);
-    }
+    // 20 分の区切りごとに 1 つ。範囲は 20 分の区切りの途中から始まるかどうかで、501 か 500 になる
+    const buckets =
+      Math.floor((SLOT.getTime() + 10 * MINUTE - 1) / (20 * MINUTE)) -
+      Math.floor(start / (20 * MINUTE)) +
+      1;
+    expect(over.body.samples).toHaveLength(buckets);
+  });
+
+  it("間引くとき、区切りの頭の標本が欠けていても、その区切りのほかの標本を返す", async () => {
+    const { platform } = admin();
+    // 20 分の区切りの頭（:00、:20、:40）が欠け、:10、:30、:50 だけがある
+    const base = Math.floor(SLOT.getTime() / (20 * MINUTE)) * 20 * MINUTE - 20 * 1000 * MINUTE;
+    for (let i = 0; i < 1000; i++) await insertSample(base + (2 * i + 1) * 10 * MINUTE);
+    const since = new Date(base).toISOString();
+    const until = new Date(base + 2000 * 10 * MINUTE).toISOString();
+    const { body } = await read(platform, `?since=${since}&until=${until}`);
+    expect(body.stepMinutes).toBe(20);
+    expect(body.samples).toHaveLength(1000);
   });
 
   it("今の状態に、最後に取った標本の時刻を返す", async () => {

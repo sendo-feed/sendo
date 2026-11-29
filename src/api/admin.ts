@@ -174,7 +174,7 @@ const samplesRoute = createRoute({
   path: "/admin/samples",
   summary: "裏の仕組みの標本（管理者だけ）",
   description:
-    "[since, until) に取った標本を古い順に返す。既定は直近 24 時間。標本は 10 分おきに取る。範囲の標本が 1,000 を超えるときは、間隔を 10 分の倍数に広げて間引き（その倍数の区切りの時刻に取った標本だけを返す）、使った間隔を stepMinutes で返す。",
+    "[since, until) に取った標本を古い順に返す。既定は直近 24 時間。標本は 10 分おきに取る。範囲にかかる 10 分の区切りが 1,000 を超えるときは、間隔を 10 分の倍数に広げ、その間隔の区切り（UTC の 0 時から数える）ごとにいちばん早い標本を 1 つ返して間引き、使った間隔を stepMinutes で返す。",
   request: {
     query: z.object({
       since: z.iso.datetime({ offset: true }).optional(),
@@ -355,6 +355,7 @@ export function adminApi(platform: Platform) {
           })),
           storage: { usedBytes: usage.bytes, limitBytes: usage.limitBytes, databaseBytes },
           memory: platform.memory(),
+          // 主キーの最大を引くだけで軽いので、主の接続で読む
           lastSampleAt: (await readLastSampleAt(platform.db))?.toISOString() ?? null,
         },
         200,

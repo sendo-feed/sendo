@@ -320,9 +320,9 @@ export async function readLastSampleAt(db: Database): Promise<Date | null> {
 }
 
 /**
- * [since, until) に取った標本を、古い順に返す。stepMs おきの区切りの時刻（UNIX 時間の 0 から数える）に
- * 取った標本だけを返して間引く（標本は 10 分の区切りの時刻に取るので、stepMs が 10 分の倍数なら、その
- * 倍数ごとに 1 つになる）。行の数は limit まで。重い読み取りで流す（決定の 6）
+ * [since, until) に取った標本を、古い順に返す。stepMs の区切り（UNIX 時間の 0 から数える）ごとに、いちばん
+ * 早い標本を 1 つ返して間引く。欠けた標本（飛ばした回、再起動、失敗）があっても、その区切りにほかの標本が
+ * あれば返す。行の数は limit まで。重い読み取りで流す（決定の 6）
  */
 export async function listSystemSamples(
   heavyRead: HeavyRead,
@@ -341,8 +341,11 @@ export async function listSystemSamples(
     select taken_at, backlogs, job_queue, storage_used_bytes, storage_limit_bytes, database_bytes,
       rss_bytes, heap_used_bytes
     from system_samples
-    where taken_at >= ${input.since.getTime()} and taken_at < ${input.until.getTime()}
-      and taken_at % cast(${input.stepMs} as integer) = 0
+    where taken_at in (
+      select min(taken_at) from system_samples
+      where taken_at >= ${input.since.getTime()} and taken_at < ${input.until.getTime()}
+      group by taken_at / cast(${input.stepMs} as integer)
+    )
     order by taken_at
     limit ${input.limit}
   `);

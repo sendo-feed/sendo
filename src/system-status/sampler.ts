@@ -5,6 +5,7 @@
  */
 import { readStorageUsage } from "../db/storage";
 import { insertSystemSample } from "../db/system-status";
+import { loggableError } from "../lib/log-error";
 import type { Platform } from "../platform";
 import { collectHeavyStatus } from "./collect";
 
@@ -58,7 +59,7 @@ export function createSystemSampler(platform: SamplerPlatform): SystemSampler {
         .catch((error) => {
           console.warn("could not take a system sample", {
             scheduledTime: scheduledTime.toISOString(),
-            error,
+            error: loggableError(error),
           });
         })
         .finally(() => {
