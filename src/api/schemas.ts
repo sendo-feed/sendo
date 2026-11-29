@@ -107,6 +107,9 @@ export const FeedSchema = z
     folderId: z.string().nullable(),
     workspaceId: z.string().nullable().openapi({ description: "購読の所属。未割り当てなら null" }),
     subscriptionId: z.string().openapi({ description: "購読の ID。購読し直すと変わる" }),
+    autoTagging: z.boolean().openapi({
+      description: "自動のタグを付けるか。購読し直すと、既定の true に戻る",
+    }),
     lastFetchedAt: dateTime.nullable().openapi({ description: "最後に取得を試した時刻" }),
     lastSuccessfulFetchAt: dateTime.nullable().openapi({
       description: "最後に成功した取得（HTTP 304 を含む）を試した時刻。記録がなければ null",
@@ -259,6 +262,7 @@ export async function toFeedResponse(
     folderId: subscription.folderId,
     workspaceId: subscription.workspaceId,
     subscriptionId: subscription.id,
+    autoTagging: subscription.autoTagging,
     lastFetchedAt: feed.lastFetchedAt?.toISOString() ?? null,
     lastSuccessfulFetchAt: feed.lastSuccessfulFetchAt?.toISOString() ?? null,
     nextFetchAt: feed.nextFetchAt.toISOString(),

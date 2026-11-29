@@ -1,0 +1,1 @@
+ALTER TABLE `subscriptions` ADD `auto_tagging` integer DEFAULT true NOT NULL;

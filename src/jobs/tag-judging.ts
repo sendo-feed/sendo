@@ -25,6 +25,7 @@ import {
   REJUDGE_DELAY_MS,
   readArticleTagStates,
   readArticleWordKeys,
+  readExcludedFeeds,
   readJudgeQueue,
   readJudgingState,
   readManualEmbeddings,
@@ -230,10 +231,15 @@ export async function runRejudgeTags(platform: JudgingPlatform, userId: string):
     // ベクトルを作り直したら、待っていた判定待ちの行を判定する（5）
     await enqueueQueuedJudges(platform, { userId });
   }
-  // 判定し直すのは、判定し直しの対象を決めるハッシュ（受信箱の記事の平均と統計を含む。1）が、前に判定し終え
-  // たときと違うタグだけ（6）
+  // 判定し直すのは、判定し直しの対象を決めるハッシュ（受信箱の記事の平均と統計、付けない設定の購読の集まりを
+  // 含む。1、9）が、前に判定し終えたときと違うタグだけ（6）
+  const excludedFeeds = await readExcludedFeeds(db, userId);
+  const keys = new Map<string, string>();
+  for (const tag of tags) {
+    if (tag.vectorHash) keys.set(tag.id, await judgedKey(tag.vectorHash, excludedFeeds));
+  }
   const targets = tags.filter(
-    (tag) => tag.vectorHash === null || tag.judgedHash !== tag.vectorHash,
+    (tag) => tag.vectorHash === null || tag.judgedHash !== keys.get(tag.id),
   );
   if (targets.length === 0) {
     // 判定し直すタグがなければ、位置を終わりにする。その人は判定し直しの待ちから外れる
@@ -249,9 +255,10 @@ export async function runRejudgeTags(platform: JudgingPlatform, userId: string):
       userId,
       revision,
       cursor: state.cursor,
-      tags: targets.flatMap((tag) =>
-        tag.vectorHash ? [{ id: tag.id, hash: tag.vectorHash }] : [],
-      ),
+      tags: targets.flatMap((tag) => {
+        const judged = keys.get(tag.id);
+        return tag.vectorHash && judged ? [{ id: tag.id, hash: tag.vectorHash, judged }] : [];
+      }),
     });
     if (!marked) return false;
     const advanced = await advanceJudgingCursor(db, {
@@ -307,6 +314,8 @@ type JudgeRow = {
   articleId: string;
   /** 記事の元のタイトル（2） */
   title: string | null;
+  /** 記事のフィードに、その人の自動のタグを付けない設定の購読があるか（9） */
+  excluded: number;
   candidateGeneration: string | null;
   embeddingRevision: number | null;
   embedding: Uint8Array | null;
@@ -363,6 +372,14 @@ async function judgeArticles(
   let changed = 0;
   let judged = 0;
   for (const row of input.rows) {
+    if (row.excluded) {
+      // 自動のタグを付けない設定の購読の記事：解析の有無や埋め込みの版によらず、自動で付いた行に消した印を付け、
+      // 類似度の行を消す（9）。判定のあいだに設定が変われば版が変わるので、版の確かめで書かない
+      changed += await detachAutoTags(db, { userId, articleId: row.articleId, revision });
+      await deleteSimilarities(db, { userId, articleId: row.articleId, revision });
+      judged++;
+      continue;
+    }
     if (row.embeddingRevision === null || row.embeddingRevision !== embeddingRevision) {
       // 解析の済んでいない記事は飛ばす。埋め込みの版の古い記事（解析し直しを待っている）は書き換えずに残す
       judged++;
@@ -448,6 +465,19 @@ async function judgeArticles(
     judged++;
   }
   return { changed, judged, stopped: false };
+}
+
+/**
+ * 判定し終えたハッシュとして書く値（6、9）。ベクトルのハッシュに、その人の自動のタグを付けない設定の購読の集まりを
+ * 合わせる。付けない設定の購読がなければ、ベクトルのハッシュのまま
+ */
+export async function judgedKey(
+  vectorHash: string,
+  excludedFeeds: readonly string[],
+): Promise<string> {
+  return excludedFeeds.length === 0
+    ? vectorHash
+    : sha256Hex(JSON.stringify([vectorHash, excludedFeeds]));
 }
 
 /**

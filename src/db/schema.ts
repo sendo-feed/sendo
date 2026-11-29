@@ -341,6 +341,8 @@ export const subscriptions = sqliteTable(
     folderId: text("folder_id").references(() => folders.id),
     workspaceId: text("workspace_id").references(() => workspaces.id),
     displayName: text("display_name"),
+    /** 自動のタグを付けるか（docs/decisions/auto-tagging.md の 9）。既定は付ける */
+    autoTagging: integer("auto_tagging", { mode: "boolean" }).notNull().default(true),
     createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
     /**
      * 購読を始めたときに、すでに取り込んであった最近の記事を受信箱に入れ終えた時刻。

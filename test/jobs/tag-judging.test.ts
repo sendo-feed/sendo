@@ -2562,3 +2562,152 @@ async function similarityRowsOf(tagId: string) {
       .all<{ title: string; similarity: number }>()
   ).results;
 }
+
+describe("購読ごとに自動のタグを付けない（#475）", () => {
+  const subscriptionOf = (userId: string, feedId: string) =>
+    testDb
+      .prepare(
+        "SELECT seq, auto_tagging AS autoTagging FROM subscriptions WHERE user_id = ? AND feed_id = ? AND deleted_at IS NULL",
+      )
+      .bind(userId, feedId)
+      .first<{ seq: number; autoTagging: number }>();
+
+  it("外すと版を上げ、判定し直しでその購読の自動の行（解析し直しを待つ記事も）を外して類似度を消す。手で付けた行は残し、ベクトルは作り直さない。戻すとまた付く", async () => {
+    const t = await setup();
+    const feedId = await t.feed(standardArticles());
+    await t.feed([{ title: "rust-other", embedding: near(0, 950) }]);
+    const rust = await t.tag("Rust");
+    const rust3 = await t.articleId("rust-3");
+    await t.request(`/articles/${rust3}/tags/${rust}`, "PUT", { on: true });
+    await t.rejudge();
+    expect(await t.autoTitles(rust)).toEqual(
+      [...rustTitles.filter((title) => title !== "rust-3"), "rust-other"].sort(),
+    );
+    // rust-4 は解析し直しを待っている（埋め込みの版が古い）
+    await testDb
+      .prepare("UPDATE article_analyses SET embedding_revision = 0 WHERE article_id = ?")
+      .bind(await t.articleId("rust-4"))
+      .run();
+    const revision = (await t.state())?.revision ?? 0;
+    const vectorBefore = await testDb
+      .prepare("SELECT vector_hash FROM tags WHERE id = ?")
+      .bind(rust)
+      .first<string>("vector_hash");
+    const embedded = t.articleAnalysis.embedText.mock.calls.length;
+
+    const off = await t.request(`/feeds/${feedId}`, "PATCH", { autoTagging: false });
+    expect(off.status).toBe(200);
+    expect(((await off.json()) as { feed: { autoTagging: boolean } }).feed.autoTagging).toBe(false);
+    expect((await t.state())?.revision).toBe(revision + 1);
+    await t.rejudge();
+    // 自動で付いた行は、外した購読の分（解析し直しを待つ rust-4 も）が外れ、ほかの購読の rust-other は残る
+    expect(await t.autoTitles(rust)).toEqual(["rust-other"]);
+    expect(
+      await testDb
+        .prepare(
+          `SELECT kind, "on", deleted_at FROM article_tags WHERE tag_id = ? AND article_id = ?`,
+        )
+        .bind(rust, rust3)
+        .first(),
+    ).toEqual({ kind: "manual", on: 1, deleted_at: null });
+    const saved = (await similarityRowsOf(rust)).map((row) => row.title);
+    expect(saved.filter((title) => title.startsWith("rust-") && title !== "rust-other")).toEqual(
+      [],
+    );
+    // ベクトルは作り直していない（入力は同じ。判定し直しの対象を決めるハッシュだけが変わる）
+    expect(
+      await testDb
+        .prepare("SELECT vector_hash FROM tags WHERE id = ?")
+        .bind(rust)
+        .first<string>("vector_hash"),
+    ).toBe(vectorBefore);
+    expect(t.articleAnalysis.embedText.mock.calls.length).toBe(embedded);
+    expect(await t.state()).toMatchObject({ finished: 1 });
+
+    // 外した購読の記事は、判定の仕事でも付けない（候補を作り直して判定待ちに積まれた記事）
+    t.articleAnalysis.candidateRevision = 2;
+    const rust1 = await t.articleId("rust-1");
+    await runJob(t.platform, { type: "analyze-articles", articleIds: [rust1] });
+    for (const job of t.takeJudges()) await runJob(t.platform, job);
+    expect(await t.autoTitles(rust)).toEqual(["rust-other"]);
+
+    // 戻すと、また付く（rust-3 は手で付けた行、rust-4 は解析し直しを待つので付かない）
+    await t.request(`/feeds/${feedId}`, "PATCH", { autoTagging: true });
+    expect((await t.state())?.revision).toBe(revision + 2);
+    await t.rejudge();
+    expect(await t.autoTitles(rust)).toEqual(
+      [
+        ...rustTitles.filter((title) => title !== "rust-3" && title !== "rust-4"),
+        "rust-other",
+      ].sort(),
+    );
+  });
+
+  it("同じ値の autoTagging だけを送っても、変更番号も版も変えない。応答・購読の一覧・差分同期に autoTagging が載る", async () => {
+    const t = await setup();
+    const feedId = await t.feed(standardArticles().slice(0, 3));
+    await t.tag("Rust");
+    const before = await subscriptionOf(t.user.id, feedId);
+    const revision = (await t.state())?.revision;
+    expect((await t.request(`/feeds/${feedId}`, "PATCH", { autoTagging: true })).status).toBe(200);
+    expect(await subscriptionOf(t.user.id, feedId)).toEqual(before);
+    expect((await t.state())?.revision).toBe(revision);
+    // 違う値なら振る
+    await t.request(`/feeds/${feedId}`, "PATCH", { autoTagging: false });
+    const after = await subscriptionOf(t.user.id, feedId);
+    expect(after?.autoTagging).toBe(0);
+    expect(after?.seq).toBeGreaterThan(before?.seq ?? 0);
+
+    const feeds = (await (await t.request("/feeds")).json()) as {
+      items: { id: string; autoTagging: boolean }[];
+    };
+    expect(feeds.items.find((feed) => feed.id === feedId)?.autoTagging).toBe(false);
+    const sync = (await (await t.request("/sync")).json()) as {
+      feeds: { id: string; autoTagging: boolean }[];
+    };
+    expect(sync.feeds.find((feed) => feed.id === feedId)?.autoTagging).toBe(false);
+  });
+
+  it("付けない設定の購読をやめると版を上げ、受信箱に残ったスター付きの記事を付ける設定として判定する。付ける設定の購読をやめても版は上げない", async () => {
+    const t = await setup();
+    const feedId = await t.feed(standardArticles());
+    const plain = await t.feed([{ title: "rust-plain", embedding: near(0, 960) }]);
+    const rust = await t.tag("Rust");
+    await t.request(`/feeds/${feedId}`, "PATCH", { autoTagging: false });
+    await t.rejudge();
+    expect(await t.autoTitles(rust)).toEqual(["rust-plain"]);
+    const rust2 = await t.articleId("rust-2");
+    expect((await t.request(`/articles/${rust2}`, "PATCH", { starred: true })).status).toBe(200);
+
+    const revision = (await t.state())?.revision ?? 0;
+    t.takeRejudges();
+    expect((await t.request(`/feeds/${feedId}`, "DELETE")).status).toBe(204);
+    expect((await t.state())?.revision).toBe(revision + 1);
+    expect(t.takeRejudges()).toEqual([{ type: "rejudge-tags", userId: t.user.id }]);
+    await t.rejudge();
+    expect(await t.autoTitles(rust)).toEqual(["rust-2", "rust-plain"]);
+
+    // 付ける設定の購読をやめても、版は上げない
+    const settled = (await t.state())?.revision;
+    expect((await t.request(`/feeds/${plain}`, "DELETE")).status).toBe(204);
+    expect((await t.state())?.revision).toBe(settled);
+    expect(t.takeRejudges()).toEqual([]);
+  });
+
+  it("判定し直しの途中で外されたら、古い設定で判定した書き込みは版の確かめで通らず、新しい版の判定し直しが外す", async () => {
+    const t = await setup();
+    const feedId = await t.feed(standardArticles());
+    const rust = await t.tag("Rust");
+    const hook = statementHook(/insert into article_tags/i, async () => {
+      expect((await t.request(`/feeds/${feedId}`, "PATCH", { autoTagging: false })).status).toBe(
+        200,
+      );
+    });
+    await t.rejudge({ ...t.platform, db: hook.db });
+    expect(hook.fired()).toBe(true);
+    expect(await t.autoTitles(rust)).toEqual([]);
+    await t.rejudge();
+    expect(await t.autoTitles(rust)).toEqual([]);
+    expect(await t.state()).toMatchObject({ finished: 1 });
+  });
+});

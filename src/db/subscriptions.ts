@@ -137,13 +137,24 @@ export async function updateSubscription(
     displayName?: string | null | undefined;
     workspaceId?: string | null | undefined;
     subscriptionId?: string | undefined;
+    /** 自動のタグを付けるか（docs/decisions/auto-tagging.md の 9） */
+    autoTagging?: boolean | undefined;
   },
 ): Promise<Subscription | undefined> {
-  const { userId, folderId, displayName, workspaceId, subscriptionId } = input;
+  const { userId, folderId, displayName, workspaceId, subscriptionId, autoTagging } = input;
   const destination = activeFolderId(userId, folderId ?? null);
+  // autoTagging だけを今と同じ値で送ったときは、変更番号を振らない（ほかの項目と一緒なら今までどおり振る）
+  const onlyAutoTagging =
+    autoTagging !== undefined &&
+    folderId === undefined &&
+    displayName === undefined &&
+    workspaceId === undefined;
+  const seq = onlyAutoTagging
+    ? sql`case when ${subscriptions.autoTagging} = ${autoTagging ? 1 : 0} then ${subscriptions.seq} else ${nextSeq(subscriptions)} end`
+    : nextSeq(subscriptions);
   return db
     .update(subscriptions)
-    .set({ folderId, displayName, workspaceId, seq: nextSeq(subscriptions) })
+    .set({ folderId, displayName, workspaceId, autoTagging, seq })
     .where(
       and(
         active(input.userId),
