@@ -38,6 +38,10 @@ const DEFAULTS = {
   tagRejudgePerJobCount: 500,
   tagRejudgeStalledPerScheduleCount: 100,
   bellJudgePerJobCount: 50,
+  translationDecidePerJobCount: 100,
+  translationSendPerJobCount: 100,
+  translationBatchChecksPerScheduleCount: 10,
+  retranslationCopyPerScheduleCount: 100,
 };
 
 describe("設定できる数の値", () => {

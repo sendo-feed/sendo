@@ -26,6 +26,8 @@ export type ConfigValueUnit =
   | "users"
   /** 回数 */
   | "times"
+  /** 個数（バッチなど） */
+  | "batches"
   /** UTC の時刻の時（0〜23） */
   | "utcHour";
 
@@ -344,6 +346,54 @@ export const CONFIG_VALUES = {
     reason:
       "3,000 文字を超える本文は、送るトークンの大半を占める。長文だけを安いモデルにすれば、費用の多くを抑え、短い記事の訳の質は保てる",
     whenToChange: "費用を抑えたいときは下げ、質を上げたいときは上げる",
+  },
+  translationDecidePerJobCount: {
+    env: "TRANSLATION_DECIDE_PER_JOB_COUNT",
+    default: 100,
+    min: 1,
+    max: 1000,
+    unit: "count",
+    decision: { file: "translation.md", item: "1" },
+    summary:
+      "5 分おきの定期実行が、まだ決めていない記事を拾って訳すかどうかを決める仕事が、1 回で決める数（言語の判定のあとに連鎖で積む、記事を指定した仕事の数は LANGUAGE_DETECTION_PER_JOB_COUNT）",
+    reason: "決めるのは DB の読み書きだけで、100 件でも 1 つの仕事が短く終わる",
+    whenToChange: "取り込む外国語の記事が多く、決めるのが追いつかないときは増やす",
+  },
+  translationSendPerJobCount: {
+    env: "TRANSLATION_SEND_PER_JOB_COUNT",
+    default: 100,
+    min: 1,
+    max: 500,
+    unit: "count",
+    decision: { file: "translation.md", item: "4" },
+    summary: "1 つのバッチで送る記事の数",
+    reason:
+      "5 分の区切りごとに 1 つ送り、ふつうの取り込みの量なら 1 回で送りきる。1 つのバッチの結果を書く仕事も長くならない",
+    whenToChange: "外国語の記事が多く、送るのが追いつかないときは増やす",
+  },
+  translationBatchChecksPerScheduleCount: {
+    env: "TRANSLATION_BATCH_CHECKS_PER_SCHEDULE_COUNT",
+    default: 10,
+    min: 1,
+    max: 100,
+    unit: "batches",
+    decision: { file: "translation.md", item: "4" },
+    summary: "1 回の定期実行で、結果を見にいくバッチの数",
+    reason:
+      "バッチはふつう 1 時間以内に終わり、5 分ごとに 1 つ送るので、見にいく数は 10 個で足りる",
+    whenToChange: "バッチが長くかかり、見にいくのが追いつかないときは増やす",
+  },
+  retranslationCopyPerScheduleCount: {
+    env: "RETRANSLATION_COPY_PER_SCHEDULE_COUNT",
+    default: 100,
+    min: 1,
+    max: 1000,
+    unit: "rows",
+    decision: { file: "translation.md", item: "16" },
+    summary:
+      "訳し直しの結果を、同じ元記事の記事に写す、1 回の定期実行の行の数（訳し直した直後に写す数も同じ）",
+    reason: "同じ元記事の記事はふつう数件で、100 行なら 1 回で写し終わる",
+    whenToChange: "同じ記事を多くのフィードが載せ、写すのが追いつかないときは増やす",
   },
 } as const satisfies Record<string, ConfigValueDefinition>;
 
@@ -718,6 +768,109 @@ export const FIXED_VALUES = {
     value: 10,
     unit: "minutes",
     decision: { file: "system-status.md", item: "3" },
+  },
+  // 記事の翻訳（docs/decisions/translation.md）
+  /** 取り込んでから、ページの本文の判定を待つ長さ */
+  translationDecideWaitMinutes: {
+    value: 60,
+    unit: "minutes",
+    decision: { file: "translation.md", item: "1" },
+  },
+  /** 訳すかどうかを決める、取り込んでからの期限 */
+  translationDecideWindowDays: {
+    value: 1,
+    unit: "days",
+    decision: { file: "translation.md", item: "1" },
+  },
+  /** 送る文の合計の上限 */
+  translatedBodyChars: {
+    value: 60000,
+    unit: "chars",
+    decision: { file: "translation.md", item: "3" },
+  },
+  /** 訳した本文をサニタイズしたあとの上限（256KB） */
+  translatedBodyBytes: {
+    value: 262144,
+    unit: "bytes",
+    decision: { file: "translation.md", item: "3" },
+  },
+  /** バッチで訳せなかった回数の上限。この回数目も訳せなければ untranslated にする */
+  translationBatchAttemptsCount: {
+    value: 3,
+    unit: "times",
+    decision: { file: "translation.md", item: "4" },
+  },
+  /** 送る印を付けてからバッチの ID がないまま、印を外すまでの長さ */
+  translationBatchMarkMinutes: {
+    value: 60,
+    unit: "minutes",
+    decision: { file: "translation.md", item: "4" },
+  },
+  /** 本文の補完を、試行の開始から打ち切るまで */
+  translationRepairSeconds: {
+    value: 20,
+    unit: "seconds",
+    decision: { file: "translation.md", item: "4" },
+  },
+  /** 定期の手入れの仕事 1 回で補う記事の数 */
+  translationRepairArticlesCount: {
+    value: 2,
+    unit: "count",
+    decision: { file: "translation.md", item: "4" },
+  },
+  /** 1 記事で補う断片の数 */
+  translationRepairSegmentsCount: {
+    value: 4,
+    unit: "count",
+    decision: { file: "translation.md", item: "4" },
+  },
+  /** 1 記事で補う本文の文の合計 */
+  translationRepairChars: {
+    value: 4000,
+    unit: "chars",
+    decision: { file: "translation.md", item: "4" },
+  },
+  /** 補完の出力のトークン数（思考も含む） */
+  translationRepairOutputTokensCount: {
+    value: 8192,
+    unit: "count",
+    decision: { file: "translation.md", item: "4" },
+  },
+  /** 始めてから、止まったものとして戻すまでの長さ */
+  staleTranslatingMinutes: {
+    value: 60,
+    unit: "minutes",
+    decision: { file: "translation.md", item: "7" },
+  },
+  /** その場の翻訳と訳し直しで、やり直せる失敗を受け入れる回数 */
+  translateAttemptsCount: {
+    value: 3,
+    unit: "times",
+    decision: { file: "translation.md", item: "8" },
+  },
+  /** 系列の最新のモデルを選び直す間隔 */
+  translationModelRefreshDays: {
+    value: 1,
+    unit: "days",
+    decision: { file: "translation.md", item: "9" },
+  },
+  /** 新しく選んだモデルを外す、続けて起きた要求の形の誤りの数 */
+  translationInvalidRequestsCount: {
+    value: 3,
+    unit: "count",
+    decision: { file: "translation.md", item: "9" },
+  },
+  /** 出力の上限のトークン数（思考も含む） */
+  translationOutputTokensCount: {
+    value: 64000,
+    unit: "count",
+    decision: { file: "translation.md", item: "9" },
+  },
+  /** その場の翻訳と訳し直しの 1 回の呼び出しを打ち切るまで */
+  translationCallMinutes: {
+    value: 10,
+    unit: "minutes",
+    decision: { file: "translation.md", item: "9" },
   },
 } as const satisfies Record<string, FixedValueDefinition>;
 

@@ -15,35 +15,27 @@ import { type ArticleTranslation, articleTranslations, userArticles } from "./sc
  */
 export const ARTICLE_TRANSLATION_BYTES = FIXED_VALUES.articleTranslationRowBytes.value;
 
-/** 1 回の仕事で、訳すかどうかを決める記事の数（docs/decisions/jobs.md の 4） */
-export const DECIDE_BATCH_SIZE = 100;
-
 /** 取り込んでから、ページの本文の判定を待つ長さ（docs/decisions/translation.md の 1） */
-export const DECIDE_WAIT_MS = 60 * 60 * 1000;
+export const DECIDE_WAIT_MS = FIXED_VALUES.translationDecideWaitMinutes.value * 60 * 1000;
 
 /** 訳すかどうかを決める、取り込んでからの期限（同じく 1） */
-export const DECIDE_WINDOW_MS = 24 * 60 * 60 * 1000;
+export const DECIDE_WINDOW_MS =
+  FIXED_VALUES.translationDecideWindowDays.value * 24 * 60 * 60 * 1000;
 
 /** 始めてから、止まったものとして戻すまでの長さ（同じく 7） */
-export const STALE_TRANSLATING_MS = 60 * 60 * 1000;
+export const STALE_TRANSLATING_MS = FIXED_VALUES.staleTranslatingMinutes.value * 60 * 1000;
 
 /** その場の翻訳で、やり直せる失敗を受け入れる回数（同じく 8、docs/decisions/jobs.md の 5） */
-export const MAX_TRANSLATE_ATTEMPTS = 3;
-
-/** 1 つのバッチで送る記事の数（同じく 4） */
-export const BATCH_SIZE = 100;
-
-/** 1 回の定期実行で見にいくバッチの数（同じく 4） */
-export const BATCH_CHECK_LIMIT = 10;
+export const MAX_TRANSLATE_ATTEMPTS = FIXED_VALUES.translateAttemptsCount.value;
 
 /** バッチで訳せなかった回数の上限。この回数目も訳せなければ untranslated にする（同じく 4、8） */
-export const MAX_BATCH_ATTEMPTS = 3;
+export const MAX_BATCH_ATTEMPTS = FIXED_VALUES.translationBatchAttemptsCount.value;
 
 /** 印を付けてからバッチの ID がないまま、印を外すまでの長さ（同じく 4） */
-export const BATCH_MARK_TTL_MS = 60 * 60 * 1000;
+export const BATCH_MARK_TTL_MS = FIXED_VALUES.translationBatchMarkMinutes.value * 60 * 1000;
 
 /** 試行時刻から本文の補完を打ち切るまで（docs/decisions/translation.md の 4） */
-export const BATCH_BODY_REPAIR_TIMEOUT_MS = 20_000;
+export const BATCH_BODY_REPAIR_TIMEOUT_MS = FIXED_VALUES.translationRepairSeconds.value * 1000;
 
 const NO_ACTIVE_BODY_REPAIR = sql`(batch_body_repair_started_at is null or
   batch_body_repair_started_at <= ${DB_NOW_MS} - ${BATCH_BODY_REPAIR_TIMEOUT_MS})`;
@@ -253,7 +245,8 @@ const languageFrom = (source: string) => sql`(select l.language from article_lan
  */
 export async function decideTranslations(
   db: Database,
-  limit = DECIDE_BATCH_SIZE,
+  /** 決める数（TRANSLATION_DECIDE_PER_JOB_COUNT。記事を指定したら、その数） */
+  limit: number,
   /** 指定したら、この記事だけを決める（判定のあとの連鎖。docs/decisions/jobs.md の 13） */
   articleIds?: readonly string[],
 ): Promise<{ articleId: string; delivered: boolean }[]> {
@@ -587,9 +580,6 @@ export async function finishCopiedTranslating(
   return row !== undefined;
 }
 
-/** 1 回に訳し直しを写す行の数の上限（残りは次の定期実行。docs/decisions/jobs.md の 4） */
-export const RETRANSLATION_COPY_LIMIT = 100;
-
 /**
  * 訳し直した行（s。原文は sa）の訳したタイトルを、写す先に写せる。写す元が訳していない（原文と同じ
  * 文字の）タイトルと、原文にタイトルのない記事（targetTitle が写す先の原文）には写さない
@@ -616,7 +606,7 @@ const replaceable = (s: string, sa: string, t: string, targetTitle: SQL) =>
  */
 export async function listRetranslationTargets(
   db: Database,
-  options: { sourceId?: string | undefined; limit?: number } = {},
+  options: { sourceId?: string | undefined; limit: number },
 ): Promise<string[]> {
   const rows = await db.all<{ articleId: string }>(
     // 訳し直した行（部分索引）を外側にして、同じ正規化した URL の行を引く（訳文の表の全部をなめない）
@@ -630,7 +620,7 @@ export async function listRetranslationTargets(
         and t.status = 'translated' and t.retranslated = 0
         and ${replaceable("s", "sa", "t", sql`ta.title`)}
       order by t.article_id
-      limit ${options.limit ?? RETRANSLATION_COPY_LIMIT}`,
+      limit ${options.limit}`,
   );
   return rows.map((row) => row.articleId);
 }
@@ -803,7 +793,8 @@ export async function releaseStaleBatchMarks(db: Database): Promise<number> {
 export async function markForBatch(
   db: Database,
   key: string,
-  limit = BATCH_SIZE,
+  /** 送る数（TRANSLATION_SEND_PER_JOB_COUNT） */
+  limit: number,
 ): Promise<string[]> {
   const rows = await db.all<{ articleId: string }>(sql`
     update article_translations set batch_key = ${key}, batch_marked_at = ${DB_NOW_MS}
@@ -923,7 +914,8 @@ export async function unmarkBatch(
 /** 見にいくバッチ（印を付けたのが古い順に limit 個まで） */
 export async function listBatchesToCheck(
   db: Database,
-  limit = BATCH_CHECK_LIMIT,
+  /** 見にいく数（TRANSLATION_BATCH_CHECKS_PER_SCHEDULE_COUNT） */
+  limit: number,
 ): Promise<string[]> {
   const rows = await db.all<{ batchId: string }>(sql`
     select batch_id as batchId from article_translations

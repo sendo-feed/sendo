@@ -17,6 +17,7 @@ import { runScheduled } from "../../src/jobs/schedule";
 import type { LanguageDetectionResult, Platform } from "../../src/platform";
 import { readTranslationConfig, type TranslationEnvName } from "../../src/platform/config";
 import { readConfigValues } from "../../src/platform/node";
+import { defaultConfigValues } from "../../src/platform/resolve-config-values";
 import {
   createClaudeTranslator,
   DEFAULT_FAMILY_MODELS,
@@ -1190,6 +1191,27 @@ describe("訳すかどうかを決める（docs/decisions/translation.md の 1�
       status: "untranslated",
       language: "und",
     });
+  });
+
+  it("決める数（TRANSLATION_DECIDE_PER_JOB_COUNT）を 1 にすると、1 回の手入れで決めるのは 1 件だけで、次の手入れで続きを決める", async () => {
+    const s = await setup();
+    s.platform.configValues = defaultConfigValues({ translationDecidePerJobCount: 1 });
+    const ids = [
+      await articleId(s.platform, "en"),
+      await articleId(s.platform, "ja"),
+      await articleId(s.platform, "und"),
+    ];
+    const decided = async () => {
+      let count = 0;
+      for (const id of ids) if (await translationOf(s.platform, id)) count++;
+      return count;
+    };
+    await maintain(s.platform);
+    expect(await decided()).toBe(1);
+    await maintain(s.platform);
+    expect(await decided()).toBe(2);
+    await maintain(s.platform);
+    expect(await decided()).toBe(3);
   });
 
   it("2 回目の定期実行で、行を作り直さない", async () => {
@@ -3038,8 +3060,8 @@ describe("バッチで訳す（docs/decisions/translation.md の 4）", () => {
   it("上限ちょうどの 100 件は 1 つのバッチに入り、101 件目は次のバッチに入る", async () => {
     const s = await setup({ extraEnglish: 100 });
     // 英語の 101 件を、先に queued にしておく（手入れが 1 回に決めるのは 100 件まで）
-    await decideTranslations(s.platform.db);
-    await decideTranslations(s.platform.db);
+    await decideTranslations(s.platform.db, s.platform.configValues.translationDecidePerJobCount);
+    await decideTranslations(s.platform.db, s.platform.configValues.translationDecidePerJobCount);
     await maintain(s.platform);
     expect(s.batches.list.map((b) => b.requests.length)).toEqual([100]);
     await maintain(s.platform);
@@ -3084,6 +3106,63 @@ describe("バッチで訳す（docs/decisions/translation.md の 4）", () => {
       .prepare("SELECT count(*) AS n FROM article_translations WHERE batch_id IS NOT NULL")
       .first<number>("n");
     expect(marked).toBe(11);
+  });
+
+  it("送る数（TRANSLATION_SEND_PER_JOB_COUNT）を 1 にすると、1 つのバッチで送るのは 1 件だけ", async () => {
+    const s = await setup({ extraEnglish: 1 });
+    s.platform.configValues = defaultConfigValues({ translationSendPerJobCount: 1 });
+    await maintain(s.platform);
+    expect(s.batches.list.map((b) => b.requests.length)).toEqual([1]);
+    await maintain(s.platform);
+    expect(s.batches.list.map((b) => b.requests.length)).toEqual([1, 1]);
+    expect(new Set(s.batches.list.flatMap((b) => sentIds(b))).size).toBe(2);
+  });
+
+  /** 古い順に、1 件ずつ別のバッチに送ったことにする（msgbatch_old_0 がいちばん古い） */
+  async function markOldBatches(s: Setup, count: number) {
+    await maintain(s.platform);
+    const { results: rows } = await testDb
+      .prepare(
+        "SELECT article_id FROM article_translations WHERE status = 'queued' ORDER BY article_id",
+      )
+      .all<{ article_id: string }>();
+    expect(rows).toHaveLength(count);
+    s.batches.list.length = 0;
+    for (const [i, row] of rows.entries()) {
+      const id = `msgbatch_old_${i}`;
+      s.batches.list.push({
+        id,
+        requests: [{ custom_id: row.article_id, params: {} }],
+        ended: false,
+      });
+      await testDb.exec(
+        `UPDATE article_translations SET batch_key = '${id}', batch_id = '${id}',
+           batch_marked_at = ${Date.now() - (1000 - i) * 1000} WHERE article_id = '${row.article_id}'`,
+      );
+    }
+    s.batches.checks.length = 0;
+  }
+
+  it("見にいく数（TRANSLATION_BATCH_CHECKS_PER_SCHEDULE_COUNT）を 1 にすると、バッチが 2 つあっても、見にいくのは古いほうの 1 つだけ", async () => {
+    const s = await setup({ extraEnglish: 1 });
+    await markOldBatches(s, 2);
+    s.platform.configValues = defaultConfigValues({ translationBatchChecksPerScheduleCount: 1 });
+    await maintain(s.platform);
+    expect(s.batches.checks).toEqual(["msgbatch_old_0"]);
+  });
+
+  it("見にいく数を最大（100）にすると、バッチが 101 個あっても、見にいくのは古い順に 100 個", {
+    timeout: 60_000,
+  }, async () => {
+    const s = await setup({ extraEnglish: 100 });
+    // 英語の 101 件を、手入れの前に queued にしておく
+    await decideTranslations(s.platform.db, 1000);
+    await markOldBatches(s, 101);
+    s.platform.configValues = defaultConfigValues({
+      translationBatchChecksPerScheduleCount: 100,
+    });
+    await maintain(s.platform);
+    expect(s.batches.checks).toEqual(Array.from({ length: 100 }, (_, i) => `msgbatch_old_${i}`));
   });
 
   it("送ったあと、結果が返る前にその場で訳すと、あとで返ったバッチの結果は捨てられる", async () => {
@@ -3135,7 +3214,7 @@ describe("バッチで訳す（docs/decisions/translation.md の 4）", () => {
   it("容量が足りなければ送らない。受け取ったあとで足りなければ印を残し、空いたら書く", async () => {
     const s = await setup();
     const en = await articleId(s.platform, "en");
-    await decideTranslations(s.platform.db);
+    await decideTranslations(s.platform.db, s.platform.configValues.translationDecidePerJobCount);
     const usage = await readStorageUsage(s.platform.db);
     const full = withStorageLimitBytes(s.platform, usage.bytes + 100);
     await maintainWith(full);
@@ -3278,7 +3357,7 @@ describe("バッチで訳す（docs/decisions/translation.md の 4）", () => {
 
   it("手入れが重なっても、同じ記事を 2 つのバッチで送らない", async () => {
     const s = await setup({ extraEnglish: 3 });
-    await decideTranslations(s.platform.db);
+    await decideTranslations(s.platform.db, s.platform.configValues.translationDecidePerJobCount);
     await Promise.all([maintain(s.platform), maintain(s.platform)]);
     const sent = s.batches.list.flatMap((b) => sentIds(b));
     expect(sent).toHaveLength(4);
@@ -3436,7 +3515,7 @@ describe("バッチの失敗を数える（docs/decisions/translation.md の 4�
           modelInfo("claude-sonnet-5-5", "2026-06-01T00:00:00Z"),
         ]),
     });
-    await decideTranslations(s.platform.db);
+    await decideTranslations(s.platform.db, s.platform.configValues.translationDecidePerJobCount);
     await maintain(s.platform);
     const first = s.batches.list[0];
     expect(first?.requests.map((r) => r.params.model)).toEqual(Array(3).fill("claude-sonnet-6"));
@@ -3607,7 +3686,7 @@ describe("バッチの失敗を数える（docs/decisions/translation.md の 4�
     });
     const en = await articleId(s.platform, "en");
     const other = await articleId(s.platform, "en-0");
-    await decideTranslations(s.platform.db);
+    await decideTranslations(s.platform.db, s.platform.configValues.translationDecidePerJobCount);
     await maintain(s.platform);
     // 誤りが先に並んでいても、訳せた結果を先に数える
     const batch = s.batches.list[0];
@@ -4583,7 +4662,7 @@ describe("同じ元記事の訳を写す（docs/decisions/translation.md の 16�
     // 訳し直した行より新しく訳した、訳し直していない同じ元記事の行（作りにくいので、直接書く）。
     // 本文の指紋が同じだと訳し直しが写るので（下の「訳し直しを広げる」）、違う指紋にする
     const second = await deliver(s, "/lobsters.xml");
-    await decideTranslations(s.platform.db);
+    await decideTranslations(s.platform.db, s.platform.configValues.translationDecidePerJobCount);
     expect((await translationOf(s.platform, second))?.urlKey).toBe(GPGME_URL);
     await testDb.exec(`UPDATE article_translations SET status = 'translated',
       title = 'Sonnet の新しい訳', content = '<p>Sonnet の新しい本文</p>', model = 'claude-sonnet-5-5',
@@ -4745,7 +4824,7 @@ describe("同じ元記事の訳を写す（docs/decisions/translation.md の 16�
   it("同じ元記事の行がその場の翻訳の最中（バッチの印がない）でも、バッチは待たない", async () => {
     const s = await setup({ feeds });
     const first = await deliver(s, "/hn.xml");
-    await decideTranslations(s.platform.db);
+    await decideTranslations(s.platform.db, s.platform.configValues.translationDecidePerJobCount);
     expect((await request(s, first)).response.status).toBe(202);
     const second = await deliver(s, "/lobsters.xml");
     await maintain(s.platform);
@@ -4757,10 +4836,14 @@ describe("同じ元記事の訳を写す（docs/decisions/translation.md の 16�
     const s = await setup({ feeds });
     const first = await deliver(s, "/hn.xml");
     const second = await deliver(s, "/lobsters.xml");
-    await decideTranslations(s.platform.db);
+    await decideTranslations(s.platform.db, s.platform.configValues.translationDecidePerJobCount);
     // 送る行を取る文の直前に、ほかの定期実行が先に印を付ける
     const hook = statementHook(/update article_translations set batch_key/, async () => {
-      await markForBatch(s.platform.db, "other-run");
+      await markForBatch(
+        s.platform.db,
+        "other-run",
+        s.platform.configValues.translationSendPerJobCount,
+      );
     });
     await maintain({ ...s.platform, db: hook.db });
     expect(hook.fired()).toBe(true);
@@ -4808,7 +4891,7 @@ describe("同じ元記事の訳を写す（docs/decisions/translation.md の 16�
   /** 決めて（行を作り）、その場の翻訳を求める。仕事はまだ動かさない */
   async function requestOnDemand(s: Setup, path: string) {
     const id = await deliver(s, path);
-    await decideTranslations(s.platform.db);
+    await decideTranslations(s.platform.db, s.platform.configValues.translationDecidePerJobCount);
     s.enqueued.length = 0;
     expect((await request(s, id)).response.status).toBe(202);
     return id;
@@ -5111,6 +5194,30 @@ describe("同じ元記事の訳を写す（docs/decisions/translation.md の 16�
       retranslated: true,
     });
     expect(s.notified).toContain(TEST_USER.id);
+  });
+
+  it("写す行の数（RETRANSLATION_COPY_PER_SCHEDULE_COUNT）を 1 にすると、訳し直した直後と定期実行で 1 行ずつ写す", async () => {
+    const s = await setup({ feeds });
+    s.batches.transform = mark;
+    const first = await translatedFirst(s);
+    const second = await translatedLater(s, "/lobsters.xml");
+    const copy = await translatedLater(s, "/hn-copy.xml");
+    const one: Platform = {
+      ...s.platform,
+      configValues: defaultConfigValues({ retranslationCopyPerScheduleCount: 1 }),
+    };
+    const copied = async () => {
+      let count = 0;
+      for (const id of [second, copy]) {
+        if ((await translationOf(s.platform, id))?.retranslated) count++;
+      }
+      return count;
+    };
+
+    await retranslateNow(s, first, one);
+    expect(await copied()).toBe(1);
+    await maintain(one);
+    expect(await copied()).toBe(2);
   });
 
   it("原文にタイトルのない記事には、タイトルを写さない", async () => {
@@ -5536,7 +5643,7 @@ describe("訳せなかった理由（docs/decisions/translation.md の 17）", (
 
   /** 訳すかどうかを決め（バッチには送らない）、英語の記事のその場の翻訳を受け付ける */
   async function onDemand(s: Setup): Promise<string> {
-    await decideTranslations(s.platform.db);
+    await decideTranslations(s.platform.db, s.platform.configValues.translationDecidePerJobCount);
     const id = await articleId(s.platform, "en");
     s.enqueued.length = 0;
     expect((await request(s, id)).response.status).toBe(202);
@@ -5915,7 +6022,7 @@ describe("訳したときの条件（docs/decisions/translation.md の 9、18）
 
   /** 訳すかどうかを決め（バッチには送らない）、英語の記事のその場の翻訳を受け付ける */
   async function onDemand(s: Setup): Promise<string> {
-    await decideTranslations(s.platform.db);
+    await decideTranslations(s.platform.db, s.platform.configValues.translationDecidePerJobCount);
     const id = await articleId(s.platform, "en");
     s.enqueued.length = 0;
     expect((await request(s, id)).response.status).toBe(202);

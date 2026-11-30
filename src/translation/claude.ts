@@ -16,6 +16,7 @@ import type {
   TranslationModelFamily,
   TranslationTierConfig,
 } from "../platform/config";
+import { FIXED_VALUES } from "../platform/config-values";
 import {
   createModelCatalog,
   createModelHealth,
@@ -53,10 +54,13 @@ const REJECTED_STATUSES = new Set([400, 401, 403, 404, 413, 429, 529]);
 export const MODEL_LIST_TIMEOUT_MS = 30 * 1000;
 
 /** 出力の上限（同じく 9） */
-export const MAX_OUTPUT_TOKENS = 64_000;
+export const MAX_OUTPUT_TOKENS = FIXED_VALUES.translationOutputTokensCount.value;
 
 /** 1 回の呼び出しの上限。時間切れとやり直しを合わせて、この中で打ち切る（同じく 9） */
-export const CALL_TIMEOUT_MS = 10 * 60 * 1000;
+export const CALL_TIMEOUT_MS = FIXED_VALUES.translationCallMinutes.value * 60 * 1000;
+
+/** 本文の補完の出力の上限（思考も含む。同じく 4） */
+const REPAIR_OUTPUT_TOKENS = FIXED_VALUES.translationRepairOutputTokensCount.value;
 
 /** 送り先。SDK が環境変数（ANTHROPIC_BASE_URL）を読まないよう、明示する */
 const API_BASE_URL = "https://api.anthropic.com";
@@ -265,7 +269,7 @@ export function createClaudeTranslator(
       const { model, effort, timeoutMs } = options;
       // バッチの応答と送信時の条件を使う。代わりのモデルや、SDK による再試行は使わない（決定の 4）
       const stream = client.beta.messages.stream(
-        { ...requestBody(model, effort, segments), max_tokens: 8192 },
+        { ...requestBody(model, effort, segments), max_tokens: REPAIR_OUTPUT_TOKENS },
         { signal: AbortSignal.timeout(Math.min(timeoutMs, callTimeoutMs)) },
       );
       // SDK は途中で流れが閉じるとメッセージを捨てることがある。先に分かった使用量だけを控える
