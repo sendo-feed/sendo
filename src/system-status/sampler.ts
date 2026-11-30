@@ -11,7 +11,15 @@ import { collectHeavyStatus } from "./collect";
 
 export type SamplerPlatform = Pick<
   Platform,
-  "db" | "heavyRead" | "now" | "languageDetection" | "articleAnalysis" | "memory"
+  | "db"
+  | "heavyRead"
+  | "now"
+  | "languageDetection"
+  | "articleAnalysis"
+  | "memory"
+  | "configValues"
+  | "startedAt"
+  | "translator"
 >;
 
 export interface SystemSampler {

@@ -6,7 +6,7 @@
 import { type SQL, sql } from "drizzle-orm";
 import type { HeavyRead } from "../platform";
 import { type Database, getRow } from ".";
-import type { BacklogReport } from "./backlogs";
+import type { BacklogState, SampledBacklog } from "./backlogs";
 import type { JobRunResult } from "./schema";
 
 /** 実行の記録の 1 行 */
@@ -271,7 +271,7 @@ export async function readDatabaseBytes(heavyRead: HeavyRead): Promise<number> {
 /** 標本の 1 行（決定の 3） */
 export interface SystemSample {
   takenAt: Date;
-  backlogs: BacklogReport[];
+  backlogs: SampledBacklog[];
   jobQueue: JobQueueTypeCounts[];
   storageUsedBytes: number;
   storageLimitBytes: number;
@@ -361,27 +361,48 @@ export async function listSystemSamples(
   }));
 }
 
-type BacklogJson = Omit<BacklogReport, "oldestPendingAt" | "lastProgressAt"> & {
+type BacklogJson = Omit<
+  SampledBacklog,
+  | "oldestPendingAt"
+  | "lastProgressAt"
+  | "waitedSince"
+  | "perRunCount"
+  | "delayAfterMinutes"
+  | "state"
+> & {
   oldestPendingAt: number | null;
   lastProgressAt: number | null;
+  // 前の版の sendo が取った行にはない
+  waitedSince?: number | null;
+  perRunCount?: number | null;
+  delayAfterMinutes?: number | null;
+  state?: BacklogState | null;
 };
 type JobQueueJson = Omit<JobQueueTypeCounts, "oldestUnclaimedDueAt"> & {
   oldestUnclaimedDueAt: number | null;
 };
 
-function backlogToJson(row: BacklogReport): BacklogJson {
+function backlogToJson(row: SampledBacklog): BacklogJson {
   return {
     ...row,
     oldestPendingAt: row.oldestPendingAt?.getTime() ?? null,
     lastProgressAt: row.lastProgressAt?.getTime() ?? null,
+    waitedSince: row.waitedSince?.getTime() ?? null,
   };
 }
 
-function backlogFromJson(row: BacklogJson): BacklogReport {
+function backlogFromJson(row: BacklogJson): SampledBacklog {
+  const date = (value: number | null | undefined) =>
+    value === null || value === undefined ? null : new Date(value);
   return {
-    ...row,
-    oldestPendingAt: row.oldestPendingAt === null ? null : new Date(row.oldestPendingAt),
-    lastProgressAt: row.lastProgressAt === null ? null : new Date(row.lastProgressAt),
+    name: row.name,
+    pending: row.pending,
+    oldestPendingAt: date(row.oldestPendingAt),
+    lastProgressAt: date(row.lastProgressAt),
+    perRunCount: row.perRunCount ?? null,
+    delayAfterMinutes: row.delayAfterMinutes ?? null,
+    waitedSince: date(row.waitedSince),
+    state: row.state ?? null,
   };
 }
 

@@ -440,6 +440,11 @@ export interface Platform {
   syncUpdates: SyncUpdates;
   /** sendo のプロセスのメモリ（docs/decisions/system-status.md の 3） */
   memory(): ProcessMemory;
+  /**
+   * sendo のプロセスが起動した時刻。積み残しのうち、最後に進んだ時刻から遅れを測る仕組みの起点に使う
+   * （docs/decisions/system-status.md の 2）
+   */
+  startedAt: Date;
   /** 記事を訳す。API キーがなければない（docs/decisions/translation.md の 15） */
   translator?: Translator;
 }

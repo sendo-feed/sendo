@@ -8,6 +8,7 @@ import { REPICK_WINDOW_MS } from "../../src/jobs/article-analyses";
 import { enqueueDueFeeds } from "../../src/jobs/schedule";
 import { measureExistingContents } from "../../src/jobs/storage";
 import type { Platform } from "../../src/platform";
+import { defaultConfigValues } from "../../src/platform/resolve-config-values";
 import { testDb } from "../db";
 import { TEST_USER } from "../fixtures/user";
 import {
@@ -24,6 +25,26 @@ type BacklogJson = {
   pending: number;
   oldestPendingAt: string | null;
   lastProgressAt: string | null;
+  perRunCount: number | null;
+  waitedSince: string | null;
+  delayAfterMinutes: number;
+  state: string;
+};
+
+const MINUTE = 60 * 1000;
+
+/** 決定の 2 の表の既定 */
+const DEFAULT_LIMITS: Record<string, { perRunCount: number | null; delayAfterMinutes: number }> = {
+  "feed-fetch": { perRunCount: 1800, delayAfterMinutes: 10 },
+  "discord-fetch": { perRunCount: 1800, delayAfterMinutes: 10 },
+  "article-language": { perRunCount: null, delayAfterMinutes: 20 },
+  "article-search": { perRunCount: 10, delayAfterMinutes: 20 },
+  "article-analysis": { perRunCount: 1000, delayAfterMinutes: 80 },
+  "article-analysis-backfill": { perRunCount: null, delayAfterMinutes: 60 },
+  translation: { perRunCount: null, delayAfterMinutes: 120 },
+  "tag-judge": { perRunCount: null, delayAfterMinutes: 20 },
+  "tag-rejudge": { perRunCount: null, delayAfterMinutes: 30 },
+  "storage-measure": { perRunCount: null, delayAfterMinutes: 60 },
 };
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -106,6 +127,9 @@ describe("積み残しを報告する口（docs/decisions/system-status.md の 2
         pending: 0,
         oldestPendingAt: null,
         lastProgressAt: null,
+        ...DEFAULT_LIMITS[name],
+        waitedSince: null,
+        state: "idle",
       });
     }
   });
@@ -402,7 +426,7 @@ describe("積み残しを報告する口（docs/decisions/system-status.md の 2
     const platform = admin();
     await testDb.exec("INSERT INTO content_sizes (key, bytes) VALUES ('feed/unmeasured', NULL)");
     let rows = await backlogs();
-    expect(rows["storage-measure"]).toEqual({
+    expect(rows["storage-measure"]).toMatchObject({
       name: "storage-measure",
       pending: 1,
       oldestPendingAt: null,
@@ -424,5 +448,153 @@ describe("積み残しを報告する口（docs/decisions/system-status.md の 2
     await measureExistingContents(platform);
     const rows = await backlogs();
     expect(Date.parse(rows["storage-measure"]?.lastProgressAt ?? "")).toBeGreaterThan(Date.now());
+  });
+});
+
+describe("積み残しの遅れの状態（docs/decisions/system-status.md の 2）", () => {
+  /** 言語判定の待ちを 1 件作る（いちばん古い待ちは、記事を取り込んだ時刻） */
+  async function languageBacklog() {
+    const platform = admin();
+    await insertFeed(platform.db, { id: "feed", url: "https://example.com/feed", now: new Date() });
+    return seedArticle(platform, { feedId: "feed" });
+  }
+
+  it("1 回に拾える数と遅れとみなす長さは、設定できる値から求める", async () => {
+    const configValues = {
+      ...defaultConfigValues(),
+      feedLeaseRoundsPerScheduleCount: 3,
+      searchIndexPerJobCount: 7,
+      analysisRepickPerScheduleCount: 50,
+      feedFetchBacklogDelayMinutes: 15,
+      storageMeasureBacklogDelayMinutes: 90,
+    };
+    const rows = await backlogs({ configValues });
+    expect(rows["feed-fetch"]).toMatchObject({ perRunCount: 90 * 3, delayAfterMinutes: 15 });
+    expect(rows["discord-fetch"]).toMatchObject({ perRunCount: 90 * 3, delayAfterMinutes: 10 });
+    expect(rows["article-search"]).toMatchObject({ perRunCount: 7 });
+    expect(rows["article-analysis"]).toMatchObject({ perRunCount: 50 });
+    expect(rows["storage-measure"]).toMatchObject({ perRunCount: null, delayAfterMinutes: 90 });
+  });
+
+  it("待ちが 1 回に拾える数と同じなら on_schedule、超えれば delay_expected", async () => {
+    const platform = admin();
+    await insertFeed(platform.db, { id: "feed", url: "https://example.com/feed", now: new Date() });
+    for (let i = 0; i < 10; i++) await seedArticle(platform, { feedId: "feed" });
+    let rows = await backlogs();
+    expect(rows["article-search"]).toMatchObject({ pending: 10, state: "on_schedule" });
+    // 1 回の上限のない仕組みは、数では delay_expected にならない
+    expect(rows["article-language"]).toMatchObject({ pending: 10, state: "on_schedule" });
+
+    await seedArticle(platform, { feedId: "feed" });
+    rows = await backlogs();
+    expect(rows["article-search"]).toMatchObject({ pending: 11, state: "delay_expected" });
+  });
+
+  it("待った長さが遅れとみなす長さと同じなら遅れにせず、1 ミリ秒超えれば delayed", async () => {
+    const article = await languageBacklog();
+    const at = (ms: number) => () => new Date(article.createdAt.getTime() + ms);
+    let rows = await backlogs({ now: at(20 * MINUTE) });
+    expect(rows["article-language"]).toMatchObject({
+      waitedSince: article.createdAt.toISOString(),
+      state: "on_schedule",
+    });
+    rows = await backlogs({ now: at(20 * MINUTE + 1) });
+    expect(rows["article-language"]?.state).toBe("delayed");
+
+    // 遅れとみなす長さを変えると、その値で決まる
+    rows = await backlogs({
+      now: at(20 * MINUTE + 1),
+      configValues: { ...defaultConfigValues(), articleLanguageBacklogDelayMinutes: 30 },
+    });
+    expect(rows["article-language"]?.state).toBe("on_schedule");
+  });
+
+  it("待ちが 1 回に拾える数を超え、待った長さも超えていれば delayed", async () => {
+    const platform = admin();
+    await insertFeed(platform.db, { id: "feed", url: "https://example.com/feed", now: new Date() });
+    for (let i = 0; i < 11; i++) await seedArticle(platform, { feedId: "feed" });
+    const rows = await backlogs({ now: () => new Date(Date.now() + 21 * MINUTE) });
+    expect(rows["article-search"]).toMatchObject({ pending: 11, state: "delayed" });
+  });
+
+  it("最後に進んだ時刻から測る仕組みは、最後に進んだ時刻と起動した時刻の新しいほうを起点にする", async () => {
+    await testDb.exec("INSERT INTO content_sizes (key, bytes) VALUES ('feed/unmeasured', NULL)");
+    const now = Date.now();
+    // 一度も進んでいなければ、起動した時刻から測る
+    let rows = await backlogs({ startedAt: new Date(now - 30 * MINUTE) });
+    expect(rows["storage-measure"]).toMatchObject({
+      waitedSince: new Date(now - 30 * MINUTE).toISOString(),
+      state: "on_schedule",
+    });
+    rows = await backlogs({ startedAt: new Date(now - 61 * MINUTE) });
+    expect(rows["storage-measure"]?.state).toBe("delayed");
+
+    // 最後に進んだ時刻が起動した時刻より新しければ、そこから測る
+    await testDb.exec(
+      `INSERT INTO backlog_progress (name, progressed_at) VALUES ('storage-measure', ${now - 10 * MINUTE})`,
+    );
+    rows = await backlogs({ startedAt: new Date(now - DAY) });
+    expect(rows["storage-measure"]).toMatchObject({
+      waitedSince: new Date(now - 10 * MINUTE).toISOString(),
+      state: "on_schedule",
+    });
+
+    // 最後に進んだ時刻が古くても、起動してから遅れとみなす長さがたっていなければ遅れにしない
+    await testDb.exec(`UPDATE backlog_progress SET progressed_at = ${now - 2 * DAY}`);
+    rows = await backlogs({ startedAt: new Date(now - 5 * MINUTE) });
+    expect(rows["storage-measure"]).toMatchObject({
+      lastProgressAt: new Date(now - 2 * DAY).toISOString(),
+      waitedSince: new Date(now - 5 * MINUTE).toISOString(),
+      state: "on_schedule",
+    });
+    rows = await backlogs({ startedAt: new Date(now - DAY) });
+    expect(rows["storage-measure"]?.state).toBe("delayed");
+  });
+
+  it("遡及は、記事の時刻が古くても、最後に進んだ時刻から測る", async () => {
+    const platform = admin();
+    await insertFeed(platform.db, { id: "feed", url: "https://example.com/feed", now: new Date() });
+    const old = await seedArticle(platform, {
+      feedId: "feed",
+      createdAt: new Date(Date.now() - REPICK_WINDOW_MS - DAY),
+    });
+    const rows = await backlogs({ startedAt: new Date(Date.now() - 5 * MINUTE) });
+    expect(rows["article-analysis-backfill"]).toMatchObject({
+      oldestPendingAt: old.createdAt.toISOString(),
+      state: "on_schedule",
+    });
+  });
+
+  it("翻訳は、API キーがなければ遅れとみなす長さを超えても delayed にしない", async () => {
+    const platform = admin();
+    await insertFeed(platform.db, { id: "feed", url: "https://example.com/feed", now: new Date() });
+    const queued = await seedArticle(platform, { feedId: "feed" });
+    await testDb
+      .prepare(
+        "INSERT INTO article_translations (article_id, status, language, decided_at) VALUES (?, 'queued', 'en', ?)",
+      )
+      .bind(queued.id, Date.now() - 121 * MINUTE)
+      .run();
+    expect((await backlogs())["translation"]?.state).toBe("on_schedule");
+    const translator = {} as NonNullable<Platform["translator"]>;
+    expect((await backlogs({ translator }))["translation"]?.state).toBe("delayed");
+  });
+
+  it("15 秒の使い回しの間は、集め始めた時刻で決めた状態を返す", async () => {
+    const article = await languageBacklog();
+    let now = article.createdAt.getTime() + 20 * MINUTE - 5_000;
+    const platform = admin({ now: () => new Date(now) });
+    const read = async () => {
+      const response = await requestApp(platform, "/api/v1/admin/status");
+      const body = (await response.json()) as { collectedAt: string; backlogs: BacklogJson[] };
+      return {
+        collectedAt: body.collectedAt,
+        state: body.backlogs.find((row) => row.name === "article-language")?.state,
+      };
+    };
+    const first = await read();
+    expect(first.state).toBe("on_schedule");
+    now += 10_000;
+    expect(await read()).toEqual(first);
   });
 });

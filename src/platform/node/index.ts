@@ -100,6 +100,7 @@ export function createNodePlatform(input: {
   );
   const push = readPushConfig(settings);
   const now = () => new Date();
+  const startedAt = now();
   return {
     ...(discord && {
       discord: { ...discord, botFetch: createDiscordBotFetch(fetch, discord.botToken) },
@@ -121,6 +122,7 @@ export function createNodePlatform(input: {
     now,
     auth: readAuthConfig(settings),
     configValues: input.configValues,
+    startedAt,
     memory() {
       const usage = process.memoryUsage();
       return { rssBytes: usage.rss, heapUsedBytes: usage.heapUsed };

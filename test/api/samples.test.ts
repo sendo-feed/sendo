@@ -199,7 +199,7 @@ describe("標本の API（docs/decisions/system-status.md の 6）", () => {
     since: string;
     until: string;
     stepMinutes: number;
-    samples: { takenAt: string; storage: { usedBytes: number } }[];
+    samples: { takenAt: string; storage: { usedBytes: number }; backlogs: unknown[] }[];
   };
   const read = async (platform: Platform, query = "") => {
     const response = await requestApp(platform, `/api/v1/admin/samples${query}`);
@@ -287,6 +287,63 @@ describe("標本の API（docs/decisions/system-status.md の 6）", () => {
     const { body } = await read(platform, `?since=${since}&until=${until}`);
     expect(body.stepMinutes).toBe(20);
     expect(body.samples).toHaveLength(1000);
+  });
+
+  it("標本に、1 回に拾える数、遅れとみなす長さ、起点、遅れの状態を残して返し、前の版の行では null を返す", async () => {
+    // 保存容量の本文を測っていない待ち（最後に進んだ時刻から測る仕組み）を、起動から 61 分たった時刻に取る
+    await testDb.exec("DELETE FROM content_sizes");
+    await testDb.exec("DELETE FROM backlog_progress");
+    await testDb.exec("INSERT INTO content_sizes (key, bytes) VALUES ('feed/unmeasured', NULL)");
+    const startedAt = new Date(SLOT.getTime() - 61 * MINUTE);
+    const { platform } = admin({ startedAt });
+    const sampler = createSystemSampler(platform);
+    await runScheduled(platform, SLOT, { sampler });
+    await sampler.stop();
+    // 前の版の sendo が取った行（2 つの値と状態を持たない）
+    const old = SLOT.getTime() - 10 * MINUTE;
+    await testDb
+      .prepare(
+        `INSERT INTO system_samples (taken_at, backlogs, job_queue, storage_used_bytes, storage_limit_bytes,
+          database_bytes, rss_bytes, heap_used_bytes) VALUES (?, ?, '[]', 1, 2, 3, 4, 5)`,
+      )
+      .bind(
+        old,
+        JSON.stringify([
+          { name: "storage-measure", pending: 1, oldestPendingAt: null, lastProgressAt: null },
+        ]),
+      )
+      .run();
+
+    const { body } = await read(
+      platform,
+      `?since=${new Date(old).toISOString()}&until=${new Date(SLOT.getTime() + MINUTE).toISOString()}`,
+    );
+    expect(body.samples).toHaveLength(2);
+    const measure = (index: number) =>
+      ((body.samples[index]?.backlogs ?? []) as { name: string }[]).find(
+        (row) => row.name === "storage-measure",
+      );
+    expect(measure(0)).toEqual({
+      name: "storage-measure",
+      pending: 1,
+      oldestPendingAt: null,
+      lastProgressAt: null,
+      perRunCount: null,
+      waitedSince: null,
+      delayAfterMinutes: null,
+      state: null,
+    });
+    expect(measure(1)).toEqual({
+      name: "storage-measure",
+      pending: 1,
+      oldestPendingAt: null,
+      lastProgressAt: null,
+      perRunCount: null,
+      waitedSince: startedAt.toISOString(),
+      delayAfterMinutes: 60,
+      state: "delayed",
+    });
+    await testDb.exec("DELETE FROM content_sizes");
   });
 
   it("今の状態に、最後に取った標本の時刻を返す", async () => {
