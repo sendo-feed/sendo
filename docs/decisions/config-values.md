@@ -1,0 +1,203 @@
+# 設定できる値の一覧
+
+- 状態：提案中
+- 関連：[コンテナ版](container.md)の 11（分け方、一覧の置き場所、値を求める仕組み、形、名前の付け方）、[仕事の流し方](jobs.md)、[保存容量と古い記事の片付け](retention.md)、[裏の仕事の実行状況](system-status.md)
+
+[コンテナ版](container.md)の 11 で決めた一覧（`src/platform/config-values.ts`）に載せる値を、ここに書く。環境変数で変えられる値（運用で変えたい値）と、決定に書いた固定の値（「変えられない」）の 2 つを載せる。決定に出てこない実装の細かい値は載せない。
+
+## 決定
+
+1. **環境変数で変えられる値は、次の表のとおりにする。** 範囲は両端を含む。刻みのない値は 1 刻み。どの値も、空なら既定で、形が正しくないか範囲の外なら起動を止める（[コンテナ版](container.md)の 11）。前からある数の環境変数（`FETCH_INTERVAL_MINUTES`、`STORAGE_LIMIT_MIB`、`JOB_RUN_RETENTION_DAYS`、`SYSTEM_SAMPLE_RETENTION_DAYS`、`TRANSLATION_LONG_THRESHOLD_CHARS`）も、この表に含め、同じ決まりで扱う。
+
+   **取得と定期実行**
+
+   | 環境変数 | 既定 | 範囲 | 単位 | もとの決定 |
+   |---|---|---|---|---|
+   | `FETCH_INTERVAL_MINUTES` | 30 | 10〜10080 | 分 | [仕事の流し方](jobs.md)の 6 |
+   | `FEED_LEASE_ROUNDS_PER_SCHEDULE_COUNT` | 20 | 1〜100 | 回 | [仕事の流し方](jobs.md)の 4 |
+   | `BACKGROUND_INTERVAL_MINUTES` | 10 | 5〜60（5 刻み） | 分 | [仕事の流し方](jobs.md)の 12 |
+   | `CLEAN_UP_UTC_HOUR` | 18 | 0〜23 | 時（UTC） | [仕事の流し方](jobs.md)の 12 |
+   | `OPML_IMPORT_PER_JOB_COUNT` | 10 | 1〜50 | 件 | [仕事の流し方](jobs.md)の 4 |
+   | `FEED_CONTENT_PER_JOB_COUNT` | 30 | 1〜100 | 件 | [記事の本文](content.md)の 4 |
+
+   **片付けと保存容量**
+
+   | 環境変数 | 既定 | 範囲 | 単位 | もとの決定 |
+   |---|---|---|---|---|
+   | `STORAGE_LIMIT_MIB` | 10240 | 16〜16777216 | MiB | [保存容量と古い記事の片付け](retention.md)の 1 |
+   | `STORAGE_EVICTION_PER_JOB_COUNT` | 100 | 1〜500 | 件 | [保存容量と古い記事の片付け](retention.md)の 4 |
+   | `STORAGE_MEASUREMENT_PER_JOB_COUNT` | 30 | 1〜100 | 件 | [保存容量と古い記事の片付け](retention.md)の 2 |
+   | `CLEAN_UP_ROWS_PER_STATEMENT_COUNT` | 500 | 100〜5000 | 行 | [仕事の流し方](jobs.md)の 4 |
+   | `JOB_RUN_RETENTION_DAYS` | 7 | 1〜30 | 日 | [裏の仕事の実行状況](system-status.md)の 4 |
+   | `SYSTEM_SAMPLE_RETENTION_DAYS` | 30 | 1〜90 | 日 | [裏の仕事の実行状況](system-status.md)の 4 |
+
+   **記事の言語・解析・索引**
+
+   | 環境変数 | 既定 | 範囲 | 単位 | もとの決定 |
+   |---|---|---|---|---|
+   | `LANGUAGE_DETECTION_PER_JOB_COUNT` | 10 | 1〜40 | 件 | [記事の言語判定](article-language.md)の 5 |
+   | `ARTICLE_ANALYSIS_PER_JOB_COUNT` | 100 | 1〜500 | 件 | [記事の解析](article-analysis.md)の 1、2 |
+   | `ANALYSIS_BACKFILL_PER_JOB_COUNT` | 100 | 1〜1000 | 件 | [記事の解析](article-analysis.md)の 2 |
+   | `ANALYSIS_BACKFILL_SCAN_PER_JOB_COUNT` | 1000 | 1〜10000 | 件 | [記事の解析](article-analysis.md)の 2 |
+   | `ANALYSIS_REPICK_PER_SCHEDULE_COUNT` | 1000 | 1〜10000 | 件 | [記事の解析](article-analysis.md)の 2 |
+   | `SEARCH_INDEX_PER_JOB_COUNT` | 10 | 1〜100 | 件 | [記事のキーワード検索](article-search.md)の 3 |
+   | `SEARCH_INDEX_PER_DAY_COUNT` | 1500 | 1〜30000 | 件 | [記事のキーワード検索](article-search.md)の 3 |
+
+   **タグと通知**
+
+   | 環境変数 | 既定 | 範囲 | 単位 | もとの決定 |
+   |---|---|---|---|---|
+   | `TAG_JUDGE_PER_JOB_COUNT` | 500 | 1〜5000 | 行 | [自動のタグ付け](auto-tagging.md)の 5 |
+   | `TAG_REJUDGE_PER_JOB_COUNT` | 500 | 1〜5000 | 件 | [自動のタグ付け](auto-tagging.md)の 6 |
+   | `TAG_REJUDGE_STALLED_PER_SCHEDULE_COUNT` | 100 | 1〜1000 | 人 | [自動のタグ付け](auto-tagging.md)の 4〜6 |
+   | `BELL_JUDGE_PER_JOB_COUNT` | 50 | 1〜200 | 件 | [通知](notifications.md)の 8 |
+
+   **翻訳**
+
+   | 環境変数 | 既定 | 範囲 | 単位 | もとの決定 |
+   |---|---|---|---|---|
+   | `TRANSLATION_LONG_THRESHOLD_CHARS` | 3000 | 1〜60000 | 文字 | [記事の翻訳](translation.md)の 9 |
+   | `TRANSLATION_DECIDE_PER_JOB_COUNT` | 100 | 1〜1000 | 件 | [記事の翻訳](translation.md)の 1 |
+   | `TRANSLATION_SEND_PER_JOB_COUNT` | 100 | 1〜500 | 件 | [記事の翻訳](translation.md)の 4 |
+   | `TRANSLATION_BATCH_CHECKS_PER_SCHEDULE_COUNT` | 10 | 1〜100 | 個 | [記事の翻訳](translation.md)の 4 |
+   | `RETRANSLATION_COPY_PER_SCHEDULE_COUNT` | 100 | 1〜1000 | 行 | [記事の翻訳](translation.md)の 16 |
+
+2. **環境変数で変えられる値の、既定の理由と変えるときは、次のとおりにする。** 一覧の行と `.env.example` には、この文を写す。
+   - `FETCH_INTERVAL_MINUTES`（フィードを定期取得する間隔の下限）
+     - 既定の理由：記事の多いフィードでも、新しい記事に気づくまで平均 15 分で済み、相手への取得は 1 フィード 1 日 48 回まで。静かなフィードは、記事の出るペースに合わせて自動で 1 日まで延びる
+     - 変えるとき：相手への取得を減らしたい、または速く気づかなくてよいときは延ばす。新しい記事に早く気づきたいときは縮める（10 分より短くはできない）。最大の 7 日は、取得に失敗し続けるフィードの間隔と同じ
+   - `FEED_LEASE_ROUNDS_PER_SCHEDULE_COUNT`（1 回の定期実行で、取得の時期が来たフィードを借りる回数。1 回に 90 フィードまで）
+     - 既定の理由：1 回の定期実行で 1,800 フィードまで積め、数人で使う規模なら、時期の来たフィードを一度に積み終わる
+     - 変えるとき：購読するフィードが数千を超え、時期の来たフィードが次の定期実行に持ち越されるときは増やす
+   - `BACKGROUND_INTERVAL_MINUTES`（記事の言語の判定、検索の索引、記事の解析の拾い直し、止まったタグの判定し直しを拾う区切り）
+     - 既定の理由：新しい記事は前の処理が終わったら積む（連鎖）ので、区切りは取りこぼしを拾う役と検索の索引だけ。取得の時刻とは関係がなく、5 分の定期実行ごとに動かすと回数が増えるだけ
+     - 変えるとき：遅いサーバーで裏の仕事を減らしたいときは延ばす。記事が多く、検索の索引が追いつかないときは縮める。定期実行（5 分）の区切りに合わせるので、5 の倍数だけ。裏の仕組みの標本は、この値によらず 10 分ごと
+   - `CLEAN_UP_UTC_HOUR`（1 日 1 回の片付けを積む時刻。UTC の時）
+     - 既定の理由：日本時間の 3:00 で、日本の利用者が使っていない時間に、消す・数える重い書き込みをまとめる
+     - 変えるとき：ほかの時間帯で使うときは、その地域の夜中の時刻にする
+   - `OPML_IMPORT_PER_JOB_COUNT`（OPML の取り込みで、1 つの仕事に入れるフィードの数）
+     - 既定の理由：1 件ずつ別のフォルダに入れる最悪の場合でも、1 つの仕事が数十の文で終わり、API の書き込みを長く待たせない
+     - 変えるとき：数千件の OPML を早く取り込みたく、CPU に余裕があるときは増やす
+   - `FEED_CONTENT_PER_JOB_COUNT`（1 回の取得で本文を置く、新しい記事の数。超えた分は本文なしで取り込む）
+     - 既定の理由：1 回の取得で何十件も出るフィードでも、本文を置く書き込みで 1 つの仕事を長くしない。ふつうのフィードの 1 回の新しい記事は 30 件に収まる
+     - 変えるとき：一度に多くの記事を出すフィードで、本文なしの記事が多いときは増やす
+   - `STORAGE_LIMIT_MIB`（記事と本文の保存容量）
+     - 既定の理由：数人で使い、数年分の記事を残せる大きさで、数十 GB のディスクの VPS でも、WAL と更新のときのバックアップ 1 組を合わせて収まる
+     - 変えるとき：ディスクに余裕があり、古い記事を長く残したいときは増やす。ディスクが小さいときは減らし、WAL とバックアップの分の空きを残す。誤った値では起動しない
+   - `STORAGE_EVICTION_PER_JOB_COUNT`（容量が圧迫したときに、1 つの仕事で消す記事の数。仕事は UTC の 1 日に 10 回まで）
+     - 既定の理由：1 日に消すのは 1,000 件まで。容量を誤って小さくしても、1 日で大量には消えない
+     - 変えるとき：取り込む量が多く、1 日に消せる量が追いつかないときは増やす。増やすと、容量を誤って小さくしたときに 1 日に消える量も増える（最大の 500 で 1 日 5,000 件）。増やすときは、消した記事の分だけ増える本文の書き留めと削除記録を消せるよう、`CLEAN_UP_ROWS_PER_STATEMENT_COUNT` も合わせて増やす
+   - `STORAGE_MEASUREMENT_PER_JOB_COUNT`（使用量を数え直すときに、1 つの仕事で数える本文の数）
+     - 既定の理由：本文のファイルを読む数を抑え、1 つの仕事を短くする
+     - 変えるとき：本文が多く、数え直しが長くかかるときは増やす
+   - `CLEAN_UP_ROWS_PER_STATEMENT_COUNT`（1 日 1 回の片付けで、1 つの文で消す行の数）
+     - 既定の理由：1 つの文が書き込みの錠を持つ時間を短くし、片付けの間も API の書き込みを待たせない
+     - 変えるとき：利用者が多いか、容量の片付けで消す記事を増やして、消す記録が 1 日で消しきれないときは増やす。片付けは種類ごとに 1 日に数回の文しか流さないので、本文の書き留めは 1 日にこの値の 2 倍、削除記録は 3 倍までしか消えない。遅いディスクで、片付けの間に API が遅れるときは減らす
+   - `JOB_RUN_RETENTION_DAYS`（仕事の実行の記録を残す日数）
+     - 既定の理由：1 週間あれば、曜日ごとの偏りと、週の初めの失敗を見返せる。記録は 1 日数千行増えるので、長く残すと DB が育つ
+     - 変えるとき：失敗を長く見返したいときは延ばす。ディスクが小さいときは縮める
+   - `SYSTEM_SAMPLE_RETENTION_DAYS`（裏の仕組みの標本を残す日数）
+     - 既定の理由：1 か月あれば、積み残しや容量の傾きを見られる。標本は 10 分に 1 行で、30 日で約 4,300 行
+     - 変えるとき：長い傾きを見たいときは延ばす
+   - `LANGUAGE_DETECTION_PER_JOB_COUNT`（記事の言語の判定で、1 つの仕事が判定する数。拾う仕事は記事 × 入力元の組で数え、記事を指定した仕事は記事で数える。記事を指定した、訳すかどうかを決める仕事も同じ数で分ける）
+     - 既定の理由：判定は Rust で 1 件数 ms〜数十 ms で、10 件なら 1 つの仕事が短く終わる
+     - 変えるとき：記事が多く、判定が追いつかないときは増やす
+   - `ARTICLE_ANALYSIS_PER_JOB_COUNT`（新しい記事の解析と、拾い直しで、1 つの仕事に入れる記事の数）
+     - 既定の理由：遡及と同じく 100 件で、埋め込みの計算と書き込みが 1 秒ほどで終わる
+     - 変えるとき：遅いサーバーで 1 つの仕事が長いときは減らす
+   - `ANALYSIS_BACKFILL_PER_JOB_COUNT` と `ANALYSIS_BACKFILL_SCAN_PER_JOB_COUNT`（記事の解析の遡及で、1 つの仕事が解析する記事の数と、たどる記事の数）
+     - 既定の理由：1 つの仕事が 1 秒ほどで終わり、仕事のあいだに API の書き込みが入れる。たどる数は、解析済みの記事が続いても 1 つの仕事が長くならないための上限
+     - 変えるとき：記事が多く、遡及を早く終えたいときは増やす。遅いサーバーで、遡及の間に API が遅れるときは減らす
+   - `ANALYSIS_REPICK_PER_SCHEDULE_COUNT`（記事の解析の拾い直しで、1 回の区切りに拾う記事の数）
+     - 既定の理由：取り込んで 1 日以内に解析を待つ記事は、ふつう数十件で、1,000 件なら区切り 1 回で拾い終わる
+     - 変えるとき：1 日に取り込む記事が数万件で、拾い直しが追いつかないときは増やす
+   - `SEARCH_INDEX_PER_JOB_COUNT` と `SEARCH_INDEX_PER_DAY_COUNT`（検索の索引で、1 回の区切りに索引する記事の数と、UTC の 1 日の上限）
+     - 既定の理由：索引の書き込みは重いので、少しずつ進め、1 日の量も抑えて容量の伸びを見えるようにする
+     - 変えるとき：記事が多く、索引が追いつかないときは増やす。1 回の区切りの数 × 1 日の区切りの数（既定で 144）が 1 日の上限に届くかを見て、両方をそろえる
+   - `TAG_JUDGE_PER_JOB_COUNT`（自動のタグ付けの判定の仕事が、1 つで処理する判定待ちの行の数）
+     - 既定の理由：1 人のタグ 100 個 × 記事数件の判定待ちを、1 つの仕事で数百 ms に収める
+     - 変えるとき：記事とタグが多く、判定待ちが減らないときは増やす
+   - `TAG_REJUDGE_PER_JOB_COUNT`（判定し直しの仕事が、1 つで判定する受信箱の記事の数）
+     - 既定の理由：判定待ちの仕事と同じ量で、1 つの仕事を短くし、受信箱の全部は続きの仕事で進める
+     - 変えるとき：受信箱が大きく、判定し直しが長くかかるときは増やす
+   - `TAG_REJUDGE_STALLED_PER_SCHEDULE_COUNT`（1 回の区切りで拾う人の数。判定し直しの止まった人、統計の求め直しで版を上げる人、判定待ちの行が残った人のそれぞれに当てる）
+     - 既定の理由：数人で使う規模では、どの用途でも、当てはまる人を区切り 1 回で拾い終わる
+     - 変えるとき：利用者が数百人を超えるときは増やす
+   - `BELL_JUDGE_PER_JOB_COUNT`（ベルの判定で、1 回の取得の仕事が判定する記事の数。公開日時の新しい順で、残りは判定しない）
+     - 既定の理由：ベル 100 個 × 8 語の文字列の検索を、1 回の取得の仕事の中で短く終える。1 回の取得で 50 件を超える新しい記事は少ない
+     - 変えるとき：一度に多くの記事を出すフィードで、通知が届かない記事が出るときは増やす。取得の仕事が遅れるときは減らす
+   - `TRANSLATION_LONG_THRESHOLD_CHARS`（自動の翻訳で、長文の段階にする、送る本文の文字数）
+     - 既定の理由：3,000 文字を超える本文は、送るトークンの大半を占める。長文だけを安いモデルにすれば、費用の多くを抑え、短い記事の訳の質は保てる
+     - 変えるとき：費用を抑えたいときは下げ、質を上げたいときは上げる
+   - `TRANSLATION_DECIDE_PER_JOB_COUNT`（5 分おきの定期実行が、まだ決めていない記事を拾って訳すかどうかを決める仕事が、1 回で決める数。言語の判定のあとに連鎖で積む、記事を指定した仕事の数は `LANGUAGE_DETECTION_PER_JOB_COUNT`）
+     - 既定の理由：決めるのは DB の読み書きだけで、100 件でも 1 つの仕事が短く終わる
+     - 変えるとき：取り込む外国語の記事が多く、決めるのが追いつかないときは増やす
+   - `TRANSLATION_SEND_PER_JOB_COUNT`（1 つのバッチで送る記事の数）
+     - 既定の理由：5 分の区切りごとに 1 つ送り、ふつうの取り込みの量なら 1 回で送りきる。1 つのバッチの結果を書く仕事も長くならない
+     - 変えるとき：外国語の記事が多く、送るのが追いつかないときは増やす
+   - `TRANSLATION_BATCH_CHECKS_PER_SCHEDULE_COUNT`（1 回の定期実行で、結果を見にいくバッチの数）
+     - 既定の理由：バッチはふつう 1 時間以内に終わり、5 分ごとに 1 つ送るので、見にいく数は 10 個で足りる
+     - 変えるとき：バッチが長くかかり、見にいくのが追いつかないときは増やす
+   - `RETRANSLATION_COPY_PER_SCHEDULE_COUNT`（訳し直しの結果を、同じ元記事の記事に写す、1 回の定期実行の行の数）
+     - 既定の理由：同じ元記事の記事はふつう数件で、100 行なら 1 回で写し終わる
+     - 変えるとき：同じ記事を多くのフィードが載せ、写すのが追いつかないときは増やす
+
+3. **決定に書いた固定の値は、一覧に「変えられない」として、次の名前で載せる。** 値と単位は、もとの決定と同じにする。もとの決定の値を変えるときは、同じ PR でこの表も直す。
+
+   | もとの決定 | 名前（値・単位） |
+   |---|---|
+   | [仕事の流し方](jobs.md)の 1、2、5 | `jobPollIntervalSeconds`（5 秒）、`jobConcurrencyCount`（4）、`jobRetryDelayMinutes`（1 分）、`jobMaxAttemptsCount`（3 回）、`jobLeaseMinutes`（15 分。取得の借りも同じ） |
+   | [仕事の流し方](jobs.md)の 7〜9 | `fetchIntervalCeilingDays`（1 日）、`fetchPaceWindowDays`（7 日）、`fetchPaceSampleCount`（50 件）、`fetchPaceDivisor`（3。記事の平均の間隔の 3 分の 1）、`fetchFailureWindowDays`（30 日）、`stalledFetchIntervalDays`（7 日）、`discordRateLimitLowestSeconds`（1 秒） |
+   | [仕事の流し方](jobs.md)の 11 | `slotWindowDays`（28 日）、`slotSampleCount`（700 件）、`slotMinDays`（7 日）、`slotWidthMinutes`（30 分）、`slotRatio`（0.6）、`slotMinHitDays`（3 日）、`slotRetryMinutes`（60 分） |
+   | [仕事の流し方](jobs.md)の 12 | `scheduleIntervalMinutes`（5 分） |
+   | [保存容量と古い記事の片付け](retention.md)の 2〜5 | `articleLanguageRowBytes`（512 バイト）、`articleTranslationRowBytes`（512 バイト）、`articleTagRowBytes`（256 バイト）、`tagSimilarityRowBytes`（256 バイト）、`storageEvictionPerDayCount`（10 回）、`removalRetentionDays`（30 日。[差分同期](sync.md)の 3 も同じ）、`articleRowBytes`（2KiB）、`inboxRowBytes`（512 バイト）、`removalRowBytes`（256 バイト）、`extractionRowBytes`（256 バイト）、`contentRowBytes`（256 バイト）、`candidateRowBytes`（128 バイト）、`feedCategoryRowBytes`（128 バイト）、`analysisRowBytes`（256 バイト）、`storageReclaimStartRatio`（0.9）、`storageReclaimTargetRatio`（0.8） |
+   | [裏の仕事の実行状況](system-status.md)の 3、6 | `systemSampleIntervalMinutes`（10 分）、`systemStatusReuseSeconds`（15 秒） |
+   | [差分同期](sync.md)の 4、9 | `initialSyncDays`（30 日）、`syncNotifyCoalesceSeconds`（1 秒） |
+   | [クライアントの設定](settings.md)の 3、6 | `deletedSettingRetentionDays`（30 日）、`settingNameChars`（128 文字）、`settingClientChars`（32 文字）、`settingValueBytes`（8KB）、`settingValueDepthCount`（16 段）、`settingRequestItemsCount`（100 項目）、`settingRequestBytes`（1MB）、`settingItemsCount`（1,000）、`settingTotalBytes`（256KB） |
+   | [あとで読むページ](saved.md)の 5 | `savedPageActiveCount`（2,000 件）、`savedPageTotalCount`（4,000 件）、`savedPageRemovalRetentionDays`（30 日） |
+   | [記事を開いた履歴](activity.md)の 1、3 | `activityBatchCount`（50 件）、`activityRetentionDays`（90 日）、`activityFutureOffsetMinutes`（5 分）、`activityPerUserCount`（20,000 件） |
+   | [ワークスペース](workspaces.md)の 4、6 | `workspaceNameChars`（200 文字）、`markReadIdsCount`（90 件） |
+   | [MCP サーバー](mcp.md)の 5、7、9、10 | `oauthUnusedClientDays`（1 日）、`oauthPendingClientsCount`（100）、`oauthAccessTokenMinutes`（60 分）、`oauthRefreshTokenDays`（30 日）、`folderNameChars`（200 文字）、`mcpMoveIdsCount`（90 件） |
+   | [ユーザーと認証](accounts.md)の 7 | `accessTokenBytes`（32 バイト） |
+   | [記事の本文](content.md)の 2、4、12、14、17〜20、22 | `contentBytes`（256KB）、`contentNoteGraceMinutes`（60 分）、`pageFetchBytes`（3MB）、`pageFetchSeconds`（10 秒）、`pageContentRetryDays`（1 日）、`sameHostIntervalSeconds`（1 秒）、`robotsReuseHours`（24 時間）、`robotsUnreachableReuseMinutes`（10 分）、`robotsOriginsCount`（1,000）、`robotsBytes`（500KiB）、`robotsMatchStepsCount`（200 万回）、`pageTextLowestChars`（100 文字）、`pageImageLinksCount`（12 個）、`pageImageRequestsCount`（36 回）、`pageImageBytes`（25MiB）、`pageImageSeconds`（45 秒）、`imgurPostsCount`（12 件） |
+   | [画像の中継とサムネイル](images.md)の 2、3、6、7、8 | `imageSignatureBytes`（16 バイト。base64url で 22 文字）、`imageKeyBytes`（32 バイト）、`imageFetchSeconds`（15 秒）、`imageFetchBytes`（10MB）、`imageFetchRedirectsCount`（5 回）、`imageCacheDays`（30 日）、`imageUrlChars`（2,000 文字）、`iconCheckIntervalDays`（30 日） |
+   | [フィードの移転先候補](feed-relocation.md)の 2 | `relocationPageBytes`（512KiB）、`relocationTriesCount`（3 件）、`relocationSeconds`（5 秒） |
+   | [Discord チャンネルの購読](discord.md)の 3、7 | `discordInitialMessagesCount`（20 件）。アイコンを探す 30 日は `iconCheckIntervalDays` と同じ |
+   | [記事の解析](article-analysis.md)の 2、4、5、7〜10 | `analysisWaitMinutes`（60 分）、`analysisRepickWindowDays`（1 日）、`staleCandidateGraceDays`（1 日）、`embeddingInputChars`（2,000 コードポイント）、`embeddingInputTokensCount`（512 トークン）、`feedCategoriesCount`（10 個）、`candidatesPerArticleCount`（50 個）、`candidateLowestChars`・`candidateHighestChars`（2〜40 コードポイント）、`analysisChainStorageRatio`（0.9）、`analysisBackfillStorageRatio`（0.8） |
+   | [記事のキーワード検索](article-search.md)の 1〜3 | `searchTermLowestChars`（3 文字）、`searchTextChars`（20,000 文字）、`searchIndexBytesFactor`（8 倍）、`searchIndexRowBytes`（512 バイト）、`searchIndexStorageRatio`（0.8） |
+   | [記事のタグ](tags.md)の 1、3、4、7 | `tagCandidateWindowDays`（30 日）、`tagCandidateItemsCount`（100 件）、`tagCandidatePoolCount`（200 件）、`boilerplateLowestArticlesCount`（10 件）、`boilerplateRatio`（0.5）、`tagCandidateReuseSeconds`（60 秒）、`tagRejectionsCount`（1,000 語）、`rejectKeyLowestChars`・`rejectKeyHighestChars`（2〜40 コードポイント）、`restoreKeyChars`（200 コードポイント）、`tagsCount`（100 個）、`tagNameChars`（64 コードポイント）、`tagDescriptionChars`（140 コードポイント）、`tagRemovalRetentionDays`（30 日）、`articleTagRemovalRetentionDays`（30 日） |
+   | [自動のタグ付け](auto-tagging.md)の 1〜3、6、7 | `tagPositiveWeight`（0.5）、`tagScoreThreshold`（4.5）、`tagWordBonus`（3）、`tagStatsSampleCount`（2,000 件）、`tagStatsLowestCount`（100 件）、`tagStatsGrowthFactor`（2 倍）、`tagStatsLowestStdDev`（0.001）、`similaritySaveThreshold`（1.0）、`rejudgeDelaySeconds`（60 秒）、`rejudgeStallMinutes`（10 分。位置を最後に動かしてから止まったとみなすまで）。7 の 90% は `analysisChainStorageRatio` と同じ |
+   | [通知](notifications.md)の 3、7、8、10〜14、16 | `bellsCount`（100 個）、`bellRemovalRetentionDays`（30 日）、`bellWordsCount`（8 個）、`bellWordsChars`（64 文字）、`bellStaleArticleDays`（1 日）、`bellJudgedBodyChars`（20,000 コードポイント）、`bellNotificationRetentionDays`（1 日）、`bellWindowMinutes`（10 分）、`bellWindowSinglesCount`（3 件）、`bellHourlyLimitCount`（20 通）、`bellLimitPeriodMinutes`（60 分）、`bellBundleDeadlineMinutes`（60 分）、`bellBundleLinesCount`（3 件）、`pushFeedNameChars`（80 コードポイント）、`pushArticleTitleChars`（200 コードポイント）、`pushEncryptedBytes`（4,096 バイト）、`pushHeaderBytes`（86 バイト） |
+   | [Web Push](web-push.md)の 2、4、5 | `vapidTokenReuseHours`（6 時間）、`vapidTokenLifetimeHours`（12 時間）、`vapidRenewIntervalMinutes`（60 分）、`pushEndpointChars`（2,048 文字）、`pushPublicKeyBytes`（65 バイト）、`pushAuthSecretBytes`（16 バイト）、`pushSendSeconds`（15 秒）、`pushTtlHours`（12 時間）、`pushRetryAfterSeconds`（60 秒） |
+   | [記事の翻訳](translation.md)の 1、3、4、7〜9 | `translationDecideWaitMinutes`（60 分）、`translationDecideWindowDays`（1 日）、`translatedBodyChars`（60,000 文字）、`translatedBodyBytes`（256KB）、`translationBatchAttemptsCount`（3 回）、`translationBatchMarkMinutes`（60 分）、`translationRepairSeconds`（20 秒）、`translationRepairArticlesCount`（2 記事）、`translationRepairSegmentsCount`（4 断片）、`translationRepairChars`（4,000 文字）、`translationRepairOutputTokensCount`（8,192 トークン）、`staleTranslatingMinutes`（60 分）、`translateAttemptsCount`（3 回）、`translationModelRefreshDays`（1 日）、`translationInvalidRequestsCount`（3 件）、`translationOutputTokensCount`（64,000 トークン）、`translationCallMinutes`（10 分） |
+
+   - 固定の値は、決定に書いたとおりの数で持つ。係数と割合（`slotRatio`、`tagScoreThreshold` など）は小数のままで、名前に単位を付けない
+   - 環境変数の範囲の両端として決定に書いた値（`FETCH_INTERVAL_MINUTES` の最小の 10 分、`JOB_RUN_RETENTION_DAYS` の 1〜30 日など）は、1 の表の範囲として持ち、この表には載せない
+
+4. **決定に出てこない値は、使う場所に残す。** たとえば、受ける大きさや長さの上限（OAuth の本文、OPML、タグの長さ）、外への取得の時間切れ（OpenID Connect、Discord）、1 つの文の変数の数、片付けで表ごとに流す文の数（`SWEEP_ROUNDS`）、秘密の長さ（セッション、OAuth のコード）、WebSocket の接続の数と間隔。決定に書き足すときは、3 の表にも足す。
+
+## 理由
+
+- **環境変数にする値（1）：** [コンテナ版](container.md)の 11 の「運用で変えたい値」に当たるものを、`src/` の数の定数（2026-11-30 に約 260）から選んだ。1 つの仕事・1 回の定期実行・1 つの文・1 日で扱う量と、間隔、時刻、残す日数、保存容量、長文の閾値。決定に数が書いていないもの（借りる回数、片付けの文の行の数など）も、運用で変えたい値なので載せる。
+- **範囲の決め方（1）：**
+  - 最小は、仕事が進む最小の値（1 件、1 回）か、決定に書いた下限。0 は受けない。0 にすると、仕事を分ける繰り返しが終わらない（解析、OPML の取り込み、言語の判定）、続きの仕事を限りなく積む（遡及、片付け）、判定しないまま済んだ印を付ける（タグの判定し直し）、取得や片付けが止まる、などが起きる。件数と回数の値は 1 で動く（2026-11-30 のコードで確かめた）。ただし片付けの 1 つの文の行の数は、種類ごとに 1 日に流す文の数が少なく、小さい値では記録が積もるだけなので、100 を最小にする
+  - 最大は、決定に書いた上限（取得の間隔の 7 日）か、既定の 10 倍ほどを目安に、次を超えない値にした：1 つの文の変数の数の決まり（100。言語の判定は記事の ID を 2 回並べるので 40 まで）、同時にメモリに持つ本文（本文を置く数と数え直す数は、1 件 256KB で 100 件の 25MB まで）、1 つのバッチの大きさ（翻訳は 1 件 60,000 文字まで送るので 500 件まで）。大きすぎる値は、API の書き込みを長く待たせ、気づきにくい遅れになるので、範囲の外として起動を止める
+  - 目安から外れる主な最大：`FETCH_INTERVAL_MINUTES` は、取得に失敗し続けるフィードの間隔（[仕事の流し方](jobs.md)の 9）と同じ 7 日。`STORAGE_LIMIT_MIB` は、バイトにしても安全な整数に収まり、ふつうのディスクより十分大きい 16 TiB。`TRANSLATION_LONG_THRESHOLD_CHARS` は、送る本文の上限（[記事の翻訳](translation.md)の 3 の 60,000 文字）。`SEARCH_INDEX_PER_DAY_COUNT` は、1 回の区切りの最大（100 件）を 5 分ごとに流したときの 1 日の量（28,800 件）を上回る 30,000。`STORAGE_EVICTION_PER_JOB_COUNT` は、容量を誤って小さくしたときに 1 日に消える量を 5,000 件までにする 500
+- **同じ記事の仕事の数を 1 つにまとめる（1 の `LANGUAGE_DETECTION_PER_JOB_COUNT`）：** 言語の判定は、拾う仕事も記事を指定した仕事も 10 件で、決定も同じ値（[記事の言語判定](article-language.md)の 5）。別々に変える理由がない。
+- **裏の仕事の区切りと標本を分ける（1 の `BACKGROUND_INTERVAL_MINUTES`）：** 標本は、時間の変化を同じ間隔で比べるためのもので、間隔が変わるとグラフの区切りと欠けの見分けが崩れる（[裏の仕事の実行状況](system-status.md)の 3）。裏の仕事の区切りを変えても、標本は 10 分のまま取る。
+- **容量の片付けの量は変えられ、回数は固定（1、3）：** 1 日に消す量の上限は、誤った容量の設定への守り。量だけを変えられるようにし、1 日 10 回は固定のままにすると、上限は「量 × 10」で読み取れる。
+- **既定の理由と変えるときを書く（2）：** 形が正しくない値で起動を止めるので、使う人が範囲と意味を知らずに書き換えると、起動しない。既定がなぜその値かと、どういうときに変えるかを `.env.example` に書けば、変える必要のない人は空のまま使い、変える人も向きを間違えない。
+- **固定の値を名前で並べる（3）：** どの値が決定に縛られているかを、コードの 1 か所で見られる。値の理由はもとの決定にあるので、ここでは繰り返さない。
+- **固定の値は小数のままにする（3）：** 環境変数で受けないので、整数と範囲の形（[コンテナ版](container.md)の 11）に合わせる必要がない。決定と同じ書き方なら、見比べやすい。
+
+## 検討した代替案
+
+- **既定と範囲を、もとの決定にだけ書く：** 決定と同じ値を 2 か所に書かずに済む。ただ、何をどの環境変数で変えられるかを見るのに、決定を十数個読むことになる。
+- **固定の値を、もとの決定を指すだけにして、名前を並べない：** 表が短くなる。ただ、実装の一覧の名前が決まらず、移す PR ごとに名前の付け方がぶれる。
+- **扱う量の上限を、既定の何倍と決まりで決める：** 値ごとに考えずに済む。ただ、1 つの文の変数の上限や、1 件の重さが値ごとに違い、決まりだけでは壊れる値が出る。
+
+## 見直す条件
+
+- 1 の範囲の値で動かして、仕事が長すぎる、API が待たされる、などが見つかったとき。範囲を狭める。
+- 利用者が数百人を超え、既定の量では追いつかなくなったとき。既定を上げる。
+- 4 の値を変えたいという声が出たとき。決定に書いて 3 に載せるか、運用で変えたい値として 1 に載せるかを決める（[コンテナ版](container.md)の 11）。
