@@ -1,6 +1,7 @@
 import { eq, inArray, type SQL, sql } from "drizzle-orm";
 import type { BatchTier, OnDemandTier, TranslationUsage } from "../platform";
 import type { TranslationEffort } from "../platform/config";
+import { FIXED_VALUES } from "../platform/config-values";
 import { normalizeSourceUrl } from "../translation/source-url";
 import { type Database, getRow } from ".";
 import { chunked } from "./chunk";
@@ -12,7 +13,7 @@ import { type ArticleTranslation, articleTranslations, userArticles } from "./sc
  * プロンプトの版、トークン数、呼び出しのモデル、写した元。決定の 18）と、バッチで送った条件は、この
  * 1 行の見積もりの中に含める（docs/decisions/retention.md の 2）。本文の補完の試行時刻も同じ
  */
-export const ARTICLE_TRANSLATION_BYTES = 512;
+export const ARTICLE_TRANSLATION_BYTES = FIXED_VALUES.articleTranslationRowBytes.value;
 
 /** 1 回の仕事で、訳すかどうかを決める記事の数（docs/decisions/jobs.md の 4） */
 export const DECIDE_BATCH_SIZE = 100;

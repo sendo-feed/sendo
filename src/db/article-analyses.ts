@@ -1,5 +1,6 @@
 import { sql } from "drizzle-orm";
 import type { AnalysisCandidate } from "../platform";
+import { FIXED_VALUES } from "../platform/config-values";
 import { type Database, getRow } from ".";
 import { DB_NOW_MS } from "./clock";
 import type { ANALYSIS_STATUSES } from "./schema";
@@ -34,12 +35,16 @@ const encoder = new TextEncoder();
 
 /** 解析の行の容量の見積もり。容量のトリガー（0077）と合わせる */
 export function analysisRowBytes(embedding: Uint8Array | null): number {
-  return 256 + (embedding?.byteLength ?? 0);
+  return FIXED_VALUES.analysisRowBytes.value + (embedding?.byteLength ?? 0);
 }
 
 /** 候補の行の容量の見積もり。容量のトリガー（0077）と合わせる */
 export function candidateRowBytes(candidate: AnalysisCandidate): number {
-  return 128 + encoder.encode(candidate.key).length + encoder.encode(candidate.surface).length;
+  return (
+    FIXED_VALUES.candidateRowBytes.value +
+    encoder.encode(candidate.key).length +
+    encoder.encode(candidate.surface).length
+  );
 }
 
 /** 候補の行をまとめた容量の見積もり */

@@ -33,6 +33,7 @@ import { FetchFeedError } from "../fetcher/fetch-feed";
 import { findFeedIcon, ICON_CHECK_INTERVAL_MS } from "../fetcher/find-icon";
 import { sanitizeHtml } from "../lib/sanitize-html";
 import type { Platform } from "../platform";
+import { FIXED_VALUES } from "../platform/config-values";
 import { fetchIntervalMs, storageLimitBytes } from "../platform/resolve-config-values";
 import { enqueueArticleAnalyses } from "./article-analyses";
 import { notifyBells } from "./bell-notifications";
@@ -172,7 +173,10 @@ export async function runFetchDiscord(
       return { status: "storage-full" };
     }
   }
-  if (usage.bytes >= storageLimitBytes(platform.configValues) * 0.9) {
+  if (
+    usage.bytes >=
+    storageLimitBytes(platform.configValues) * FIXED_VALUES.storageReclaimStartRatio.value
+  ) {
     await platform.jobs.enqueue([{ type: "clean-up" }]);
   }
 

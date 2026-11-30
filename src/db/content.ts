@@ -1,4 +1,5 @@
 import { sql } from "drizzle-orm";
+import { FIXED_VALUES } from "../platform/config-values";
 import type { Database } from ".";
 import { DB_NOW_MS } from "./clock";
 
@@ -110,7 +111,7 @@ export async function reserveContents(
     select json_extract(value, '$.key'), json_extract(value, '$.bytes'),
       coalesce(json_extract(value, '$.articleBytes'), 0) + case
         when json_extract(value, '$.feedId') is null then 0
-        else 512 * (select count(*) from subscriptions s
+        else ${FIXED_VALUES.inboxRowBytes.value} * (select count(*) from subscriptions s
           where s.feed_id = json_extract(value, '$.feedId') and s.deleted_at is null) end
     from json_each(${JSON.stringify(rows)}) where true
     on conflict do nothing returning key`);

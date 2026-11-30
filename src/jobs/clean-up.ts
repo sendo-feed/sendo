@@ -22,10 +22,6 @@ import { collectRemovedTags, TAG_REMOVAL_RETENTION_MS } from "../db/tags";
 import type { Platform } from "../platform";
 import { measureExistingContents, reclaimStorage } from "./storage";
 
-/** 同期の削除記録、設定、行のない本文を回収し、容量が圧迫していれば古い記事も片付ける */
-/** 1 つの文で消す行の数 */
-export const SWEEP_BATCH = 500;
-
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 /**
@@ -79,12 +75,12 @@ export type CleanUpOutcome = {
 };
 
 /** 消し切るか、文の数の上限に届くまで、消すのを繰り返す */
-async function repeat(rounds: number, step: () => Promise<number>): Promise<number> {
+async function repeat(rounds: number, batch: number, step: () => Promise<number>): Promise<number> {
   let total = 0;
   for (let round = 0; round < rounds; round++) {
     const removed = await step();
     total += removed;
-    if (removed < SWEEP_BATCH) break;
+    if (removed < batch) break;
   }
   return total;
 }
@@ -98,12 +94,13 @@ async function repeat(rounds: number, step: () => Promise<number>): Promise<numb
  * @returns 消した行の数
  */
 export async function sweepBellNotifications(
-  platform: Pick<Platform, "db" | "jobs">,
+  platform: Pick<Platform, "db" | "jobs" | "configValues">,
 ): Promise<number> {
-  const removed = await repeat(SWEEP_ROUNDS.bellNotifications, () =>
-    collectOldBellNotifications(platform.db, { limit: SWEEP_BATCH }),
+  const batch = platform.configValues.cleanUpRowsPerStatementCount;
+  const removed = await repeat(SWEEP_ROUNDS.bellNotifications, batch, () =>
+    collectOldBellNotifications(platform.db, { limit: batch }),
   );
-  if (removed === SWEEP_ROUNDS.bellNotifications * SWEEP_BATCH) {
+  if (removed === SWEEP_ROUNDS.bellNotifications * batch) {
     await platform.jobs.enqueue([{ type: "clean-up-bell-notifications" }]);
   }
   return removed;
@@ -120,13 +117,14 @@ export async function sweepBellNotifications(
 export async function sweepJobRuns(
   platform: Pick<Platform, "db" | "jobs" | "now" | "configValues">,
 ): Promise<number> {
+  const batch = platform.configValues.cleanUpRowsPerStatementCount;
   const before = new Date(
     platform.now().getTime() - platform.configValues.jobRunRetentionDays * DAY_MS,
   );
-  const removed = await repeat(SWEEP_ROUNDS.jobRuns, () =>
-    collectOldJobRuns(platform.db, { before, limit: SWEEP_BATCH }),
+  const removed = await repeat(SWEEP_ROUNDS.jobRuns, batch, () =>
+    collectOldJobRuns(platform.db, { before, limit: batch }),
   );
-  if (removed === SWEEP_ROUNDS.jobRuns * SWEEP_BATCH) {
+  if (removed === SWEEP_ROUNDS.jobRuns * batch) {
     await platform.jobs.enqueue([{ type: "clean-up-job-runs" }]);
   }
   return removed;
@@ -145,10 +143,11 @@ export async function sweepJobRuns(
 async function sweepContents(
   platform: Pick<Platform, "db" | "content">,
   before: Date,
+  batch: number,
 ): Promise<number> {
   let removed = 0;
   for (let round = 0; round < SWEEP_ROUNDS.contents; round++) {
-    const notes = await readOldContentNotes(platform.db, { before, limit: SWEEP_BATCH });
+    const notes = await readOldContentNotes(platform.db, { before, limit: batch });
     const unused = notes.filter((note) => !note.used).map((note) => note.key);
     await platform.content.delete(unused);
     await deleteContentNotes(platform.db, unused);
@@ -160,71 +159,73 @@ async function sweepContents(
       notes.filter((note) => note.used).map((note) => note.key),
     );
     removed += unused.length;
-    if (notes.length < SWEEP_BATCH) break;
+    if (notes.length < batch) break;
   }
   return removed;
 }
 
+/** 同期の削除記録、設定、行のない本文を回収し、容量が圧迫していれば古い記事も片付ける */
 export async function runCleanUp(
   platform: Pick<Platform, "db" | "content" | "jobs" | "now" | "configValues">,
 ): Promise<CleanUpOutcome> {
   const { db } = platform;
   const now = platform.now().getTime();
+  const batch = platform.configValues.cleanUpRowsPerStatementCount;
   await measureExistingContents(platform);
   const { inbox, articles } = await reclaimStorage(platform);
 
   // 回収の下限を先に引き上げてから、消した記録を消す
   await raiseRemovalHorizons(db, { before: new Date(now - REMOVAL_RETENTION_MS) });
-  const removals = await repeat(SWEEP_ROUNDS.removals, () =>
-    collectRemovals(db, { limit: SWEEP_BATCH }),
+  const removals = await repeat(SWEEP_ROUNDS.removals, batch, () =>
+    collectRemovals(db, { limit: batch }),
   );
 
   // 設定の消した印の行も、回収の下限を先に引き上げてから消す
   await raiseSettingHorizons(db, { before: new Date(now - DELETED_SETTING_RETENTION_MS) });
-  const settings = await repeat(SWEEP_ROUNDS.settings, () =>
-    collectDeletedSettings(db, { limit: SWEEP_BATCH }),
+  const settings = await repeat(SWEEP_ROUNDS.settings, batch, () =>
+    collectDeletedSettings(db, { limit: batch }),
   );
 
-  const savedPages = await repeat(SWEEP_ROUNDS.savedPages, () =>
+  const savedPages = await repeat(SWEEP_ROUNDS.savedPages, batch, () =>
     collectDeletedSavedPages(db, {
       before: new Date(now - SAVED_PAGE_REMOVAL_RETENTION_MS),
-      limit: SWEEP_BATCH,
+      limit: batch,
     }),
   );
 
-  const bells = await repeat(SWEEP_ROUNDS.bells, () =>
+  const bells = await repeat(SWEEP_ROUNDS.bells, batch, () =>
     collectRemovedBells(db, {
       before: new Date(now - BELL_REMOVAL_RETENTION_MS),
-      limit: SWEEP_BATCH,
+      limit: batch,
     }),
   );
 
   // 消した記事のタグの行（docs/decisions/tags.md の 7）。受信箱の行が消えると印が付くので、行が多い
-  const articleTagRows = await repeat(SWEEP_ROUNDS.articleTags, () =>
+  const articleTagRows = await repeat(SWEEP_ROUNDS.articleTags, batch, () =>
     collectRemovedArticleTags(db, {
       before: new Date(now - ARTICLE_TAG_REMOVAL_RETENTION_MS),
-      limit: SWEEP_BATCH,
+      limit: batch,
     }),
   );
 
   // 消したタグの行（docs/decisions/tags.md の 7）。記事のタグの行が残っていないタグだけを消す。消す文の中でトリガーが回収の下限を記録する
-  const tagRows = await repeat(SWEEP_ROUNDS.tags, () =>
+  const tagRows = await repeat(SWEEP_ROUNDS.tags, batch, () =>
     collectRemovedTags(db, {
       before: new Date(now - TAG_REMOVAL_RETENTION_MS),
-      limit: SWEEP_BATCH,
+      limit: batch,
     }),
   );
 
-  const activity = await repeat(SWEEP_ROUNDS.activity, () =>
+  const activity = await repeat(SWEEP_ROUNDS.activity, batch, () =>
     collectExpiredArticleActivity(db, {
       before: new Date(now - ACTIVITY_RETENTION_MS),
-      limit: SWEEP_BATCH,
+      limit: batch,
     }),
   );
 
   // 期限の切れたセッションの端末には送らない（docs/decisions/web-push.md の 4）
-  const pushRegistrations = await repeat(SWEEP_ROUNDS.pushRegistrations, () =>
-    collectExpiredPushRegistrations(db, { now: new Date(now), limit: SWEEP_BATCH }),
+  const pushRegistrations = await repeat(SWEEP_ROUNDS.pushRegistrations, batch, () =>
+    collectExpiredPushRegistrations(db, { now: new Date(now), limit: batch }),
   );
 
   // 窓と上限を数え終えた通知の行。消しきれなければ、続きの仕事を積む
@@ -232,13 +233,13 @@ export async function runCleanUp(
 
   // 行のない本文を、書き留めから片付ける（docs/decisions/content.md の 4）。上で消した記事の本文は、
   // トリガーが今書き留めたばかりなので、次の日に片付く
-  const contents = await sweepContents(platform, new Date(now - CONTENT_NOTE_GRACE_MS));
+  const contents = await sweepContents(platform, new Date(now - CONTENT_NOTE_GRACE_MS), batch);
 
   // 印を書く前に落ちた解析や、重なって負けた解析の候補の行（docs/decisions/article-analysis.md の 5）
-  const candidates = await repeat(SWEEP_ROUNDS.candidates, () =>
+  const candidates = await repeat(SWEEP_ROUNDS.candidates, batch, () =>
     collectStaleCandidates(db, {
       before: new Date(now - STALE_CANDIDATE_GRACE_MS),
-      limit: SWEEP_BATCH,
+      limit: batch,
     }),
   );
 
@@ -247,8 +248,8 @@ export async function runCleanUp(
 
   // 残す日数より古い標本（docs/decisions/system-status.md の 4）。ちょうどその日数のものは残す
   const sampleRetentionMs = platform.configValues.systemSampleRetentionDays * DAY_MS;
-  const systemSamples = await repeat(SWEEP_ROUNDS.systemSamples, () =>
-    collectOldSystemSamples(db, { before: new Date(now - sampleRetentionMs), limit: SWEEP_BATCH }),
+  const systemSamples = await repeat(SWEEP_ROUNDS.systemSamples, batch, () =>
+    collectOldSystemSamples(db, { before: new Date(now - sampleRetentionMs), limit: batch }),
   );
 
   return {

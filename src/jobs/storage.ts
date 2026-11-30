@@ -9,18 +9,16 @@ import {
   readStorageUsage,
 } from "../db/storage";
 import type { Platform } from "../platform";
+import { FIXED_VALUES } from "../platform/config-values";
 import { storageLimitBytes } from "../platform/resolve-config-values";
-
-/** 1 つの仕事で扱う量を抑える（docs/decisions/jobs.md の 4）。残りは次の仕事に回す */
-export const EVICTION_BATCH = 100;
-export const MEASUREMENT_BATCH = 30;
 
 /** 既存本文を少しずつ測る。集計の途中では新規取り込み・容量による削除を始めない */
 export async function measureExistingContents(
-  platform: Pick<Platform, "db" | "content">,
+  platform: Pick<Platform, "db" | "content" | "configValues">,
 ): Promise<void> {
+  // 1 つの仕事で扱う量を抑える（docs/decisions/jobs.md の 4）。残りは次の仕事に回す
   const rows = await platform.db.all<{ key: string }>(sql`select key from content_sizes
-    where bytes is null limit ${MEASUREMENT_BATCH}`);
+    where bytes is null limit ${platform.configValues.storageMeasurementPerJobCount}`);
   if (rows.length === 0) return;
   const sizes = await Promise.all(
     rows.map(async ({ key }) => {
@@ -63,7 +61,11 @@ export function reportStorageFull(
   });
 }
 
-/** 90% から片付け、80% で止める。1 回で足りなければ次の仕事に回す */
+/** 片付けを始める使用量の割合と、目指す割合（docs/decisions/retention.md の 3） */
+const START_RATIO = FIXED_VALUES.storageReclaimStartRatio.value;
+const TARGET_RATIO = FIXED_VALUES.storageReclaimTargetRatio.value;
+
+/** 使用量が上限の 90% から片付け、80% で止める。1 回で足りなければ次の仕事に回す */
 export async function reclaimStorage(
   platform: Pick<Platform, "db" | "configValues">,
 ): Promise<{ inbox: number; articles: number }> {
@@ -74,8 +76,8 @@ export async function reclaimStorage(
     platform.db,
     sql`update storage_usage set
     reclaim_token = ${token}, reclaim_until = ${DB_NOW_MS} + 60000,
-    reclaiming = case when bytes >= limit_bytes * 0.9 then 1
-      when bytes <= limit_bytes * 0.8 then 0 else reclaiming end
+    reclaiming = case when bytes >= limit_bytes * ${START_RATIO} then 1
+      when bytes <= limit_bytes * ${TARGET_RATIO} then 0 else reclaiming end
     where id = 1 and reclaim_until <= ${DB_NOW_MS}
     returning id`,
   );
@@ -87,19 +89,23 @@ export async function reclaimStorage(
       bytes: number;
     }>(
       platform.db,
-      sql`select coalesce(sum(s.bytes + s.article_bytes + 256), 0) as bytes
+      sql`select coalesce(sum(s.bytes + s.article_bytes + ${FIXED_VALUES.contentRowBytes.value}), 0) as bytes
       from content_notes n join content_sizes s on s.key = n.key
       where not exists (select 1 from articles a where a.content_key = n.key)`,
     );
     const desiredBytes =
-      usage.bytes - (pending?.bytes ?? 0) - storageLimitBytes(platform.configValues) * 0.8;
+      usage.bytes - (pending?.bytes ?? 0) - storageLimitBytes(platform.configValues) * TARGET_RATIO;
     if (desiredBytes <= 0) return { inbox: 0, articles: 0 };
-    const candidates = await readEvictionCandidates(platform.db, EVICTION_BATCH, desiredBytes);
+    const candidates = await readEvictionCandidates(
+      platform.db,
+      platform.configValues.storageEvictionPerJobCount,
+      desiredBytes,
+    );
     if (candidates.length === 0) {
       reportStorageFull(platform, usage);
       return { inbox: 0, articles: 0 };
     }
-    // UTC の 1 日に 10 回まで。期限を失った所有者は、回数の確保も削除も続けない。
+    // UTC の 1 日に決まった回数（storageEvictionPerDayCount）まで。期限を失った所有者は、回数の確保も削除も続けない。
     const batch = await getRow<{ id: number }>(
       platform.db,
       sql`update storage_usage set
@@ -107,7 +113,7 @@ export async function reclaimStorage(
         then eviction_batches + 1 else 1 end,
       eviction_day = cast(unixepoch() / 86400 as integer)
       where id = 1 and reclaim_token = ${token} and reclaim_until > ${DB_NOW_MS}
-        and (eviction_day != cast(unixepoch() / 86400 as integer) or eviction_batches < 10)
+        and (eviction_day != cast(unixepoch() / 86400 as integer) or eviction_batches < ${FIXED_VALUES.storageEvictionPerDayCount.value})
       returning id`,
     );
     if (!batch) return { inbox: 0, articles: 0 };

@@ -236,7 +236,10 @@ export async function runFetchFeed(
       await platform.jobs.enqueue([{ type: "clean-up" }]);
       return { status: "storage-full" };
     }
-    if (usage.bytes >= storageLimitBytes(platform.configValues) * 0.9) {
+    if (
+      usage.bytes >=
+      storageLimitBytes(platform.configValues) * FIXED_VALUES.storageReclaimStartRatio.value
+    ) {
       await platform.jobs.enqueue([{ type: "clean-up" }]);
     }
 

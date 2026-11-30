@@ -1,9 +1,10 @@
 import { eq, sql } from "drizzle-orm";
+import { FIXED_VALUES } from "../platform/config-values";
 import type { Database } from ".";
 import { removalHorizons, userArticleRemovals } from "./schema";
 
 /** 同期のために削除記録を残す期間。記事の保存容量とは別 */
-export const REMOVAL_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+export const REMOVAL_RETENTION_MS = FIXED_VALUES.removalRetentionDays.value * 24 * 60 * 60 * 1000;
 
 /**
  * 消えてから REMOVAL_RETENTION_MS より前の、受信箱の消した記録を回収する準備として、人ごとの

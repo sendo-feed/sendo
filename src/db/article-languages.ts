@@ -1,4 +1,5 @@
 import { and, eq, sql } from "drizzle-orm";
+import { FIXED_VALUES } from "../platform/config-values";
 import { type Database, getRow } from ".";
 import { type ArticleLanguage, articleLanguages } from "./schema";
 
@@ -8,7 +9,7 @@ export interface LanguageCursor {
   source: LanguageSource;
 }
 /** 行と主キー索引を含めた見積もり。容量のトリガーと合わせる */
-export const ARTICLE_LANGUAGE_BYTES = 512;
+export const ARTICLE_LANGUAGE_BYTES = FIXED_VALUES.articleLanguageRowBytes.value;
 
 export function getArticleLanguage(db: Database, articleId: string, source: LanguageSource) {
   return db
