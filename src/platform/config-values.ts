@@ -271,11 +271,11 @@ export const CONFIG_VALUES = {
     unit: "minutes",
     decision: { file: "system-status.md", item: "2" },
     summary:
-      "積み残し（feed-fetch。公開フィードの取得）を遅れとみなす長さ。待った長さ（いちばん古い待ちから測る）がこれを超えたら Delayed",
+      "積み残し（feed-fetch。公開フィードの取得）を遅れとみなす長さ。待った長さ（いちばん古い待ちから測る）がこれを超えたら delayed",
     reason:
       "待ちが 1 回に拾える数以下で、止まらずに動いていれば待ちが超えない長さに、余裕を足した。5 分ごとの定期実行で拾うので、区切りの直前に時期の来たものは 5 分近く待つ。その 2 倍",
     whenToChange:
-      "正常に動いているのに Delayed が出続けるとき（遅いサーバー、バッチが長くかかる時期など）は延ばす。遅れに早く気づきたいときは縮める（拾う間隔より短くすると、正常でも Delayed が出る）",
+      "正常に動いているのに delayed が出続けるとき（遅いサーバーなど）は延ばす。遅れに早く気づきたいときは縮める（定期実行の 5 分の 2 倍より短くすると、正常でも delayed が出やすい）",
   },
   discordFetchBacklogDelayMinutes: {
     env: "DISCORD_FETCH_BACKLOG_DELAY_MINUTES",
@@ -285,11 +285,11 @@ export const CONFIG_VALUES = {
     unit: "minutes",
     decision: { file: "system-status.md", item: "2" },
     summary:
-      "積み残し（discord-fetch。Discord の購読の取得）を遅れとみなす長さ。待った長さ（いちばん古い待ちから測る）がこれを超えたら Delayed",
+      "積み残し（discord-fetch。Discord の購読の取得）を遅れとみなす長さ。待った長さ（いちばん古い待ちから測る）がこれを超えたら delayed",
     reason:
       "待ちが 1 回に拾える数以下で、止まらずに動いていれば待ちが超えない長さに、余裕を足した。5 分ごとの定期実行で拾うので、区切りの直前に時期の来たものは 5 分近く待つ。その 2 倍",
     whenToChange:
-      "正常に動いているのに Delayed が出続けるとき（遅いサーバー、バッチが長くかかる時期など）は延ばす。遅れに早く気づきたいときは縮める（拾う間隔より短くすると、正常でも Delayed が出る）",
+      "正常に動いているのに delayed が出続けるとき（遅いサーバーなど）は延ばす。遅れに早く気づきたいときは縮める（定期実行の 5 分の 2 倍より短くすると、正常でも delayed が出やすい）",
   },
   articleLanguageBacklogDelayMinutes: {
     env: "ARTICLE_LANGUAGE_BACKLOG_DELAY_MINUTES",
@@ -299,11 +299,11 @@ export const CONFIG_VALUES = {
     unit: "minutes",
     decision: { file: "system-status.md", item: "2" },
     summary:
-      "積み残し（article-language。記事の言語判定）を遅れとみなす長さ。待った長さ（いちばん古い待ちから測る）がこれを超えたら Delayed",
+      "積み残し（article-language。記事の言語判定）を遅れとみなす長さ。待った長さ（いちばん古い待ちから測る）がこれを超えたら delayed",
     reason:
       "待ちが 1 回に拾える数以下で、止まらずに動いていれば待ちが超えない長さに、余裕を足した。連鎖で積むか、裏の区切り（既定で 10 分）で拾う。裏の区切りの 2 倍",
     whenToChange:
-      "正常に動いているのに Delayed が出続けるとき（遅いサーバーなど）は延ばす。BACKGROUND_INTERVAL_MINUTES を延ばしたら、延ばした分だけ合わせて延ばす。遅れに早く気づきたいときは縮める（拾う間隔より短くすると、正常でも Delayed が出る）",
+      "正常に動いているのに delayed が出続けるとき（遅いサーバーなど）は延ばす。BACKGROUND_INTERVAL_MINUTES を延ばしたら、延ばした分だけ合わせて延ばす。遅れに早く気づきたいときは縮める（拾う間隔より短くすると、正常でも delayed が出る）",
   },
   articleSearchBacklogDelayMinutes: {
     env: "ARTICLE_SEARCH_BACKLOG_DELAY_MINUTES",
@@ -313,11 +313,11 @@ export const CONFIG_VALUES = {
     unit: "minutes",
     decision: { file: "system-status.md", item: "2" },
     summary:
-      "積み残し（article-search。検索の索引）を遅れとみなす長さ。待った長さ（いちばん古い待ちから測る）がこれを超えたら Delayed",
+      "積み残し（article-search。検索の索引）を遅れとみなす長さ。待った長さ（いちばん古い待ちから測る）がこれを超えたら delayed",
     reason:
       "待ちが 1 回に拾える数以下で、止まらずに動いていれば待ちが超えない長さに、余裕を足した。裏の区切り（既定で 10 分）で拾う。裏の区切りの 2 倍",
     whenToChange:
-      "正常に動いているのに Delayed が出続けるとき（遅いサーバーなど）は延ばす。BACKGROUND_INTERVAL_MINUTES を延ばしたら、延ばした分だけ合わせて延ばす。遅れに早く気づきたいときは縮める（拾う間隔より短くすると、正常でも Delayed が出る）",
+      "正常に動いているのに delayed が出続けるとき（遅いサーバーなど）は延ばす。BACKGROUND_INTERVAL_MINUTES を延ばしたら、延ばした分だけ合わせて延ばす。遅れに早く気づきたいときは縮める（拾う間隔より短くすると、正常でも delayed が出る）",
   },
   articleAnalysisBacklogDelayMinutes: {
     env: "ARTICLE_ANALYSIS_BACKLOG_DELAY_MINUTES",
@@ -327,11 +327,11 @@ export const CONFIG_VALUES = {
     unit: "minutes",
     decision: { file: "system-status.md", item: "2" },
     summary:
-      "積み残し（article-analysis。新しい記事の解析）を遅れとみなす長さ。待った長さ（いちばん古い待ちから測る）がこれを超えたら Delayed",
+      "積み残し（article-analysis。新しい記事の解析）を遅れとみなす長さ。待った長さ（いちばん古い待ちから測る）がこれを超えたら delayed",
     reason:
       "待ちが 1 回に拾える数以下で、止まらずに動いていれば待ちが超えない長さに、余裕を足した。解析は本文を抜くのを最長 1 時間待つ。その 1 時間に裏の区切りの 2 倍を足した",
     whenToChange:
-      "正常に動いているのに Delayed が出続けるとき（遅いサーバーなど）は延ばす。BACKGROUND_INTERVAL_MINUTES を延ばしたら、延ばした分だけ合わせて延ばす。遅れに早く気づきたいときは縮める（拾う間隔より短くすると、正常でも Delayed が出る）",
+      "正常に動いているのに delayed が出続けるとき（遅いサーバーなど）は延ばす。BACKGROUND_INTERVAL_MINUTES を延ばしたら、延ばした分だけ合わせて延ばす。遅れに早く気づきたいときは縮める（拾う間隔より短くすると、正常でも delayed が出る）",
   },
   articleAnalysisBackfillBacklogDelayMinutes: {
     env: "ARTICLE_ANALYSIS_BACKFILL_BACKLOG_DELAY_MINUTES",
@@ -341,11 +341,11 @@ export const CONFIG_VALUES = {
     unit: "minutes",
     decision: { file: "system-status.md", item: "2" },
     summary:
-      "積み残し（article-analysis-backfill。記事の解析の遡及）を遅れとみなす長さ。待った長さ（最後に進んだ時刻と起動した時刻の新しいほうから測る）がこれを超えたら Delayed",
+      "積み残し（article-analysis-backfill。記事の解析の遡及）を遅れとみなす長さ。待った長さ（最後に進んだ時刻と起動した時刻の新しいほうから測る）がこれを超えたら delayed",
     reason:
       "待ちが 1 回に拾える数以下で、止まらずに動いていれば待ちが超えない長さに、余裕を足した。遡及の仕事は続きの仕事で進み続けるので、待ちがあるのに 1 時間進まなければ止まっている",
     whenToChange:
-      "正常に動いているのに Delayed が出続けるとき（遅いサーバー、バッチが長くかかる時期など）は延ばす。遅れに早く気づきたいときは縮める（拾う間隔より短くすると、正常でも Delayed が出る）",
+      "正常に動いているのに delayed が出続けるとき（遅いサーバーで、遡及の仕事がほかの仕事の後ろで長く待つなど）は延ばす。止まったことに早く気づきたいときは縮める",
   },
   translationBacklogDelayMinutes: {
     env: "TRANSLATION_BACKLOG_DELAY_MINUTES",
@@ -355,11 +355,11 @@ export const CONFIG_VALUES = {
     unit: "minutes",
     decision: { file: "system-status.md", item: "2" },
     summary:
-      "積み残し（translation。記事の翻訳）を遅れとみなす長さ。待った長さ（いちばん古い待ちから測る）がこれを超えたら Delayed",
+      "積み残し（translation。記事の翻訳）を遅れとみなす長さ。待った長さ（いちばん古い待ちから測る）がこれを超えたら delayed",
     reason:
       "待ちが 1 回に拾える数以下で、止まらずに動いていれば待ちが超えない長さに、余裕を足した。5 分ごとに送り、バッチはふつう 1 時間以内に終わり、結果を 5 分ごとに見にいく。その合計に余裕を足した",
     whenToChange:
-      "正常に動いているのに Delayed が出続けるとき（遅いサーバー、バッチが長くかかる時期など）は延ばす。遅れに早く気づきたいときは縮める（拾う間隔より短くすると、正常でも Delayed が出る）",
+      "正常に動いているのに delayed が出続けるとき（バッチが長くかかる時期など）は延ばす。遅れに早く気づきたいときは縮める（バッチの結果を待つ長さより短くすると、正常でも delayed が出る）",
   },
   tagJudgeBacklogDelayMinutes: {
     env: "TAG_JUDGE_BACKLOG_DELAY_MINUTES",
@@ -369,11 +369,11 @@ export const CONFIG_VALUES = {
     unit: "minutes",
     decision: { file: "system-status.md", item: "2" },
     summary:
-      "積み残し（tag-judge。自動のタグ付けの判定）を遅れとみなす長さ。待った長さ（最後に進んだ時刻と起動した時刻の新しいほうから測る）がこれを超えたら Delayed",
+      "積み残し（tag-judge。自動のタグ付けの判定）を遅れとみなす長さ。待った長さ（最後に進んだ時刻と起動した時刻の新しいほうから測る）がこれを超えたら delayed",
     reason:
       "待ちが 1 回に拾える数以下で、止まらずに動いていれば待ちが超えない長さに、余裕を足した。連鎖で積むか、裏の区切り（既定で 10 分）で拾う。裏の区切りの 2 倍",
     whenToChange:
-      "正常に動いているのに Delayed が出続けるとき（遅いサーバーなど）は延ばす。BACKGROUND_INTERVAL_MINUTES を延ばしたら、延ばした分だけ合わせて延ばす。遅れに早く気づきたいときは縮める（拾う間隔より短くすると、正常でも Delayed が出る）",
+      "正常に動いているのに delayed が出続けるとき（遅いサーバーなど）は延ばす。BACKGROUND_INTERVAL_MINUTES を延ばしたら、延ばした分だけ合わせて延ばす。遅れに早く気づきたいときは縮める（拾う間隔より短くすると、正常でも delayed が出る）",
   },
   tagRejudgeBacklogDelayMinutes: {
     env: "TAG_REJUDGE_BACKLOG_DELAY_MINUTES",
@@ -383,11 +383,11 @@ export const CONFIG_VALUES = {
     unit: "minutes",
     decision: { file: "system-status.md", item: "2" },
     summary:
-      "積み残し（tag-rejudge。自動のタグ付けの判定し直し）を遅れとみなす長さ。待った長さ（いちばん古い待ちから測る）がこれを超えたら Delayed",
+      "積み残し（tag-rejudge。自動のタグ付けの判定し直し）を遅れとみなす長さ。待った長さ（いちばん古い待ちから測る）がこれを超えたら delayed",
     reason:
       "待ちが 1 回に拾える数以下で、止まらずに動いていれば待ちが超えない長さに、余裕を足した。止まった判定し直しは、位置を最後に動かしてから 10 分たってから裏の区切りで拾う。その 10 分に裏の区切りの 2 倍を足した。数人で使う規模の受信箱なら、たどり終えるのは数分で、この中に収まる",
     whenToChange:
-      "正常に動いているのに Delayed が出続けるとき（遅いサーバーなど）は延ばす。BACKGROUND_INTERVAL_MINUTES を延ばしたら、延ばした分だけ合わせて延ばす。遅れに早く気づきたいときは縮める（拾う間隔より短くすると、正常でも Delayed が出る）",
+      "正常に動いているのに delayed が出続けるとき（遅いサーバーなど）は延ばす。BACKGROUND_INTERVAL_MINUTES を延ばしたら、延ばした分だけ合わせて延ばす。遅れに早く気づきたいときは縮める（拾う間隔より短くすると、正常でも delayed が出る）",
   },
   storageMeasureBacklogDelayMinutes: {
     env: "STORAGE_MEASURE_BACKLOG_DELAY_MINUTES",
@@ -397,11 +397,11 @@ export const CONFIG_VALUES = {
     unit: "minutes",
     decision: { file: "system-status.md", item: "2" },
     summary:
-      "積み残し（storage-measure。保存容量の集計）を遅れとみなす長さ。待った長さ（最後に進んだ時刻と起動した時刻の新しいほうから測る）がこれを超えたら Delayed",
+      "積み残し（storage-measure。保存容量の集計）を遅れとみなす長さ。待った長さ（最後に進んだ時刻と起動した時刻の新しいほうから測る）がこれを超えたら delayed",
     reason:
       "待ちが 1 回に拾える数以下で、止まらずに動いていれば待ちが超えない長さに、余裕を足した。本文の大きさは取得の仕事ごとに測るので、数十のフィードを購読していれば、1 時間進まないことはない",
     whenToChange:
-      "正常に動いているのに Delayed が出続けるとき（購読が少なく取得がまばらなときなど）は延ばす。遅れに早く気づきたいときは縮める",
+      "正常に動いているのに delayed が出続けるとき（購読が少なく取得がまばらなときなど）は延ばす。止まったことに早く気づきたいときは縮める",
   },
   tagJudgePerJobCount: {
     env: "TAG_JUDGE_PER_JOB_COUNT",

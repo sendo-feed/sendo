@@ -2450,7 +2450,7 @@
               "null"
             ],
             "exclusiveMinimum": 0,
-            "description": "1 回の区切りで拾える上限。前の処理が終わったら積む（連鎖）など、1 回の上限のない仕組みは null"
+            "description": "1 回の区切りで拾える上限。1 回の上限のない仕組みと、前の版の sendo が取った標本（state が null）では null"
           },
           "waitedSince": {
             "type": [
@@ -2458,7 +2458,7 @@
               "null"
             ],
             "format": "date-time",
-            "description": "遅れを測る起点の時刻。いちばん古い待ちの時刻か、それが待ち始めを表さない仕組みでは、最後に進んだ時刻と sendo が起動した時刻の新しいほう。待ちがないか、起点が分からなければ null"
+            "description": "遅れを測る起点の時刻。待ちがないか、起点が分からないか、前の版の sendo が取った標本（state が null）では null"
           },
           "delayAfterMinutes": {
             "type": [

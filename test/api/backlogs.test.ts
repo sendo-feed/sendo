@@ -551,6 +551,30 @@ describe("積み残しの遅れの状態（docs/decisions/system-status.md の 2
     expect(rows["storage-measure"]?.state).toBe("delayed");
   });
 
+  it("自動のタグ付けの判定は、最後に進んだ時刻と起動した時刻の新しいほうから測る", async () => {
+    const platform = admin();
+    expect(
+      (await requestApp(platform, "/api/v1/tags", { method: "POST", json: { name: "Rust" } }))
+        .status,
+    ).toBe(201);
+    const feed = await subscribeFeed(platform, {});
+    const article = await seedArticle(platform, { feedId: feed.id });
+    await testDb
+      .prepare("INSERT INTO tag_judge_queue (user_id, article_id) VALUES (?, ?)")
+      .bind(TEST_USER.id, article.id)
+      .run();
+    const now = Date.now();
+    let rows = await backlogs({ startedAt: new Date(now - 19 * MINUTE) });
+    expect(rows["tag-judge"]).toMatchObject({
+      pending: 1,
+      oldestPendingAt: null,
+      waitedSince: new Date(now - 19 * MINUTE).toISOString(),
+      state: "on_schedule",
+    });
+    rows = await backlogs({ startedAt: new Date(now - 21 * MINUTE) });
+    expect(rows["tag-judge"]?.state).toBe("delayed");
+  });
+
   it("遡及は、記事の時刻が古くても、最後に進んだ時刻から測る", async () => {
     const platform = admin();
     await insertFeed(platform.db, { id: "feed", url: "https://example.com/feed", now: new Date() });

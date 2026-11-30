@@ -57,6 +57,12 @@ export interface BacklogReport {
   delayAfterMinutes: number;
 }
 
+/**
+ * 遅れを測る起点（決定の 2 の表）。oldest はいちばん古い待ちの時刻、progress は最後に進んだ時刻と sendo が
+ * 起動した時刻の新しいほう（いちばん古い待ちの時刻が、待ち始めを表さない仕組み）
+ */
+export type BacklogMeasuredFrom = "oldest" | "progress";
+
 /** 遅れの状態（決定の 2）。決めるのは system-status/backlog-state.ts の judgeBacklog */
 export const BACKLOG_STATES = ["idle", "on_schedule", "delay_expected", "delayed"] as const;
 export type BacklogState = (typeof BACKLOG_STATES)[number];
@@ -95,54 +101,67 @@ export interface BacklogInput {
  */
 export function backlogLimits(
   configValues: ConfigValues,
-): Record<BacklogName, { perRunCount: number | null; delayAfterMinutes: number }> {
+): Record<
+  BacklogName,
+  { perRunCount: number | null; delayAfterMinutes: number; measuredFrom: BacklogMeasuredFrom }
+> {
   // 定期実行が 1 回に借りる（積む）フィードの数（jobs/schedule.ts の enqueueDueFeeds）。Discord も同じ上限で積む
   const leasePerSchedule = MAX_LEASE * configValues.feedLeaseRoundsPerScheduleCount;
   return {
     "feed-fetch": {
       perRunCount: leasePerSchedule,
       delayAfterMinutes: configValues.feedFetchBacklogDelayMinutes,
+      measuredFrom: "oldest",
     },
     "discord-fetch": {
       perRunCount: leasePerSchedule,
       delayAfterMinutes: configValues.discordFetchBacklogDelayMinutes,
+      measuredFrom: "oldest",
     },
     // 連鎖で積み、残りは続きの仕事に引き継ぐ
     "article-language": {
       perRunCount: null,
       delayAfterMinutes: configValues.articleLanguageBacklogDelayMinutes,
+      measuredFrom: "oldest",
     },
     // 裏の区切りごとの索引の仕事（jobs/article-search.ts）
     "article-search": {
       perRunCount: configValues.searchIndexPerJobCount,
       delayAfterMinutes: configValues.articleSearchBacklogDelayMinutes,
+      measuredFrom: "oldest",
     },
     // 新しい記事は連鎖で積み、拾い直しは裏の区切りごとにこの数まで拾う（jobs/article-analyses.ts）
     "article-analysis": {
       perRunCount: configValues.analysisRepickPerScheduleCount,
       delayAfterMinutes: configValues.articleAnalysisBacklogDelayMinutes,
+      measuredFrom: "oldest",
     },
     "article-analysis-backfill": {
       perRunCount: null,
       delayAfterMinutes: configValues.articleAnalysisBackfillBacklogDelayMinutes,
+      measuredFrom: "progress",
     },
     // 待ちにバッチの結果を待つ記事も入るので、送る数とは比べない（決定の 2 の理由）
     translation: {
       perRunCount: null,
       delayAfterMinutes: configValues.translationBacklogDelayMinutes,
+      measuredFrom: "oldest",
     },
     "tag-judge": {
       perRunCount: null,
       delayAfterMinutes: configValues.tagJudgeBacklogDelayMinutes,
+      measuredFrom: "progress",
     },
     "tag-rejudge": {
       perRunCount: null,
       delayAfterMinutes: configValues.tagRejudgeBacklogDelayMinutes,
+      measuredFrom: "oldest",
     },
     // 取得の仕事ごとに測る
     "storage-measure": {
       perRunCount: null,
       delayAfterMinutes: configValues.storageMeasureBacklogDelayMinutes,
+      measuredFrom: "progress",
     },
   };
 }
@@ -308,7 +327,8 @@ export async function reportBacklogs(
           ? new Date(row.oldest)
           : null,
       lastProgressAt: row?.last === null || row?.last === undefined ? null : new Date(row.last),
-      ...limits[name],
+      perRunCount: limits[name].perRunCount,
+      delayAfterMinutes: limits[name].delayAfterMinutes,
     });
   }
   return reports;

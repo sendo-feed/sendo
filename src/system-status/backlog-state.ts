@@ -3,17 +3,12 @@
  * 有無から、遅れを測る起点と状態を 1 か所で決める。今の状態の API と標本は、ここの結果を使い、それぞれで
  * 決め直さない（遅れが続いたときの管理者への通知も、ここを使う）
  */
-import type { BacklogName, BacklogReport, BacklogState, BacklogStatus } from "../db/backlogs";
-
-/**
- * いちばん古い待ちの時刻が、待ち始めた時刻を表さない仕組み。最後に進んだ時刻と起動した時刻のうち新しいほうから
- * 測る（決定の 2 の表の「最後に進んだ時刻」）
- */
-const MEASURED_FROM_PROGRESS: ReadonlySet<BacklogName> = new Set([
-  "article-analysis-backfill",
-  "tag-judge",
-  "storage-measure",
-]);
+import type {
+  BacklogMeasuredFrom,
+  BacklogReport,
+  BacklogState,
+  BacklogStatus,
+} from "../db/backlogs";
 
 export interface BacklogStateInput {
   /** 値を集め始めた時刻。待った長さはここまでで測る */
@@ -22,13 +17,16 @@ export interface BacklogStateInput {
   startedAt: Date;
   /** 翻訳の API キーがあるか（なければ、翻訳の待ちを delayed にしない） */
   translationAvailable: boolean;
+  /** 遅れを測る起点（backlogLimits の measuredFrom） */
+  measuredFrom: BacklogMeasuredFrom;
 }
 
 export function judgeBacklog(report: BacklogReport, input: BacklogStateInput): BacklogStatus {
   if (report.pending === 0) return { ...report, waitedSince: null, state: "idle" };
-  const waitedSince = MEASURED_FROM_PROGRESS.has(report.name)
-    ? new Date(Math.max(report.lastProgressAt?.getTime() ?? 0, input.startedAt.getTime()))
-    : report.oldestPendingAt;
+  const waitedSince =
+    input.measuredFrom === "progress"
+      ? new Date(Math.max(report.lastProgressAt?.getTime() ?? 0, input.startedAt.getTime()))
+      : report.oldestPendingAt;
   // 境界のちょうどは遅れにしない（超えたときだけ）
   const delayed =
     waitedSince !== null &&

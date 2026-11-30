@@ -136,6 +136,14 @@ const BacklogSchema = z
 const SampleBacklogSchema = z
   .object({
     ...backlogReportFields,
+    perRunCount: backlogReportFields.perRunCount.openapi({
+      description:
+        "1 回の区切りで拾える上限。1 回の上限のない仕組みと、前の版の sendo が取った標本（state が null）では null",
+    }),
+    waitedSince: backlogReportFields.waitedSince.openapi({
+      description:
+        "遅れを測る起点の時刻。待ちがないか、起点が分からないか、前の版の sendo が取った標本（state が null）では null",
+    }),
     delayAfterMinutes: z
       .int()
       .positive()

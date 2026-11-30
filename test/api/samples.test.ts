@@ -343,6 +343,20 @@ describe("標本の API（docs/decisions/system-status.md の 6）", () => {
       delayAfterMinutes: 60,
       state: "delayed",
     });
+    // 遅れとみなす長さをあとで変えても、取ったときの値と状態を返す（今の値で決め直さない）
+    const { platform: changed } = admin({
+      startedAt,
+      configValues: { ...defaultConfigValues(), storageMeasureBacklogDelayMinutes: 120 },
+    });
+    const again = await read(
+      changed,
+      `?since=${new Date(old).toISOString()}&until=${new Date(SLOT.getTime() + MINUTE).toISOString()}`,
+    );
+    expect(
+      ((again.body.samples[1]?.backlogs ?? []) as { name: string }[]).find(
+        (row) => row.name === "storage-measure",
+      ),
+    ).toMatchObject({ delayAfterMinutes: 60, state: "delayed" });
     await testDb.exec("DELETE FROM content_sizes");
   });
 

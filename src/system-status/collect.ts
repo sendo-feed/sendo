@@ -2,7 +2,7 @@
  * 裏の仕事の実行状況のうち、重い読み取りで集める値（docs/decisions/system-status.md の 2、3、6）。
  * 今の状態の API が使い、標本も同じものを集める
  */
-import { type BacklogStatus, reportBacklogs } from "../db/backlogs";
+import { type BacklogStatus, backlogLimits, reportBacklogs } from "../db/backlogs";
 import { countJobQueue, type JobQueueTypeCounts, readDatabaseBytes } from "../db/system-status";
 import { REPICK_WINDOW_MS } from "../jobs/article-analyses";
 import type { Platform } from "../platform";
@@ -45,11 +45,13 @@ export async function collectHeavyStatus(
     analysisWindowMs: REPICK_WINDOW_MS,
     configValues: platform.configValues,
   });
+  const limits = backlogLimits(platform.configValues);
   const backlogs = reports.map((report) =>
     judgeBacklog(report, {
       at,
       startedAt: platform.startedAt,
       translationAvailable: platform.translator !== undefined,
+      measuredFrom: limits[report.name].measuredFrom,
     }),
   );
   const jobQueue = await countJobQueue(platform.heavyRead, at);

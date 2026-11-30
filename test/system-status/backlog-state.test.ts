@@ -19,12 +19,17 @@ describe("judgeBacklog", () => {
 
   it("いちばん古い待ちから測る仕組みで、待ちの時刻が空なら delayed にしない", () => {
     expect(
-      judgeBacklog(report, { at, startedAt: new Date(0), translationAvailable: true }),
+      judgeBacklog(report, {
+        at,
+        startedAt: new Date(0),
+        translationAvailable: true,
+        measuredFrom: "oldest",
+      }),
     ).toMatchObject({ waitedSince: null, state: "on_schedule" });
     expect(
       judgeBacklog(
         { ...report, perRunCount: 2 },
-        { at, startedAt: new Date(0), translationAvailable: true },
+        { at, startedAt: new Date(0), translationAvailable: true, measuredFrom: "oldest" },
       ),
     ).toMatchObject({ waitedSince: null, state: "delay_expected" });
   });
