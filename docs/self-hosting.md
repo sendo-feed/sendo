@@ -76,8 +76,6 @@ docker compose pull && docker compose up -d
 
 自動で追いつかせたいときは、更新のスクリプトの例（[examples/auto-update](../examples/auto-update/README.md)）を cron などで動かします。上流の `main` の最新のコミットで CI が通っているときだけ、sendo を上げる前にデータのバックアップを取り、sendo のあとに sendo-reader を上げます。新しい sendo が healthy にならなければ、前のイメージとバックアップに戻します（[決定](decisions/container.md)の 13）。使うときは、手で `docker compose pull` しないでください。
 
-すでに設置した `compose.yaml` を使う場合は、[最新版の compose.yaml](../compose.yaml) の `reader.environment` にある `X_EMBED_ORIGIN` の指定を手元のファイルに取り込んでから、`docker compose up -d` を実行します。
-
 ## 設定の一覧
 
 設定（`.env`）を変えたら、`docker compose up -d` でコンテナを作り直すと効きます。入れなければ、既定で動きます。
@@ -94,7 +92,7 @@ docker compose pull && docker compose up -d
 | `JOB_RUN_RETENTION_DAYS` | 7 | 仕事の実行の記録を残す日数（1〜30）。[裏の仕事の実行状況](#裏の仕事の実行状況) |
 | `SYSTEM_SAMPLE_RETENTION_DAYS` | 30 | 裏の仕組みの標本を残す日数（1〜90）。[裏の仕事の実行状況](#裏の仕事の実行状況) |
 | `DISCORD_CLIENT_ID`、`DISCORD_CLIENT_SECRET`、`DISCORD_BOT_TOKEN` | なし | Discord の購読。[Discord のチャンネルを購読する](#discord-のチャンネルを購読する) |
-| `VAPID_SUBJECT` | なし | Web Push（ベルの通知を端末に送る）の送り手の連絡先。`mailto:` か `https:` の URL で、VAPID の `sub` に入れる。`READER_URL` とそろわないと、Web Push は使えない（[決定](decisions/web-push.md)の 2、3） |
+| `VAPID_SUBJECT` | なし | Web Push（ベルの通知を端末に送る）の送り手の連絡先。`mailto:` か `https:` の URL で、VAPID の `sub` に入れる。`READER_URL` とそろわないと、Web Push は使えない（[決定](decisions/web-push.md)の 2、3）。[ベルの通知を端末に送る](#ベルの通知を端末に送るweb-push) |
 | `ANTHROPIC_API_KEY` | なし | Claude API のキー。入れると、日本語以外の記事を Claude API で日本語に訳す。空なら翻訳は動かず、記事を外へ送らない。[記事を日本語に訳す](#記事を日本語に訳すclaude-api) |
 | `TRANSLATION_MODEL` | `sonnet` | 通常の段階（その場の翻訳と、送る本文が閾値より短い自動の翻訳）のモデル。系列の名前（`sonnet` ／ `haiku` ／ `opus`。Models API でその系列の最新を選び、1 日 1 回選び直す）か、`claude-` で始まるモデルの ID（固定する）。[モデルと思考量](#モデルと思考量) |
 | `TRANSLATION_EFFORT` | `medium` | 通常の段階の思考量（`low` ／ `medium` ／ `high` ／ `xhigh` ／ `max`） |
@@ -118,7 +116,7 @@ docker compose pull && docker compose up -d
 
 ブラウザ（sendo-reader）からは、Google でログインしてセッションのクッキーで使います。設定しなければ、ブラウザのログインは使えず、アクセストークンだけで使います。
 
-1. [Google Cloud のコンソール](https://console.cloud.google.com/apis/credentials)で OAuth クライアント（種類は「ウェブ アプリケーション」）を作る。「承認済みのリダイレクト URI」には、ブラウザから見た `<オリジン>/api/v1/auth/google/callback` を登録する（手元の sendo-reader なら `http://localhost:5173/api/v1/auth/google/callback`、本番なら sendo-reader のオリジン）
+1. [Google Cloud のコンソール](https://console.cloud.google.com/apis/credentials)で OAuth クライアント（種類は「ウェブ アプリケーション」）を作る。「承認済みのリダイレクト URI」には、ブラウザから見た `<オリジン>/api/v1/auth/google/callback` を登録する（本番なら sendo-reader のオリジン。compose を自分の PC で動かすなら `http://localhost:8080/api/v1/auth/google/callback`。`pnpm dev` で開発するときの手元の sendo-reader なら `http://localhost:5173/api/v1/auth/google/callback`）
 2. `.env` に、`ALLOWED_EMAILS`（ユーザーになれるメール）、`GOOGLE_CLIENT_ID`、`GOOGLE_CLIENT_SECRET` を書く
 
 許可したメールの人が初めてログインすると、ユーザーを作ります。同じメールのユーザー（`token:create` で作った人など）がいれば、そのユーザーに結び付けます。
@@ -167,7 +165,7 @@ Anthropic に送るのは、訳す文（タイトル、要約、本文の文字�
 
 ## AI エージェントから OAuth でつなぐ（MCP）
 
-Claude.ai や ChatGPT のコネクタから `/mcp` に OAuth でつなぐには、Sendo が OAuth の認可サーバーになり、許可の画面を sendo-reader に置きます（[決定](decisions/mcp.md)の 3〜7）。使うには、`.env` に 2 つのオリジンを入れます（2 つともなければ OAuth は使えません）。compose.yaml で sendo-reader と並べるなら、2 つとも sendo-reader のオリジンにします（[設置する](#設置する)）。手元では、`PUBLIC_URL=http://localhost:8787`、`READER_URL=http://localhost:5173` のように入れます。
+Claude.ai や ChatGPT のコネクタから `/mcp` に OAuth でつなぐには、Sendo が OAuth の認可サーバーになり、許可の画面を sendo-reader に置きます（[決定](decisions/mcp.md)の 3〜7）。使うには、`.env` に 2 つのオリジンを入れます（2 つともなければ OAuth は使えません）。compose.yaml で sendo-reader と並べるなら、2 つとも sendo-reader のオリジンにします（[設置する](#設置する)）。`pnpm dev` で開発するときは、`PUBLIC_URL=http://localhost:8787`、`READER_URL=http://localhost:5173` のように入れます。
 
 | 名前 | 入れるもの |
 |---|---|
@@ -187,6 +185,7 @@ Claude.ai や ChatGPT のコネクタから `/mcp` に OAuth でつなぐには�
 1. 隔離フレームのためのホスト名を 1 つ用意します（例：`x-embed.example.net`）。sendo-reader と違うホスト名にし、できれば sendo-reader と別のドメイン（登録できるドメインが違うもの）にします。同じドメインの下に置くと、ブラウザーが sendo-reader と同じプロセスで動かすことがあり、そのドメインも X に伝わります
 2. そのホスト名も、手前のリバースプロキシで sendo-reader のコンテナに向けます（sendo-reader のホスト名と、隔離フレームのホスト名の 2 つが、同じコンテナに届くようにします。`Host` のヘッダーは書き換えずに渡します）
 3. `.env` に `X_EMBED_ORIGIN=https://x-embed.example.net` を書いて、`docker compose up -d` で作り直します。形が合わない値（`https` でない、パスがある、など）では、理由を出して sendo-reader が起動しません
+   - すでに設置した `compose.yaml` を使う場合は、[最新版の compose.yaml](../compose.yaml) の `reader.environment` にある `X_EMBED_ORIGIN` の指定を手元のファイルに取り込んでから、`docker compose up -d` を実行します。取り込まないと、値が sendo-reader に渡らず、X の投稿は引用のまま出ます
 
 読者には、新しい版への切り替えと同じ時点で届きます（画面が前に出たとき、または開いたままなら 1 時間以内に確かめ、画面が裏にある間か、次に前に出たときに切り替わります）。
 
