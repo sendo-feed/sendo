@@ -7,7 +7,14 @@ import { runFetchFeed } from "../../src/jobs/fetch-feed";
 import type { Job } from "../../src/jobs/job";
 import type { LanguageDetectionResult, PageContentExtractor, Platform } from "../../src/platform";
 import { testDb } from "../db";
-import { createTestPlatform, createUser, fakeFetch, requestApp, subscribeFeed } from "../helpers";
+import {
+  createTestPlatform,
+  createUser,
+  fakeFetch,
+  requestApp,
+  subscribeFeed,
+  withStorageLimitBytes,
+} from "../helpers";
 
 /*
  * 記事を取り込んだとき、ページを抜き終えたときに、その記事の言語の判定を積む
@@ -314,7 +321,7 @@ describe("重なりと容量", () => {
 
   it("容量の上限で保存できなければ、続きを積まず、定期実行の仕事で入る", async () => {
     const t = await twentySources();
-    await runJob({ ...t.platform, retentionConfig: { maxBytes: 0 } }, t.first);
+    await runJob(withStorageLimitBytes(t.platform, 0), t.first);
     expect(t.enqueued).toEqual([]);
     expect(await getArticleLanguage(t.platform.db, t.ids[0] ?? "", "feed")).toBeUndefined();
 

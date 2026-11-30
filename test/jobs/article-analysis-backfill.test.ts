@@ -8,7 +8,12 @@ import type { Job } from "../../src/jobs/job";
 import { runScheduled } from "../../src/jobs/schedule";
 import type { Platform } from "../../src/platform";
 import { testDb } from "../db";
-import { createTestPlatform, fakeArticleAnalysis, statementHook } from "../helpers";
+import {
+  createTestPlatform,
+  fakeArticleAnalysis,
+  setStorageLimitBytes,
+  statementHook,
+} from "../helpers";
 
 /*
  * 記事の解析の遡及と拾い直し（docs/decisions/article-analysis.md の 2、4）。本番と同じく、定期実行
@@ -228,7 +233,7 @@ describe("遡及", () => {
         .first<number>("bytes")) ?? 0;
     onTestFinished(() => testDb.exec(`UPDATE storage_usage SET bytes = ${saved} WHERE id = 1`));
     const total = 256 + 1024 + 128 + 4 + 4;
-    platform.retentionConfig = { maxBytes: 10_000 };
+    setStorageLimitBytes(platform, 10_000);
     // 1 件目を書いたあとがちょうど 80%（書ける）、2 件目は超える
     await testDb.exec(`UPDATE storage_usage SET bytes = ${8_000 - total} WHERE id = 1`);
     await runJob(platform, BACKFILL);
@@ -242,7 +247,7 @@ describe("遡及", () => {
     expect(enqueued).toEqual([]);
 
     await testDb.exec(`UPDATE storage_usage SET bytes = ${saved} WHERE id = 1`);
-    platform.retentionConfig = { maxBytes: 268435456 };
+    setStorageLimitBytes(platform, 268435456);
     await runJob(platform, BACKFILL);
     expect((await analyzedIds()).sort()).toEqual([...ids].sort());
     expect(await readBackfill(platform.db)).toMatchObject({ finished: true });
@@ -444,7 +449,7 @@ describe("拾い直し", () => {
         .first<number>("bytes")) ?? 0;
     onTestFinished(() => testDb.exec(`UPDATE storage_usage SET bytes = ${saved} WHERE id = 1`));
     const total = 256 + 1024 + 128 + 4 + 4;
-    platform.retentionConfig = { maxBytes: 10_000 };
+    setStorageLimitBytes(platform, 10_000);
     await testDb.exec(`UPDATE storage_usage SET bytes = ${8_000 - total + 1} WHERE id = 1`);
     await runJob(platform, { type: "analyze-articles", articleIds: [a], background: true });
     expect(await analyzedIds()).toEqual([]);

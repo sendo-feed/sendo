@@ -34,7 +34,7 @@ export type PageContentResult = { status: "ok"; html: string } | { status: "unav
 
 type PageContentPlatform = Pick<
   Platform,
-  "db" | "fetch" | "now" | "retentionConfig" | "jobs" | "translator"
+  "db" | "fetch" | "now" | "configValues" | "jobs" | "translator"
 >;
 
 /**

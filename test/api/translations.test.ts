@@ -16,6 +16,7 @@ import type { Job } from "../../src/jobs/job";
 import { runScheduled } from "../../src/jobs/schedule";
 import type { LanguageDetectionResult, Platform } from "../../src/platform";
 import { readTranslationConfig, type TranslationEnvName } from "../../src/platform/config";
+import { readConfigValues } from "../../src/platform/node";
 import {
   createClaudeTranslator,
   DEFAULT_FAMILY_MODELS,
@@ -35,6 +36,7 @@ import {
   statementHook,
   subscribeFeed,
   TEST_USER,
+  withStorageLimitBytes,
 } from "../helpers";
 
 /**
@@ -349,7 +351,7 @@ async function setup(
     /** 英語の項目の本文（content:encoded） */
     body?: string;
     /** 翻訳の設定の環境変数（ANTHROPIC_API_KEY のほか） */
-    env?: Partial<Record<TranslationEnvName, string>>;
+    env?: TranslationEnv;
     /** Models API の最初の答え */
     models?: () => Response;
     /** 英語の項目をこれだけ足す（guid は en-0、en-1…） */
@@ -523,9 +525,18 @@ async function articleId(platform: Platform, guid: string): Promise<string> {
   return row.id;
 }
 
+/** 翻訳の設定の環境変数（数の長文の閾値は、設定できる値の一覧から読む） */
+type TranslationEnv = Partial<
+  Record<TranslationEnvName | "TRANSLATION_LONG_THRESHOLD_CHARS", string>
+>;
+
 /** 環境変数から翻訳の設定を読む（本番の platform/node と同じ道） */
-function translationConfig(env: Partial<Record<TranslationEnvName, string>> = {}) {
-  const config = readTranslationConfig({ ANTHROPIC_API_KEY: "sk-test-secret", ...env });
+function translationConfig(env: TranslationEnv = {}) {
+  const settings = { ANTHROPIC_API_KEY: "sk-test-secret", ...env };
+  const config = readTranslationConfig(
+    settings,
+    readConfigValues(settings).translationLongThresholdChars,
+  );
   if (config === undefined) throw new Error("no translation config");
   return config;
 }
@@ -805,7 +816,7 @@ describe("保存された訳文の本文断片のログ", () => {
     s.batches.transform = ({ id, text }) => (id === "b1" ? "訳".repeat(5000) : text);
     const info = vi.spyOn(console, "info").mockImplementation(() => {});
     const usage = await readStorageUsage(s.platform.db);
-    await maintain({ ...s.platform, retentionConfig: { maxBytes: usage.bytes + 2000 } });
+    await maintain(withStorageLimitBytes(s.platform, usage.bytes + 2000));
     expect(await translationOf(s.platform, id)).toMatchObject({
       status: "queued",
       batchId: batch.id,
@@ -929,9 +940,7 @@ describe("バッチの本文補完の上限と再開（docs/decisions/translatio
       });
       const usage = await readStorageUsage(s.platform.db);
       await maintain(
-        length === 5000
-          ? { ...s.platform, retentionConfig: { maxBytes: usage.bytes + 2000 } }
-          : s.platform,
+        length === 5000 ? withStorageLimitBytes(s.platform, usage.bytes + 2000) : s.platform,
       );
       expect(s.claude).toHaveLength(1);
       expect(await translationOf(s.platform, id)).toMatchObject({
@@ -956,7 +965,7 @@ describe("バッチの本文補完の上限と再開（docs/decisions/translatio
     const { id, batch } = await endBatch(s);
     s.replies.push({ transform: () => "容量が戻ってから補った。" });
     const usage = await readStorageUsage(s.platform.db);
-    await maintain({ ...s.platform, retentionConfig: { maxBytes: usage.bytes } });
+    await maintain(withStorageLimitBytes(s.platform, usage.bytes));
     expect(s.claude).toHaveLength(0);
     expect(await translationOf(s.platform, id)).toMatchObject({
       status: "queued",
@@ -967,7 +976,7 @@ describe("バッチの本文補完の上限と再開（docs/decisions/translatio
     const estimatedBytes =
       encoder.encode(`${JA_TITLE}${JA_SUMMARY}claude-sonnet-5-5${original}`).length +
       encoder.encode(original.slice(3, -4)).length * 2;
-    await maintain({ ...s.platform, retentionConfig: { maxBytes: usage.bytes + estimatedBytes } });
+    await maintain(withStorageLimitBytes(s.platform, usage.bytes + estimatedBytes));
     expect(s.claude).toHaveLength(1);
     expect(await translationOf(s.platform, id)).toMatchObject({
       status: "translated",
@@ -1610,7 +1619,7 @@ describe("置き場と容量（docs/decisions/translation.md の 12）", () => {
     const id = await articleId(s.platform, "en");
     expect((await request(s, id)).response.status).toBe(202);
     const usage = await readStorageUsage(s.platform.db);
-    const platform = { ...s.platform, retentionConfig: { maxBytes: usage.bytes + 100 } };
+    const platform = withStorageLimitBytes(s.platform, usage.bytes + 100);
     const job = s.enqueued.find((j) => j.type === "translate-article");
     if (!job) throw new Error("no job");
     await runJob(platform, job);
@@ -1625,7 +1634,7 @@ describe("置き場と容量（docs/decisions/translation.md の 12）", () => {
     await request(s, id);
     // 見積もり（入力の倍）には収まるが、受け取った訳文は収まらない上限にする
     const usage = await readStorageUsage(s.platform.db);
-    const platform = { ...s.platform, retentionConfig: { maxBytes: usage.bytes + 2000 } };
+    const platform = withStorageLimitBytes(s.platform, usage.bytes + 2000);
     s.replies.push({ text: translated([{ id: "title", text: "訳".repeat(5000) }]) });
     const job = s.enqueued.find((j) => j.type === "translate-article");
     if (!job) throw new Error("no job");
@@ -2202,7 +2211,7 @@ describe("本文を訳す（docs/decisions/translation.md の 3、10、13）", (
     await request(s, id);
     // 見積もり（送る文の倍と本文の HTML）には収まるが、受け取った本文は収まらない上限にする
     const usage = await readStorageUsage(s.platform.db);
-    const platform = { ...s.platform, retentionConfig: { maxBytes: usage.bytes + 4000 } };
+    const platform = withStorageLimitBytes(s.platform, usage.bytes + 4000);
     s.replies.push({
       transform: (segment) => (segment.id.startsWith("b") ? "訳".repeat(5000) : prefix(segment)),
     });
@@ -2625,6 +2634,7 @@ describe("段階ごとのモデルと思考量（docs/decisions/translation.md �
   it("送る本文がちょうど閾値の記事は長文、1 文字少なければ通常。閾値は TRANSLATION_LONG_THRESHOLD_CHARS で変えられる", async () => {
     for (const [env, chars, model] of [
       [{}, 2999, "claude-sonnet-5-5"],
+      [{}, 3000, "claude-haiku-5-5"],
       [{ TRANSLATION_LONG_THRESHOLD_CHARS: "2999" }, 2999, "claude-haiku-5-5"],
       [{ TRANSLATION_LONG_THRESHOLD_CHARS: "3001" }, 3000, "claude-sonnet-5-5"],
     ] as const) {
@@ -3127,7 +3137,7 @@ describe("バッチで訳す（docs/decisions/translation.md の 4）", () => {
     const en = await articleId(s.platform, "en");
     await decideTranslations(s.platform.db);
     const usage = await readStorageUsage(s.platform.db);
-    const full = { ...s.platform, retentionConfig: { maxBytes: usage.bytes + 100 } };
+    const full = withStorageLimitBytes(s.platform, usage.bytes + 100);
     await maintainWith(full);
     expect(s.batches.list).toHaveLength(0);
     expect(await translationOf(s.platform, en)).toMatchObject({ status: "queued", batchKey: null });
@@ -3138,7 +3148,7 @@ describe("バッチで訳す（docs/decisions/translation.md の 4）", () => {
     // 見積もりには収まるが、受け取った訳文は収まらない
     s.batches.transform = (segment) => (segment.id === "title" ? "訳".repeat(5000) : undefined);
     const now = await readStorageUsage(s.platform.db);
-    await maintainWith({ ...s.platform, retentionConfig: { maxBytes: now.bytes + 2000 } });
+    await maintainWith(withStorageLimitBytes(s.platform, now.bytes + 2000));
     expect(await translationOf(s.platform, en)).toMatchObject({
       status: "queued",
       title: null,
@@ -3890,7 +3900,7 @@ describe("Opus で訳し直す（docs/decisions/translation.md の 6、9、13）
     const usage = await readStorageUsage(s.platform.db);
     const job = s.enqueued.find((j) => j.type === "translate-article");
     if (!job) throw new Error("no job");
-    await runJob({ ...s.platform, retentionConfig: { maxBytes: usage.bytes + 100 } }, job);
+    await runJob(withStorageLimitBytes(s.platform, usage.bytes + 100), job);
     expect(s.claude).toHaveLength(0);
     expect(await translationOf(s.platform, id)).toMatchObject({
       status: "translated",
@@ -3904,7 +3914,7 @@ describe("Opus で訳し直す（docs/decisions/translation.md の 6、9、13）
     if (!next) throw new Error("no job");
     // 見積もり（入力の倍）には収まるが、受け取った訳文は収まらない上限にする
     s.replies.push({ text: translated([{ id: "title", text: "訳".repeat(5000) }]) });
-    await runJob({ ...s.platform, retentionConfig: { maxBytes: usage.bytes + 2000 } }, next);
+    await runJob(withStorageLimitBytes(s.platform, usage.bytes + 2000), next);
     expect(s.claude).toHaveLength(1);
     expect(await translationOf(s.platform, id)).toMatchObject({
       status: "translated",
@@ -4605,7 +4615,7 @@ describe("同じ元記事の訳を写す（docs/decisions/translation.md の 16�
     if (batch) batch.ended = true;
 
     const usage = await readStorageUsage(s.platform.db);
-    const tight = { ...s.platform, retentionConfig: { maxBytes: usage.bytes + 100 } };
+    const tight = withStorageLimitBytes(s.platform, usage.bytes + 100);
     await maintain(tight);
     expect(await translationOf(s.platform, third)).toMatchObject({
       status: "queued",
@@ -4924,7 +4934,7 @@ describe("同じ元記事の訳を写す（docs/decisions/translation.md の 16�
     if (!job) throw new Error("no job");
     const usage = await readStorageUsage(s.platform.db);
     await configureStorage(s.platform.db, usage.bytes + 100);
-    await runJob({ ...s.platform, retentionConfig: { maxBytes: usage.bytes + 100 } }, job);
+    await runJob(withStorageLimitBytes(s.platform, usage.bytes + 100), job);
     expect(s.claude).toHaveLength(0);
     expect(await translationOf(s.platform, third)).toMatchObject({
       status: "untranslated",
@@ -4941,7 +4951,7 @@ describe("同じ元記事の訳を写す（docs/decisions/translation.md の 16�
     if (!job) throw new Error("no job");
     // 送る要約の分は収まるが、写す本文の分は収まらない上限
     const usage = await readStorageUsage(s.platform.db);
-    await runJob({ ...s.platform, retentionConfig: { maxBytes: usage.bytes + 600 } }, job);
+    await runJob(withStorageLimitBytes(s.platform, usage.bytes + 600), job);
     expect(s.claude).toHaveLength(0);
     expect(await translationOf(s.platform, second)).toMatchObject({ status: "untranslated" });
   });
@@ -5687,7 +5697,7 @@ describe("訳せなかった理由（docs/decisions/translation.md の 17）", (
       const s = await setup();
       const id = await onDemand(s);
       const usage = await readStorageUsage(s.platform.db);
-      await runJob({ ...s.platform, retentionConfig: { maxBytes: usage.bytes } }, job(s));
+      await runJob(withStorageLimitBytes(s.platform, usage.bytes), job(s));
       expect(s.claude).toHaveLength(0);
       expect(await reasonOf(s, id)).toEqual(reason("untranslated", "failed", null, "on_demand"));
     }
@@ -5708,7 +5718,7 @@ describe("訳せなかった理由（docs/decisions/translation.md の 17）", (
     await maintain(s.platform);
     endBatch(s, 0, { [en]: refusedInBatch(cyber) });
     const usage = await readStorageUsage(s.platform.db);
-    await maintain({ ...s.platform, retentionConfig: { maxBytes: usage.bytes } });
+    await maintain(withStorageLimitBytes(s.platform, usage.bytes));
     expect(await reasonOf(s, en)).toEqual(reason("untranslated", "refused", "cyber", "batch"));
   });
 
@@ -5913,7 +5923,7 @@ describe("訳したときの条件（docs/decisions/translation.md の 9、18）
   }
 
   /** 設定を変えた翻訳で動く sendo（送ってから結果が返るまでに設定を変える） */
-  const withEnv = (s: Setup, env: Partial<Record<TranslationEnvName, string>>): Platform => ({
+  const withEnv = (s: Setup, env: TranslationEnv): Platform => ({
     ...s.platform,
     translator: createClaudeTranslator({
       ...translationConfig(env),

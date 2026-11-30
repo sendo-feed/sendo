@@ -10,6 +10,7 @@ import {
   STALLED_FETCH_INTERVAL_MS,
 } from "../../src/jobs/fetch-interval";
 import type { Platform } from "../../src/platform";
+import { defaultConfigValues } from "../../src/platform/resolve-config-values";
 import { PNG } from "../fixtures/images";
 import { createTestPlatform, fakeFetch, uniqueUrl } from "../helpers";
 
@@ -32,7 +33,7 @@ async function setup(respond: Parameters<typeof fakeFetch>[0]) {
   const { platform } = createTestPlatform({
     fetch: fake.fetch,
     now: () => NOW,
-    fetchConfig: { intervalMs: INTERVAL_MS },
+    configValues: defaultConfigValues({ fetchIntervalMinutes: INTERVAL_MS / 60_000 }),
   });
   const { feed } = await insertFeed(platform.db, {
     id: crypto.randomUUID(),
@@ -240,7 +241,13 @@ describe("runFetchFeed", () => {
     const twoDays = 2 * 24 * 60 * 60 * 1000;
     const { platform, feed } = await setup(() => new Response("oops", { status: 500 }));
 
-    await runFetchFeed({ ...platform, fetchConfig: { intervalMs: twoDays } }, feed.id);
+    await runFetchFeed(
+      {
+        ...platform,
+        configValues: { ...platform.configValues, fetchIntervalMinutes: twoDays / 60_000 },
+      },
+      feed.id,
+    );
 
     expect((await getFeed(platform.db, feed.id))?.nextFetchAt).toEqual(
       new Date(NOW.getTime() + twoDays),
@@ -560,7 +567,7 @@ describe("runFetchFeed の取得の間隔（docs/decisions/jobs.md の 7）", ()
     const { platform } = createTestPlatform({
       fetch: fake.fetch,
       now: () => now,
-      fetchConfig: { intervalMs: INTERVAL_MS },
+      configValues: defaultConfigValues({ fetchIntervalMinutes: INTERVAL_MS / 60_000 }),
     });
     const { feed } = await insertFeed(platform.db, {
       id: crypto.randomUUID(),
@@ -652,7 +659,7 @@ describe("記事の出る時刻の癖（docs/decisions/jobs.md の 11）", () =>
     const { platform } = createTestPlatform({
       fetch: fakeFetch(() => new Response(null, { status: 304 })).fetch,
       now: () => NOW,
-      fetchConfig: { intervalMs: INTERVAL_MS },
+      configValues: defaultConfigValues({ fetchIntervalMinutes: INTERVAL_MS / 60_000 }),
     });
     // 40 日前に登録し、1〜28 日前の 07:00 UTC に毎日 1 件
     const { feed } = await insertFeed(platform.db, {

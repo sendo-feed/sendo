@@ -5,6 +5,7 @@ import { runJob } from "../../src/jobs";
 import { type Job, jobSchema } from "../../src/jobs/job";
 import type { LanguageDetectionResult, PageContentExtractor, Platform } from "../../src/platform";
 import { readTranslationConfig, type TranslationConfig } from "../../src/platform/config";
+import { defaultConfigValues } from "../../src/platform/resolve-config-values";
 import { createClaudeTranslator } from "../../src/translation/claude";
 import { testDb } from "../db";
 import {
@@ -95,7 +96,10 @@ async function setUp(
     }),
     ...(options.translator !== false && {
       translator: createClaudeTranslator({
-        ...(readTranslationConfig({ ANTHROPIC_API_KEY: "sk-test-secret" }) as TranslationConfig),
+        ...(readTranslationConfig(
+          { ANTHROPIC_API_KEY: "sk-test-secret" },
+          defaultConfigValues().translationLongThresholdChars,
+        ) as TranslationConfig),
         fetch: fetched.fetch,
         now: () => new Date(),
       }),

@@ -1,91 +1,16 @@
 import { DISCORD_CALLBACK_PATH } from "../discord/client";
 /**
- * 設定を読む（docs/decisions/container.md の 11）。環境変数から、値の入っているものだけを渡す。
+ * 数でない設定を読む（docs/decisions/container.md の 11）。環境変数から、値の入っているものだけを渡す。
+ * 数の値は、設定できる値の一覧（config-values.ts）から resolve-config-values.ts で求める
  */
 import {
   type AuthConfig,
-  DEFAULT_FETCH_INTERVAL_MINUTES,
-  DEFAULT_JOB_RUN_RETENTION_DAYS,
-  DEFAULT_SAMPLE_RETENTION_DAYS,
-  DEFAULT_STORAGE_LIMIT_MIB,
   type DiscordConfig,
-  type FetchConfig,
-  MAX_JOB_RUN_RETENTION_DAYS,
-  MAX_SAMPLE_RETENTION_DAYS,
-  MIN_FETCH_INTERVAL_MINUTES,
   type OAuthServerConfig,
   type PushConfig,
   parseEmailList,
-  parseFetchIntervalMinutes,
-  parseJobRunRetentionDays,
   parseOrigin,
-  parseSampleRetentionDays,
-  parseStorageLimitMiB,
-  type RetentionConfig,
-  type SystemStatusConfig,
 } from ".";
-
-/**
- * 取得の設定を読む（docs/decisions/jobs.md の 6）。なければ既定。形が正しくなければ、
- * エラーをログに出して既定を使う
- */
-export function readFetchConfig(env: { FETCH_INTERVAL_MINUTES?: string }): FetchConfig {
-  let minutes = DEFAULT_FETCH_INTERVAL_MINUTES;
-  try {
-    minutes = parseFetchIntervalMinutes(env.FETCH_INTERVAL_MINUTES) ?? minutes;
-  } catch (error) {
-    console.error(
-      `FETCH_INTERVAL_MINUTES must be an integer of at least ${MIN_FETCH_INTERVAL_MINUTES}; using ${minutes}`,
-      error,
-    );
-  }
-  return { intervalMs: minutes * 60 * 1000 };
-}
-
-/**
- * 古い記事の片付けの設定を読む（docs/decisions/retention.md の 1）。読み方は readFetchConfig と同じ
- */
-export function readRetentionConfig(env: {
-  STORAGE_LIMIT_MIB?: string;
-  ARTICLE_RETENTION_DAYS?: string;
-}): RetentionConfig {
-  if (env.ARTICLE_RETENTION_DAYS?.trim()) {
-    console.warn("ARTICLE_RETENTION_DAYS is no longer used; set STORAGE_LIMIT_MIB instead");
-  }
-  const mib = parseStorageLimitMiB(env.STORAGE_LIMIT_MIB) ?? DEFAULT_STORAGE_LIMIT_MIB;
-  return { maxBytes: mib * 1024 * 1024 };
-}
-
-/**
- * 裏の仕事の実行状況の設定を読む（docs/decisions/system-status.md の 4）。ないか空なら既定。形が正しく
- * ないか範囲の外なら、エラーをログに出して既定を使う（見るための記録の設定で、本体を止めない）
- */
-export function readSystemStatusConfig(env: {
-  JOB_RUN_RETENTION_DAYS?: string;
-  SYSTEM_SAMPLE_RETENTION_DAYS?: string;
-}): SystemStatusConfig {
-  let jobRunRetentionDays = DEFAULT_JOB_RUN_RETENTION_DAYS;
-  try {
-    jobRunRetentionDays =
-      parseJobRunRetentionDays(env.JOB_RUN_RETENTION_DAYS) ?? jobRunRetentionDays;
-  } catch (error) {
-    console.error(
-      `JOB_RUN_RETENTION_DAYS must be an integer from 1 to ${MAX_JOB_RUN_RETENTION_DAYS}; using ${jobRunRetentionDays}`,
-      error,
-    );
-  }
-  let sampleRetentionDays = DEFAULT_SAMPLE_RETENTION_DAYS;
-  try {
-    sampleRetentionDays =
-      parseSampleRetentionDays(env.SYSTEM_SAMPLE_RETENTION_DAYS) ?? sampleRetentionDays;
-  } catch (error) {
-    console.error(
-      `SYSTEM_SAMPLE_RETENTION_DAYS must be an integer from 1 to ${MAX_SAMPLE_RETENTION_DAYS}; using ${sampleRetentionDays}`,
-      error,
-    );
-  }
-  return { jobRunRetentionDays, sampleRetentionDays };
-}
 
 /** 認証の設定に使う名前 */
 export type AuthEnvName =
@@ -165,27 +90,26 @@ export const DEFAULT_TRANSLATION_TIERS: Readonly<
   quality: { model: { family: "opus" }, effort: "medium" },
 };
 
-/** 長文の閾値の既定と範囲（同じく 9） */
-export const DEFAULT_LONG_THRESHOLD_CHARS = 3_000;
-export const MAX_LONG_THRESHOLD_CHARS = 60_000;
-
 export type TranslationEnvName =
   | "ANTHROPIC_API_KEY"
   | "TRANSLATION_MODEL"
   | "TRANSLATION_EFFORT"
   | "TRANSLATION_LONG_MODEL"
   | "TRANSLATION_LONG_EFFORT"
-  | "TRANSLATION_LONG_THRESHOLD_CHARS"
   | "RETRANSLATION_MODEL"
   | "RETRANSLATION_EFFORT";
 
 /**
  * 記事の翻訳の設定を読む（docs/decisions/translation.md の 9、15）。API キーがなければ翻訳は動かない。
- * 段階ごとのモデル（系列の名前かモデルの ID）、思考量、長文の閾値を読む。知らない系列の名前、知らない
- * 思考量、範囲の外の閾値は、エラーをログに出して、その項目だけ既定で動く（空の値は書いていないものとする）
+ * 段階ごとのモデル（系列の名前かモデルの ID）と思考量を読む。知らない系列の名前と知らない思考量は、
+ * エラーをログに出して、その項目だけ既定で動く（空の値は書いていないものとする）。長文の閾値は数の値で、
+ * 設定できる値の一覧から求めたもの（`configValues.translationLongThresholdChars`）を受け取る。翻訳は、
+ * 作るとき（起動したとき）に受けた値を持ち続ける。値は起動したときに 1 回だけ決まるので、
+ * `platform.configValues` と食い違わない
  */
 export function readTranslationConfig(
   env: Partial<Record<TranslationEnvName, string>>,
+  longThresholdChars: number,
 ): TranslationConfig | undefined {
   const apiKey = env.ANTHROPIC_API_KEY?.trim();
   if (!apiKey) return undefined;
@@ -205,8 +129,7 @@ export function readTranslationConfig(
     normal: tier("normal", "TRANSLATION_MODEL", "TRANSLATION_EFFORT"),
     long: tier("long", "TRANSLATION_LONG_MODEL", "TRANSLATION_LONG_EFFORT"),
     quality: tier("quality", "RETRANSLATION_MODEL", "RETRANSLATION_EFFORT"),
-    longThresholdChars:
-      readThreshold(env.TRANSLATION_LONG_THRESHOLD_CHARS) ?? DEFAULT_LONG_THRESHOLD_CHARS,
+    longThresholdChars,
   };
 }
 
@@ -232,17 +155,6 @@ function readEffort(name: TranslationEnvName, raw: string | undefined) {
   const effort = TRANSLATION_EFFORTS.find((e) => e === value.toLowerCase());
   if (effort !== undefined) return effort;
   console.error(`${name} must be one of ${TRANSLATION_EFFORTS.join(", ")}; using the default`);
-  return undefined;
-}
-
-function readThreshold(raw: string | undefined): number | undefined {
-  const value = raw?.trim();
-  if (!value) return undefined;
-  const chars = /^[0-9]+$/.test(value) ? Number(value) : Number.NaN;
-  if (chars >= 1 && chars <= MAX_LONG_THRESHOLD_CHARS) return chars;
-  console.error(
-    `TRANSLATION_LONG_THRESHOLD_CHARS must be an integer from 1 to ${MAX_LONG_THRESHOLD_CHARS}; using the default`,
-  );
   return undefined;
 }
 

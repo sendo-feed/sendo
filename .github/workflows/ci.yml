@@ -28,7 +28,8 @@ jobs:
           fetch-depth: 2
           persist-credentials: false
 
-      # PR で変わったのが Markdown だけなら、決定の文書の検査だけを動かし、残りの段は飛ばす。
+      # PR で変わったのが Markdown だけなら、決定の文書の検査と、設定できる値の一覧から作る文書の
+      # 検査だけを動かし、残りの段は飛ばす（docs/decisions/container.md の 12）。
       # ジョブごと飛ばさないのは、Check をマージに必須の検査にしても、成功として残すため。
       # main への push では、いつもすべてを動かす
       - name: Detect docs-only change
@@ -40,7 +41,7 @@ jobs:
             echo "docs_only=false" >> "$GITHUB_OUTPUT"
           else
             echo "docs_only=true" >> "$GITHUB_OUTPUT"
-            echo "::notice::変わったのは Markdown だけなので、決定の文書の検査だけを動かす"
+            echo "::notice::変わったのは Markdown だけなので、決定の文書と、一覧から作る文書の検査だけを動かす"
           fi
 
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
@@ -54,6 +55,12 @@ jobs:
 
       - name: Check decision docs
         run: node scripts/check-decisions.mjs
+
+      # .env.example の数の値の節と、セルフホストの手引きの表が、設定できる値の一覧と合っているか。
+      # 一覧のファイルがほかのモジュールを読み込んだら、この PR で落ちるよう、依存を入れる前に
+      # Node だけで動かす（docs/decisions/container.md の 12）
+      - name: Check config value docs
+        run: node scripts/config-docs.mjs --check
 
       - name: Check Reader environment in Compose
         if: steps.changes.outputs.docs_only != 'true'

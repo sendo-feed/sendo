@@ -7,8 +7,9 @@ import { noteContentKeys, reserveContents } from "../../../src/db/content";
 import { insertFeed } from "../../../src/db/feeds";
 import * as schema from "../../../src/db/schema";
 import { configureStorage, readStorageUsage } from "../../../src/db/storage";
-import { createNodePlatform } from "../../../src/platform/node";
+import { createNodePlatform, readConfigValues } from "../../../src/platform/node";
 import { createSqliteJobQueue } from "../../../src/platform/node/job-queue";
+import { storageLimitBytes } from "../../../src/platform/resolve-config-values";
 import { MIGRATIONS_DIR, openTestDatabase } from "../../db";
 import { inThreadHeavyRead, unusedNative, unusedSyncUpdates } from "../../helpers";
 
@@ -17,25 +18,18 @@ describe("保存容量", () => {
     const database = await openTestDatabase();
     try {
       const jobs = createSqliteJobQueue(database.db);
+      const env = { DATA_DIR: database.directory, STORAGE_LIMIT_MIB: "20480" };
       const platform = createNodePlatform({
         syncUpdates: unusedSyncUpdates,
-        env: { DATA_DIR: database.directory, STORAGE_LIMIT_MIB: "20480" },
+        env,
+        configValues: readConfigValues(env),
         db: database.db,
         heavyRead: inThreadHeavyRead(database.db),
         jobs,
         ...unusedNative,
       });
-      expect(platform.retentionConfig.maxBytes).toBe(20 * 1024 ** 3);
-      expect(
-        createNodePlatform({
-          syncUpdates: unusedSyncUpdates,
-          env: {},
-          db: database.db,
-          heavyRead: inThreadHeavyRead(database.db),
-          jobs,
-          ...unusedNative,
-        }).retentionConfig.maxBytes,
-      ).toBe(10 * 1024 ** 3);
+      expect(storageLimitBytes(platform.configValues)).toBe(20 * 1024 ** 3);
+      expect(storageLimitBytes(readConfigValues({}))).toBe(10 * 1024 ** 3);
       const { feed } = await insertFeed(database.db, {
         id: "feed",
         url: "https://example.com/feed",

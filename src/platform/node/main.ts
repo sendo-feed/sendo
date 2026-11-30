@@ -22,7 +22,13 @@ import { parseOrigin } from "..";
 import { openDatabase } from "./database";
 import { startDiscordIngestion } from "./discord-ingestion";
 import { createWorkerHeavyRead } from "./heavy-read";
-import { createNodePlatform, dataDirectory, type NodeEnv, withPublicOrigin } from "./index";
+import {
+  createNodePlatform,
+  dataDirectory,
+  type NodeEnv,
+  readConfigValues,
+  withPublicOrigin,
+} from "./index";
 import { createSqliteJobQueue } from "./job-queue";
 import {
   createArticleAnalyzer,
@@ -117,6 +123,8 @@ function readPublicOrigin(env: NodeEnv): string | null | undefined {
 
 async function runServer(env: NodeEnv): Promise<void> {
   const port = readPort(env);
+  // 設定できる数の値は、マイグレーションを当てる前に 1 回だけ求め、誤りがあれば止める（決定の 11）
+  const configValues = readConfigValues(env);
   const native = await loadNativeFeatures(env);
   const database = await prepareDatabase(env);
   const jobs = createSqliteJobQueue(database.db);
@@ -130,6 +138,7 @@ async function runServer(env: NodeEnv): Promise<void> {
     heavyRead,
     jobs,
     syncUpdates: sync.updates,
+    configValues,
     ...native,
   });
   const app = createApp(platform);
@@ -209,6 +218,8 @@ async function runTokenCreate(env: NodeEnv, args: string[]): Promise<void> {
     process.exitCode = values.help ? 0 : 1;
     return;
   }
+  // 数の値は使わないが、serve と同じく、誤りがあればマイグレーションを当てる前に止める（決定の 11）
+  readConfigValues(env);
   const database = await prepareDatabase(env);
   try {
     const token = await createTokenForEmail(

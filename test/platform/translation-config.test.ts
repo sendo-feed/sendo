@@ -1,8 +1,15 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { readTranslationConfig, type TranslationEnvName } from "../../src/platform/config";
+import { ConfigValuesError, readConfigValues } from "../../src/platform/node";
 
-const read = (env: Partial<Record<TranslationEnvName, string>>) =>
-  readTranslationConfig({ ANTHROPIC_API_KEY: "sk", ...env });
+type TranslationEnv = Partial<
+  Record<TranslationEnvName | "TRANSLATION_LONG_THRESHOLD_CHARS", string>
+>;
+
+/** 本番の platform/node と同じ道：数の閾値は設定できる値の一覧から求め、翻訳の設定に渡す */
+const readFrom = (env: TranslationEnv) =>
+  readTranslationConfig(env, readConfigValues(env).translationLongThresholdChars);
+const read = (env: TranslationEnv) => readFrom({ ANTHROPIC_API_KEY: "sk", ...env });
 
 describe("記事の翻訳の設定（docs/decisions/translation.md の 9、15）", () => {
   afterEach(() => {
@@ -10,10 +17,8 @@ describe("記事の翻訳の設定（docs/decisions/translation.md の 9、15）
   });
 
   it("API キーがなければ、翻訳は動かない", () => {
-    expect(readTranslationConfig({})).toBeUndefined();
-    expect(
-      readTranslationConfig({ ANTHROPIC_API_KEY: "  ", TRANSLATION_MODEL: "x" }),
-    ).toBeUndefined();
+    expect(readFrom({})).toBeUndefined();
+    expect(readFrom({ ANTHROPIC_API_KEY: "  ", TRANSLATION_MODEL: "x" })).toBeUndefined();
   });
 
   it("設定がなければ、通常は Sonnet・medium、長文は Haiku・low（3,000 文字）、品質優先は Opus・medium", () => {
@@ -66,7 +71,7 @@ describe("記事の翻訳の設定（docs/decisions/translation.md の 9、15）
     expect(read({ TRANSLATION_LONG_THRESHOLD_CHARS: "60000" })?.longThresholdChars).toBe(60000);
   });
 
-  it("知らない系列の名前、知らない思考量、範囲の外の閾値は、エラーをログに出して、その項目だけ既定で動く", () => {
+  it("知らない系列の名前と知らない思考量は、エラーをログに出して、その項目だけ既定で動く", () => {
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
     const config = read({
       TRANSLATION_MODEL: "gpt",
@@ -75,7 +80,6 @@ describe("記事の翻訳の設定（docs/decisions/translation.md の 9、15）
       TRANSLATION_LONG_EFFORT: "none",
       RETRANSLATION_MODEL: "sonnet-5",
       RETRANSLATION_EFFORT: "extreme",
-      TRANSLATION_LONG_THRESHOLD_CHARS: "0",
     });
     expect(config).toEqual({
       apiKey: "sk",
@@ -85,18 +89,26 @@ describe("記事の翻訳の設定（docs/decisions/translation.md の 9、15）
       longThresholdChars: 3000,
     });
     // 誤った項目ごとに 1 回
-    expect(error).toHaveBeenCalledTimes(5);
+    expect(error).toHaveBeenCalledTimes(4);
     for (const name of [
       "TRANSLATION_MODEL",
       "TRANSLATION_LONG_EFFORT",
       "RETRANSLATION_MODEL",
       "RETRANSLATION_EFFORT",
-      "TRANSLATION_LONG_THRESHOLD_CHARS",
     ]) {
       expect(error).toHaveBeenCalledWith(expect.stringContaining(name));
     }
-    for (const value of ["60001", "abc", "1.5", "-1", "3e3"]) {
-      expect(read({ TRANSLATION_LONG_THRESHOLD_CHARS: value })?.longThresholdChars).toBe(3000);
+  });
+
+  it("範囲の外の閾値は、API キーの有無によらず起動を止める（docs/decisions/container.md の 11）", () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    for (const value of ["0", "60001", "abc", "1.5", "-1", "3e3"]) {
+      expect(() => read({ TRANSLATION_LONG_THRESHOLD_CHARS: value }), value).toThrow(
+        ConfigValuesError,
+      );
+      expect(() => readFrom({ TRANSLATION_LONG_THRESHOLD_CHARS: value }), value).toThrow(
+        ConfigValuesError,
+      );
     }
   });
 });

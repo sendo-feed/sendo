@@ -25,10 +25,11 @@ import { dbNow } from "../db/clock";
 import { configureStorage, readStorageUsage } from "../db/storage";
 import { escapeHtml } from "../lib/html";
 import type { ArticleAnalysisResult, Platform } from "../platform";
+import { storageLimitBytes } from "../platform/resolve-config-values";
 import { ANALYSIS_ARTICLES_PER_JOB } from "./job";
 import { enqueueQueuedJudges } from "./tag-judging";
 
-type AnalysisPlatform = Pick<Platform, "db" | "content" | "articleAnalysis" | "retentionConfig">;
+type AnalysisPlatform = Pick<Platform, "db" | "content" | "articleAnalysis" | "configValues">;
 
 /** 1 件の解析の結末。capacity なら、その仕事の残りの記事を解析しない */
 export type AnalysisOutcome = "analyzed" | "skipped" | "missing" | "capacity";
@@ -43,7 +44,7 @@ export async function analyzeArticles(
   articleIds: readonly string[],
   options: { background?: boolean } = {},
 ): Promise<void> {
-  await configureStorage(platform.db, platform.retentionConfig.maxBytes);
+  await configureStorage(platform.db, storageLimitBytes(platform.configValues));
   const share = options.background ? BACKGROUND_STORAGE_SHARE : CHAIN_STORAGE_SHARE;
   for (const articleId of articleIds.slice(0, ANALYSIS_ARTICLES_PER_JOB)) {
     let outcome: AnalysisOutcome;
@@ -264,7 +265,7 @@ export const REPICK_WINDOW_MS = 24 * 60 * 60 * 1000;
 export async function runAnalysisBackfill(
   platform: AnalysisPlatform & Pick<Platform, "jobs">,
 ): Promise<void> {
-  await configureStorage(platform.db, platform.retentionConfig.maxBytes);
+  await configureStorage(platform.db, storageLimitBytes(platform.configValues));
   const { db, articleAnalysis: analyzer } = platform;
   const revisions = {
     candidateRevision: analyzer.candidateRevision,

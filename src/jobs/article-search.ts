@@ -2,16 +2,17 @@ import { recordBacklogProgress } from "../db/backlogs";
 import { configureStorage } from "../db/storage";
 import { htmlToText } from "../fetcher/parse-feed";
 import type { Platform } from "../platform";
+import { storageLimitBytes } from "../platform/resolve-config-values";
 
 export const SEARCH_INDEX_BATCH_SIZE = 10;
 const MAX_SEARCH_TEXT_LENGTH = 20_000;
 const encoder = new TextEncoder();
 
 export async function indexArticleSearch(
-  platform: Pick<Platform, "articleSearch" | "db" | "content" | "retentionConfig">,
+  platform: Pick<Platform, "articleSearch" | "db" | "content" | "configValues">,
 ): Promise<void> {
   const { articleSearch, db } = platform;
-  await configureStorage(db, platform.retentionConfig.maxBytes);
+  await configureStorage(db, storageLimitBytes(platform.configValues));
   let stored = 0;
   try {
     for (const row of await articleSearch.pending(SEARCH_INDEX_BATCH_SIZE)) {

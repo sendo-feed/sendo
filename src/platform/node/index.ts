@@ -16,12 +16,11 @@ import type {
 import {
   readAuthConfig,
   readDiscordConfig,
-  readFetchConfig,
   readPushConfig,
-  readRetentionConfig,
-  readSystemStatusConfig,
   readTranslationConfig,
 } from "../config";
+import type { ConfigValues } from "../config-values";
+import { resolveConfigValues } from "../resolve-config-values";
 import { createSqliteArticleSearch } from "../sqlite/article-search";
 import { createDiscordBotFetch } from "./discord-rest";
 import { createFileObjectStore } from "./file-store";
@@ -30,6 +29,34 @@ import { createSafeFetch } from "./safe-fetch";
 
 /** 環境変数で受ける設定（決定の 11） */
 export type NodeEnv = Readonly<Record<string, string | undefined>>;
+
+/** 設定できる数の値に誤りがあったときに投げる。起動を止める（決定の 11） */
+export class ConfigValuesError extends Error {
+  override readonly name = "ConfigValuesError";
+}
+
+/**
+ * 設定できる数の値を、環境変数から求める（決定の 11）。起動したとき、マイグレーションを当てる前に 1 回だけ
+ * 呼ぶ。誤りが 1 つでもあれば、全部をログに出してから投げる（既定に戻して動き続けない）。使わなくなった
+ * 環境変数は、警告を出して無視する
+ */
+export function readConfigValues(env: NodeEnv): ConfigValues {
+  const { values, errors, retired } = resolveConfigValues(env);
+  for (const { env: name, instead } of retired) {
+    console.warn(`${name} is no longer used; set ${instead} instead`);
+  }
+  for (const error of errors) {
+    console.error(
+      `${error.env} must be ${error.expected}; got ${JSON.stringify(error.value)}. See .env.example`,
+    );
+  }
+  if (errors.length > 0) {
+    throw new ConfigValuesError(
+      `invalid settings: ${errors.map((error) => error.env).join(", ")}. Fix them in .env and restart`,
+    );
+  }
+  return values;
+}
 
 /** 値の入っている設定だけを残す（空の値は、入っていないものとして扱う） */
 function definedSettings(env: NodeEnv): Record<string, string> {
@@ -61,11 +88,16 @@ export function createNodePlatform(input: {
   /** 記事から候補の語と埋め込みを作る（Rust のモジュール） */
   articleAnalysis: ArticleAnalyzer;
   syncUpdates: SyncUpdates;
+  /** 起動したときに readConfigValues で求めた値 */
+  configValues: ConfigValues;
 }): Platform {
   const settings = definedSettings(input.env);
   const discord = readDiscordConfig(settings);
   const fetch = input.fetch ?? createSafeFetch();
-  const translation = readTranslationConfig(settings);
+  const translation = readTranslationConfig(
+    settings,
+    input.configValues.translationLongThresholdChars,
+  );
   const push = readPushConfig(settings);
   const now = () => new Date();
   return {
@@ -86,9 +118,7 @@ export function createNodePlatform(input: {
     fetch,
     now,
     auth: readAuthConfig(settings),
-    fetchConfig: readFetchConfig(settings),
-    retentionConfig: readRetentionConfig(settings),
-    systemStatusConfig: readSystemStatusConfig(settings),
+    configValues: input.configValues,
     memory() {
       const usage = process.memoryUsage();
       return { rssBytes: usage.rss, heapUsedBytes: usage.heapUsed };

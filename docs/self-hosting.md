@@ -74,6 +74,13 @@ REST API と MCP（`https://reader.example.com/mcp`）には、sendo-reader の�
 docker compose pull && docker compose up -d
 ```
 
+[数の値](#数の値)の書き方が正しくないか範囲の外だと、新しい版は起動しません。前の版で動いていても、次の値では起動しなくなります。
+
+- `FETCH_INTERVAL_MINUTES`、`JOB_RUN_RETENTION_DAYS`、`SYSTEM_SAMPLE_RETENTION_DAYS`、`TRANSLATION_LONG_THRESHOLD_CHARS` の誤り（前の版では、ログに出して既定で動いていました）
+- `FETCH_INTERVAL_MINUTES` が 10080（7 日）を超える値、`STORAGE_LIMIT_MIB` が 16777216（16 TiB）を超える値（前の版には、この最大がありませんでした）
+
+更新したあとに sendo が起動しないときは、ログ（`docker compose logs sendo`）に出た名前と範囲のとおりに `.env` を直し、もう一度 `docker compose up -d` を実行します。自動の更新の例を使っていて「戻した」と知らせが来たときも、同じくログを見て直します（直すまで、新しい版には上がりません）。
+
 自動で追いつかせたいときは、更新のスクリプトの例（[examples/auto-update](../examples/auto-update/README.md)）を cron などで動かします。上流の `main` の最新のコミットで CI が通っているときだけ、sendo を上げる前にデータのバックアップを取り、sendo のあとに sendo-reader を上げます。新しい sendo が healthy にならなければ、前のイメージとバックアップに戻します（[決定](decisions/container.md)の 13）。使うときは、手で `docker compose pull` しないでください。
 
 ## 設定の一覧
@@ -82,15 +89,13 @@ docker compose pull && docker compose up -d
 
 ### Sendo のコンテナ
 
+数の値（間隔、保存容量、残す日数など）は、この表の下の[数の値](#数の値)の表にあります。
+
 | 名前 | 既定 | 中身 |
 |---|---|---|
-| `FETCH_INTERVAL_MINUTES` | 30 | フィードを定期取得する間隔の下限（分）。[取得の間隔](#取得の間隔) |
-| `STORAGE_LIMIT_MIB` | 10240 | 記事と本文の保存容量（MiB）。[古い記事の片付け](#古い記事の片付け) |
 | `PUBLIC_URL`、`READER_URL` | なし | 外から呼ぶときのオリジンと、sendo-reader のオリジン。[AI エージェントから OAuth でつなぐ](#ai-エージェントから-oauth-でつなぐmcp) |
 | `ALLOWED_EMAILS`、`GOOGLE_CLIENT_ID`、`GOOGLE_CLIENT_SECRET` | なし | ブラウザのログイン。[ブラウザでログインする](#ブラウザでログインするgoogle) |
 | `ADMIN_EMAILS` | なし | 管理者のメール（カンマか空白で区切る）。管理者だけが裏の仕事の実行状況を読める。[裏の仕事の実行状況](#裏の仕事の実行状況) |
-| `JOB_RUN_RETENTION_DAYS` | 7 | 仕事の実行の記録を残す日数（1〜30）。[裏の仕事の実行状況](#裏の仕事の実行状況) |
-| `SYSTEM_SAMPLE_RETENTION_DAYS` | 30 | 裏の仕組みの標本を残す日数（1〜90）。[裏の仕事の実行状況](#裏の仕事の実行状況) |
 | `DISCORD_CLIENT_ID`、`DISCORD_CLIENT_SECRET`、`DISCORD_BOT_TOKEN` | なし | Discord の購読。[Discord のチャンネルを購読する](#discord-のチャンネルを購読する) |
 | `VAPID_SUBJECT` | なし | Web Push（ベルの通知を端末に送る）の送り手の連絡先。`mailto:` か `https:` の URL で、VAPID の `sub` に入れる。`READER_URL` とそろわないと、Web Push は使えない（[決定](decisions/web-push.md)の 2、3）。[ベルの通知を端末に送る](#ベルの通知を端末に送るweb-push) |
 | `ANTHROPIC_API_KEY` | なし | Claude API のキー。入れると、日本語以外の記事を Claude API で日本語に訳す。空なら翻訳は動かず、記事を外へ送らない。[記事を日本語に訳す](#記事を日本語に訳すclaude-api) |
@@ -98,9 +103,22 @@ docker compose pull && docker compose up -d
 | `TRANSLATION_EFFORT` | `medium` | 通常の段階の思考量（`low` ／ `medium` ／ `high` ／ `xhigh` ／ `max`） |
 | `TRANSLATION_LONG_MODEL` | `haiku` | 長文の段階（送る本文が閾値以上の自動の翻訳）のモデル。書き方は `TRANSLATION_MODEL` と同じ |
 | `TRANSLATION_LONG_EFFORT` | `low` | 長文の段階の思考量 |
-| `TRANSLATION_LONG_THRESHOLD_CHARS` | `3000` | 長文とみなす、送る本文の文字数（1〜60000。これ以上が長文） |
 | `RETRANSLATION_MODEL` | `opus` | 品質優先の段階（訳し直し）のモデル。書き方は `TRANSLATION_MODEL` と同じ |
 | `RETRANSLATION_EFFORT` | `medium` | 品質優先の段階の思考量 |
+
+#### 数の値
+
+数の値は、どれも整数で書きます。空なら既定で動きます。形が正しくないか範囲の外なら、エラーをログに出して起動しません（[決定](decisions/container.md)の 11）。直してから、もう一度 `docker compose up -d` を実行します。
+
+<!-- 数の値の表（ここから）。src/platform/config-values.ts から `node scripts/config-docs.mjs` で作る。手で直さない -->
+| 名前 | 既定 | 範囲 | 中身 | 既定の理由と変えるとき |
+|---|---|---|---|---|
+| `FETCH_INTERVAL_MINUTES` | 30 | 10〜10080 分 | フィードを定期取得する間隔の下限。[決定](decisions/jobs.md)の 6 | 理由：記事の多いフィードでも、新しい記事に気づくまで平均 15 分で済み、相手への取得は 1 フィード 1 日 48 回まで。静かなフィードは、記事の出るペースに合わせて自動で 1 日まで延びる。変えるとき：相手への取得を減らしたい、または速く気づかなくてよいときは延ばす。新しい記事に早く気づきたいときは縮める（10 分より短くはできない）。最大の 7 日は、取得に失敗し続けるフィードの間隔と同じ |
+| `STORAGE_LIMIT_MIB` | 10240 | 16〜16777216 MiB | 記事と本文の保存容量。[決定](decisions/retention.md)の 1 | 理由：数人で使い、数年分の記事を残せる大きさで、数十 GB のディスクの VPS でも、WAL と更新のときのバックアップ 1 組を合わせて収まる。変えるとき：ディスクに余裕があり、古い記事を長く残したいときは増やす。ディスクが小さいときは減らし、WAL とバックアップの分の空きを残す。誤った値では起動しない |
+| `JOB_RUN_RETENTION_DAYS` | 7 | 1〜30 日 | 仕事の実行の記録を残す日数。[決定](decisions/system-status.md)の 4 | 理由：1 週間あれば、曜日ごとの偏りと、週の初めの失敗を見返せる。記録は 1 日数千行増えるので、長く残すと DB が育つ。変えるとき：失敗を長く見返したいときは延ばす。ディスクが小さいときは縮める |
+| `SYSTEM_SAMPLE_RETENTION_DAYS` | 30 | 1〜90 日 | 裏の仕組みの標本（10 分ごと）を残す日数。[決定](decisions/system-status.md)の 4 | 理由：1 か月あれば、積み残しや容量の傾きを見られる。標本は 10 分に 1 行で、30 日で約 4,300 行。変えるとき：長い傾きを見たいときは延ばす |
+| `TRANSLATION_LONG_THRESHOLD_CHARS` | 3000 | 1〜60000 文字 | 自動の翻訳で、長文の段階にする、送る本文の文字数（これ以上が長文）。[決定](decisions/translation.md)の 9 | 理由：3,000 文字を超える本文は、送るトークンの大半を占める。長文だけを安いモデルにすれば、費用の多くを抑え、短い記事の訳の質は保てる。変えるとき：費用を抑えたいときは下げ、質を上げたいときは上げる |
+<!-- 数の値の表（ここまで） -->
 
 ### sendo-reader のコンテナ
 
@@ -147,7 +165,7 @@ Sendo は設定済みの Bot で Discord Gateway（`wss://gateway.discord.gg`）
 | 長文 | 送る本文が閾値（既定 3,000 文字）以上の自動の翻訳 | 最新の Haiku | `TRANSLATION_LONG_MODEL` ／ `TRANSLATION_LONG_EFFORT` ／ `TRANSLATION_LONG_THRESHOLD_CHARS` |
 | 品質優先 | 訳し直し | 最新の Opus | `RETRANSLATION_MODEL` ／ `RETRANSLATION_EFFORT` |
 
-- モデルは系列の名前（`sonnet` ／ `haiku` ／ `opus`）で書くと、その段階の思考量を受け付ける最新のものを Models API で選びます（1 日 1 回選び直す）。`claude-` で始まるモデルの ID で書くと、そのモデルに固定します。知らない系列の名前、知らない思考量、範囲の外の閾値は、エラーをログに出して、その項目だけ既定で動きます
+- モデルは系列の名前（`sonnet` ／ `haiku` ／ `opus`）で書くと、その段階の思考量を受け付ける最新のものを Models API で選びます（1 日 1 回選び直す）。`claude-` で始まるモデルの ID で書くと、そのモデルに固定します。知らない系列の名前と知らない思考量は、エラーをログに出して、その項目だけ既定で動きます。閾値（`TRANSLATION_LONG_THRESHOLD_CHARS`）は数の値なので、形が正しくないか範囲の外なら、API キーの有無によらず起動しません（[数の値](#数の値)）
 - 送る本文の文字数には、タイトルと要約、同じ元記事から写す本文を数えません
 - Haiku には、拒否されたときの代わりのモデルがありません。その場の翻訳や訳し直しを Haiku にすると、拒否された記事はその回で訳せなかったものになります
 
@@ -202,7 +220,7 @@ Claude.ai や ChatGPT のコネクタから `/mcp` に OAuth でつなぐには�
 
 ### 取得の間隔
 
-フィードを定期取得する間隔の下限（分）は、`FETCH_INTERVAL_MINUTES` に入れます。10 以上の整数で、既定は 30 です。10 分より短くはできません（[決定](decisions/jobs.md)）。取得の時期が来たフィードは、5 分おきの定期実行が仕事に積みます。
+フィードを定期取得する間隔の下限（分）は、`FETCH_INTERVAL_MINUTES` に入れます。10〜10080 の整数で、既定は 30 です。10 分より短くはできません（[決定](decisions/jobs.md)）。取得の時期が来たフィードは、5 分おきの定期実行が仕事に積みます。
 
 定期取得の間隔は、フィードごとに、直近 7 日の記事の出るペースから決まります（記事の平均の間隔の 3 分の 1）。記事の多いフィードは設定の間隔で、静かなフィードは最長で 1 日おきに取得します。記事の出る時刻に癖（毎日 7 時、3 時間おき、平日の 12 時など）があれば、直近 28 日の記事の公開時刻から見つけて、その時刻の直後に取りにいきます（RSS と Discord の両方）。公開フィードの 429 と、公開フィード・Discord の 503 は `Retry-After` を待機に反映します。停止状態でない Discord の購読で待機時刻が分かる 429 は、その待機を定期時刻と分けます（[仕事の流し方](decisions/jobs.md)）。長く取得に失敗したフィードや HTTP 410 が返ったフィードは、週 1 回確認します。
 
@@ -210,7 +228,7 @@ Claude.ai や ChatGPT のコネクタから `/mcp` に OAuth でつなぐには�
 
 記事と本文は、設定した保存容量に収まる限り残します。保存日数による削除はしません。使用量が上限の 90% に達すると、80% 以下を目指し、取り込んだ時刻の古い記事から片付けます。未読も対象ですが、誰かがスターを付けている記事と、フィードにまだ載っている記事は残します（[決定](decisions/retention.md)）。
 
-`STORAGE_LIMIT_MIB` に MiB（1,048,576 バイト）の整数を設定します。最小は 16 MiB、既定は 10240 MiB（10 GiB）です。例えば、20 GiB にするなら `.env` に `STORAGE_LIMIT_MIB=20480` と書き、コンテナを作り直します。従来の `ARTICLE_RETENTION_DAYS` は使いません。誤った容量設定はエラーにし、小さい既定値への差し戻しによる削除を防ぎます。
+`STORAGE_LIMIT_MIB` に MiB（1,048,576 バイト）の整数を設定します。最小は 16 MiB、最大は 16777216 MiB（16 TiB）、既定は 10240 MiB（10 GiB）です。例えば、20 GiB にするなら `.env` に `STORAGE_LIMIT_MIB=20480` と書き、コンテナを作り直します。従来の `ARTICLE_RETENTION_DAYS` は使いません。誤った容量設定では起動せず、小さい既定値への差し戻しによる削除を防ぎます（ほかの数の値も、誤りでは起動しません）。
 
 容量は、記事の文字列、フィード本文、抽出本文、訳文に、DB の行と索引の見積もりを足した値です。DB ファイルの大きさを直接制限するものではありません。WAL、バックアップ、認証や設定などは別なので、配置先の空きを十分に残してください。削除した SQLite の領域は、後の書き込みで再利用されます。
 
@@ -222,7 +240,7 @@ Claude.ai や ChatGPT のコネクタから `/mcp` に OAuth でつなぐには�
 
 取得などの裏の仕事を 1 回動かすごとに、種類、始めた・終えた時刻、結果（成功、やり直し、諦めた）、何回目か、失敗の種類を DB に記録します。仕事の対象（フィードや記事、ユーザー）と失敗のメッセージは記録しません（[決定](decisions/system-status.md)）。
 
-- 記録は既定で 7 日残し、1 日 1 回の片付けで消します。日数は `JOB_RUN_RETENTION_DAYS`（1〜30 の整数）で変えられます。形が正しくないか範囲の外なら、エラーをログに出して既定を使います
+- 記録は既定で 7 日残し、1 日 1 回の片付けで消します。日数は `JOB_RUN_RETENTION_DAYS`（1〜30 の整数）で変えられます。形が正しくないか範囲の外なら、エラーをログに出して起動しません
 - 10 分ごとに、裏の仕組みの積み残し、ジョブの表の種類ごとの数、保存容量、メモリの標本を DB に残します。標本は既定で 30 日残し、`SYSTEM_SAMPLE_RETENTION_DAYS`（1〜90 の整数）で変えられます
 - 記録と標本は保存容量（`STORAGE_LIMIT_MIB`）に含めません
 - 記録、標本、今の状態は、管理者だけが `/api/v1/admin/` の API で読めます。管理者は、メールが `ADMIN_EMAILS` にあるユーザーです。ほかのユーザーには 403（`admin_required`）を返します。`ADMIN_EMAILS` がなければ管理者はいませんが、記録と標本は取ります

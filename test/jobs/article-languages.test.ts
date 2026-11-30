@@ -9,7 +9,7 @@ import { LANGUAGE_BATCH_SIZE } from "../../src/jobs/article-languages";
 import { enqueueLanguageDetection, runScheduled } from "../../src/jobs/schedule";
 import type { LanguageDetectionResult } from "../../src/platform";
 import { testDb } from "../db";
-import { createTestPlatform, statementHook } from "../helpers";
+import { createTestPlatform, setStorageLimitBytes, statementHook } from "../helpers";
 
 const result = {
   language: "ja",
@@ -191,7 +191,7 @@ describe("主言語の背景判定と保存", () => {
     const { platform, enqueued } = createTestPlatform({ languageDetection });
     await seed(platform, ["a", "b"]);
     const before = await readStorageUsage(platform.db);
-    platform.retentionConfig = { maxBytes: before.bytes + 512 };
+    setStorageLimitBytes(platform, before.bytes + 512);
     await runJob(platform, job);
     expect((await readStorageUsage(platform.db)).bytes).toBe(before.bytes + 512);
     expect(await getArticleLanguage(platform.db, "a", "metadata")).toBeDefined();

@@ -14,6 +14,7 @@ import { createNodePlatform, withPublicOrigin } from "../../../src/platform/node
 import { createSqliteJobQueue, type SqliteJobQueue } from "../../../src/platform/node/job-queue";
 import { createNodeServer } from "../../../src/platform/node/server";
 import { createNodeSyncUpdates } from "../../../src/platform/node/sync-updates";
+import { defaultConfigValues } from "../../../src/platform/resolve-config-values";
 import { openTestDatabase } from "../../db";
 import { inThreadHeavyRead, unusedNative } from "../../helpers";
 
@@ -37,6 +38,7 @@ beforeEach(async () => {
   hub = createNodeSyncUpdates(database.db, { heartbeatIntervalMs: 200, coalesceMs: 100 });
   jobs = createSqliteJobQueue(database.db);
   platform = createNodePlatform({
+    configValues: defaultConfigValues(),
     env: { DATA_DIR: database.directory },
     db: database.db,
     heavyRead: inThreadHeavyRead(database.db),
