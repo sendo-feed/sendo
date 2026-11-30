@@ -1,9 +1,10 @@
 import { and, asc, eq, exists, isNull, ne, notExists, type SQL, sql } from "drizzle-orm";
+import { FIXED_VALUES } from "../platform/config-values";
 import { type Database, getRow } from ".";
 import { subscriptions, type Workspace, workspaces } from "./schema";
 import { nextSeq } from "./seq";
 
-export const MAX_WORKSPACE_NAME_LENGTH = 200;
+export const MAX_WORKSPACE_NAME_LENGTH = FIXED_VALUES.workspaceNameChars.value;
 
 const active = (userId: string) => and(eq(workspaces.userId, userId), isNull(workspaces.deletedAt));
 

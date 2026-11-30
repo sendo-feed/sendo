@@ -4,15 +4,16 @@
  */
 import { readLimited } from "../lib/read-limited";
 import type { PageImageProcessor } from "../platform";
+import { FIXED_VALUES } from "../platform/config-values";
 import type { FetchImageOptions } from "./fetch-image";
 import { fetchImageOrPage } from "./fetch-image";
 
 export const PAGE_IMAGE_LIMITS = {
-  links: 12,
-  requests: 36,
-  bytes: 25 * 1024 * 1024,
+  links: FIXED_VALUES.pageImageLinksCount.value,
+  requests: FIXED_VALUES.pageImageRequestsCount.value,
+  bytes: FIXED_VALUES.pageImageBytes.value,
   resourceBytes: 5 * 1024 * 1024,
-  timeoutMs: 45_000,
+  timeoutMs: FIXED_VALUES.pageImageSeconds.value * 1000,
 } as const;
 
 type Resource = {

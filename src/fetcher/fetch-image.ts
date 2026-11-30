@@ -1,4 +1,5 @@
 import { readLimited, TooLargeError } from "../lib/read-limited";
+import { FIXED_VALUES } from "../platform/config-values";
 import { USER_AGENT } from "./fetch-feed";
 import type { FetchedPage } from "./fetch-page";
 import { toFetchableUrl, UrlNotAllowedError } from "./url-guard";
@@ -49,7 +50,11 @@ export class FetchImageError extends Error {
   }
 }
 
-const DEFAULTS = { timeoutMs: 15_000, maxBytes: 10 * 1024 * 1024, maxRedirects: 5 };
+const DEFAULTS = {
+  timeoutMs: FIXED_VALUES.imageFetchSeconds.value * 1000,
+  maxBytes: FIXED_VALUES.imageFetchBytes.value,
+  maxRedirects: FIXED_VALUES.imageFetchRedirectsCount.value,
+};
 
 /** 形式を見分けるのに読む、先頭のバイトの数 */
 const SNIFF_BYTES = 16;

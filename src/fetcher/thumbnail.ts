@@ -1,5 +1,6 @@
 import { decodeHTMLAttribute } from "entities";
 import { parseAttributes, tokenizeHtml } from "../lib/html";
+import { FIXED_VALUES } from "../platform/config-values";
 
 /*
  * 記事のサムネイルを、フィードの中から採る（docs/decisions/images.md の 7）。
@@ -7,7 +8,7 @@ import { parseAttributes, tokenizeHtml } from "../lib/html";
  */
 
 /** 保存する画像の URL の長さの上限。これより長いものは捨てる */
-export const MAX_IMAGE_URL_LENGTH = 2000;
+export const MAX_IMAGE_URL_LENGTH = FIXED_VALUES.imageUrlChars.value;
 
 /** 本文の HTML のうち、画像を探す範囲 */
 const MAX_SCAN_LENGTH = 512 * 1024;

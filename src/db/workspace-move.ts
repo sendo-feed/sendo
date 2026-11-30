@@ -1,10 +1,11 @@
 import { and, asc, count, eq, gt, inArray, isNull, type SQL, sql } from "drizzle-orm";
+import { FIXED_VALUES } from "../platform/config-values";
 import { type Database, getRow } from ".";
-import { MAX_BOUND_PARAMETERS, RESERVED_PARAMETERS } from "./chunk";
 import { feeds, folders, subscriptions, workspaces } from "./schema";
 import { nextSeq } from "./seq";
 
-export const MAX_WORKSPACE_MOVE_IDS = MAX_BOUND_PARAMETERS - RESERVED_PARAMETERS;
+/** 移す ID の数の上限（docs/decisions/mcp.md の 10）。ID は json_each で 1 つの変数にして渡す */
+export const MAX_WORKSPACE_MOVE_IDS = FIXED_VALUES.mcpMoveIdsCount.value;
 
 type MoveScope = {
   userId: string;

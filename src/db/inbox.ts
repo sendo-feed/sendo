@@ -15,6 +15,7 @@ import {
   sql,
 } from "drizzle-orm";
 import { notifySync, type SyncNotifier } from "../lib/sync-notify";
+import { FIXED_VALUES } from "../platform/config-values";
 import type { Database } from ".";
 import { chunked } from "./chunk";
 import { DB_NOW_MS, dbNow } from "./clock";
@@ -384,7 +385,7 @@ export type MarkReadScope =
   | ({ all: true } & MarkReadBoundary);
 
 /** IN 句に並べられる記事の ID の数。1 文の変数の数（db/chunk.ts の MAX_BOUND_PARAMETERS）から、ほかの条件の分を残す */
-export const MAX_MARK_READ_IDS = 90;
+export const MAX_MARK_READ_IDS = FIXED_VALUES.markReadIdsCount.value;
 
 /**
  * 受信箱の未読の記事をまとめて既読にする。1 つの UPDATE 文なので、途中までで止まることはない。

@@ -1,6 +1,7 @@
 import { eq } from "drizzle-orm";
 import { randomBase64Url } from "../lib/crypto";
 import { createImageSigner, type ImageSigner } from "../lib/image-url";
+import { FIXED_VALUES } from "../platform/config-values";
 import type { Database } from ".";
 import { DB_NOW_MS } from "./clock";
 import { appSecrets } from "./schema";
@@ -52,9 +53,9 @@ export async function getOrCreateSecret(
 export function imageSigner(db: Database): ImageSigner {
   let loading: Promise<ImageSigner> | undefined;
   const load = () => {
-    loading ??= getOrCreateSecret(db, IMAGE_SIGNING_KEY, () => randomBase64Url(32)).then(
-      createImageSigner,
-    );
+    loading ??= getOrCreateSecret(db, IMAGE_SIGNING_KEY, () =>
+      randomBase64Url(FIXED_VALUES.imageKeyBytes.value),
+    ).then(createImageSigner);
     return loading;
   };
   return {

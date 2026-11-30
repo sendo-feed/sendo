@@ -64,6 +64,7 @@ import {
   parseBellTarget,
 } from "../notify/words";
 import type { Platform } from "../platform";
+import { FIXED_VALUES } from "../platform/config-values";
 import { listTagCandidates } from "../tags/candidates";
 import { MCP_ICON_PATH, MCP_ICON_SIZE, MCP_ICON_TYPE } from "./icon";
 
@@ -85,7 +86,7 @@ const UNTRUSTED =
 export const MAX_CONTENT_TEXT_LENGTH = 20_000;
 
 /** 一度に既読やスターを変えられる記事の数（db/inbox.ts の MAX_MARK_READ_IDS に合わせる） */
-const MAX_IDS = 90;
+const MAX_IDS = FIXED_VALUES.markReadIdsCount.value;
 
 /**
  * create_folder が、同じ名前のフォルダにぶつかったあと読み直すまでに、そのフォルダが消されたり

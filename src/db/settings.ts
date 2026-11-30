@@ -1,4 +1,5 @@
 import { and, asc, eq, isNull, sql } from "drizzle-orm";
+import { FIXED_VALUES } from "../platform/config-values";
 import type { Database } from ".";
 import { clientSettings, settingHorizons } from "./schema";
 import { nextSeq } from "./seq";
@@ -15,21 +16,22 @@ export type DeviceType = (typeof DEVICE_TYPES)[number];
 /** 上限（docs/decisions/settings.md の 6）。項目の数と合計は、端末の種類ごと */
 export const SETTING_LIMITS = {
   /** 名前の長さ（文字） */
-  nameLength: 128,
+  nameLength: FIXED_VALUES.settingNameChars.value,
   /** 値を JSON にした大きさ（UTF-8 のバイト） */
-  valueBytes: 8 * 1024,
+  valueBytes: FIXED_VALUES.settingValueBytes.value,
   /** 値の入れ子の深さ */
-  valueDepth: 16,
+  valueDepth: FIXED_VALUES.settingValueDepthCount.value,
   /** 1 回のリクエストで置く ／ 消す項目の数 */
-  requestItems: 100,
+  requestItems: FIXED_VALUES.settingRequestItemsCount.value,
   /** 消していない項目の数 */
-  items: 1000,
+  items: FIXED_VALUES.settingItemsCount.value,
   /** 消していない項目の、名前と値のバイト数の合計 */
-  totalBytes: 256 * 1024,
+  totalBytes: FIXED_VALUES.settingTotalBytes.value,
 } as const;
 
 /** 消した印の行を残す期間。受信箱の消した記録（retention.ts）と同じ */
-export const DELETED_SETTING_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+export const DELETED_SETTING_RETENTION_MS =
+  FIXED_VALUES.deletedSettingRetentionDays.value * 24 * 60 * 60 * 1000;
 
 const encoder = new TextEncoder();
 

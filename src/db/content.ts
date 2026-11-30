@@ -15,7 +15,7 @@ import { DB_NOW_MS } from "./clock";
  */
 
 /** 書き留めを片付けるまで待つ時間。取得のジョブが動いている間のものを消さないため */
-export const CONTENT_NOTE_GRACE_MS = 60 * 60 * 1000;
+export const CONTENT_NOTE_GRACE_MS = FIXED_VALUES.contentNoteGraceMinutes.value * 60 * 1000;
 
 /** フィードの記事のうち、すでにある guid を返す（新しい記事の本文だけを置くために読む） */
 export async function findExistingGuids(
@@ -34,7 +34,7 @@ export async function findExistingGuids(
  * 置く本文の大きさの上限（サニタイズしたあとの UTF-8 のバイト数）。フィードの本文も、ページから
  * 抜いた本文も同じ（docs/decisions/content.md の 2、10）。超えたら置かない
  */
-export const MAX_CONTENT_BYTES = 256 * 1024;
+export const MAX_CONTENT_BYTES = FIXED_VALUES.contentBytes.value;
 
 /** これから置く本文の名前を書き留める。本文を置く前に呼ぶ */
 export async function noteContentKeys(db: Database, keys: readonly string[]): Promise<void> {

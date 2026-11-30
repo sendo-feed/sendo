@@ -3,6 +3,7 @@ import { WebSocket, WebSocketServer } from "ws";
 import type { Database } from "../../db";
 import { activeSessionIds, type SessionIdentity } from "../../db/sessions";
 import type { SyncUpdates } from "..";
+import { FIXED_VALUES } from "../config-values";
 
 const SYNC_REQUIRED = JSON.stringify({ type: "sync_required" });
 const MAX_CONNECTIONS = 512;
@@ -14,7 +15,7 @@ const CLOSE_TIMEOUT_MS = 1_000;
  * 知らせを利用者ごとにまとめる長さ（docs/decisions/sync.md の 9）。取得のジョブはフィードごとに
  * 知らせるので、定期実行の直後に何度も続く。その間に何度変わっても 1 回だけ送る
  */
-const COALESCE_MS = 1_000;
+const COALESCE_MS = FIXED_VALUES.syncNotifyCoalesceSeconds.value * 1000;
 
 type Connection = [WebSocket, SessionIdentity];
 

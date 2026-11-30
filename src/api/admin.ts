@@ -42,7 +42,7 @@ function requireAdmin(platform: Platform): MiddlewareHandler<{ Variables: AuthVa
 }
 
 /** 重い読み取りで集めた値を使い回す長さ（決定の 6） */
-export const STATUS_CACHE_MS = 15 * 1000;
+export const STATUS_CACHE_MS = FIXED_VALUES.systemStatusReuseSeconds.value * 1000;
 
 /** 実行の記録の一覧で、1 回に返す行の数の既定と上限 */
 export const JOB_RUN_PAGE_DEFAULT = 50;

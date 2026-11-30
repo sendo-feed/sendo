@@ -22,6 +22,7 @@ import { canStoreArticles } from "../jobs/storage";
 import { enqueueDecideTranslations } from "../jobs/translations";
 import { findImgurPosts, sanitizeHtml } from "../lib/sanitize-html";
 import type { PageContentExtractor, Platform } from "../platform";
+import { FIXED_VALUES } from "../platform/config-values";
 import { FetchPageError, fetchPage } from "./fetch-page";
 import { type GatePriority, GateTicket, HostGate } from "./host-gate";
 import { resolveImgurPosts } from "./imgur-posts";
@@ -45,11 +46,11 @@ type PageContentPlatform = Pick<
 const inflight = new Map<string, { task: Promise<PageContentResult>; ticket: GateTicket }>();
 
 /** 同じホストへの取得の間隔（決定の 17） */
-export const SAME_HOST_INTERVAL_MS = 1000;
+export const SAME_HOST_INTERVAL_MS = FIXED_VALUES.sameHostIntervalSeconds.value * 1000;
 
 // サイト紹介やコメント欄の案内だけを抜いた結果を、本文として保存しないための下限。
 // サニタイズ後の文字を数える。HTML の長さや、抜く処理が返す文字数は使わない。
-const MIN_PAGE_TEXT_LENGTH = 100;
+const MIN_PAGE_TEXT_LENGTH = FIXED_VALUES.pageTextLowestChars.value;
 
 /** 同じホストへの取得を、1 本ずつにする（決定の 17） */
 const hostGate = new HostGate({ intervalMs: SAME_HOST_INTERVAL_MS });

@@ -1,3 +1,4 @@
+import { FIXED_VALUES } from "../platform/config-values";
 import { base64UrlDecode, base64UrlEncode } from "./crypto";
 
 /*
@@ -11,7 +12,7 @@ import { base64UrlDecode, base64UrlEncode } from "./crypto";
 export const IMAGE_PATH = "/api/v1/images";
 
 /** 署名の長さ（バイト）。HMAC-SHA-256 の先頭を使う */
-const SIGNATURE_BYTES = 16;
+const SIGNATURE_BYTES = FIXED_VALUES.imageSignatureBytes.value;
 
 /** もとの URL から、中継を通る URL を作る ／ 署名を確かめる */
 export type ImageSigner = {
@@ -24,7 +25,8 @@ export type ImageSigner = {
 /** 鍵（乱数を base64url にしたもの）から、署名の道具を作る */
 export async function createImageSigner(secret: string): Promise<ImageSigner> {
   const raw = base64UrlDecode(secret);
-  if (raw === undefined || raw.byteLength < 32) throw new Error("image signing key is malformed");
+  if (raw === undefined || raw.byteLength < FIXED_VALUES.imageKeyBytes.value)
+    throw new Error("image signing key is malformed");
   const key = await crypto.subtle.importKey("raw", raw, { name: "HMAC", hash: "SHA-256" }, false, [
     "sign",
   ]);

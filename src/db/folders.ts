@@ -1,11 +1,12 @@
 import { and, asc, eq, inArray, isNull, type SQL, sql } from "drizzle-orm";
 import { truncateUtf16 } from "../lib/text";
+import { FIXED_VALUES } from "../platform/config-values";
 import type { Database } from ".";
 import { chunked } from "./chunk";
 import { type Folder, folders, subscriptions } from "./schema";
 import { nextSeq } from "./seq";
 
-export const MAX_FOLDER_NAME_LENGTH = 200;
+export const MAX_FOLDER_NAME_LENGTH = FIXED_VALUES.folderNameChars.value;
 
 /**
  * フォルダ名の空白をまとめ、長すぎれば切り詰める。中身がなければ null。

@@ -1,11 +1,18 @@
 import { and, desc, eq, isNull, sql } from "drizzle-orm";
 import { sha256Hex } from "../lib/crypto";
+import { FIXED_VALUES } from "../platform/config-values";
 import { type Database, getRow } from ".";
 import { savedPageHorizons, savedPages } from "./schema";
 import { nextSeq } from "./seq";
 
-export const SAVED_PAGE_LIMITS = { active: 2000, total: 4000, url: 2048, title: 300 } as const;
-export const SAVED_PAGE_REMOVAL_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+export const SAVED_PAGE_LIMITS = {
+  active: FIXED_VALUES.savedPageActiveCount.value,
+  total: FIXED_VALUES.savedPageTotalCount.value,
+  url: 2048,
+  title: 300,
+} as const;
+export const SAVED_PAGE_REMOVAL_RETENTION_MS =
+  FIXED_VALUES.savedPageRemovalRetentionDays.value * 24 * 60 * 60 * 1000;
 
 export type SavedPage = { id: string; url: string; title: string | null; savedAt: Date };
 export type SavedPageCursor = { at: number; id: string };
