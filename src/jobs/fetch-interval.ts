@@ -1,4 +1,5 @@
 import type { Feed } from "../db/schema";
+import { FIXED_VALUES } from "../platform/config-values";
 
 /*
  * フィードごとの取得の間隔（docs/decisions/jobs.md の 7、8）。
@@ -11,17 +12,17 @@ import type { Feed } from "../db/schema";
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 /** 取得の間隔の上限。設定の間隔がこれより長ければ、設定の間隔 */
-export const MAX_FETCH_INTERVAL_MS = DAY_MS;
+export const MAX_FETCH_INTERVAL_MS = FIXED_VALUES.fetchIntervalCeilingDays.value * DAY_MS;
 
 /** 失敗を記録し始めてから、取得を週 1 回にするまでの期間（docs/decisions/jobs.md の 9） */
-export const FETCH_FAILURE_WINDOW_MS = 30 * DAY_MS;
-export const STALLED_FETCH_INTERVAL_MS = 7 * DAY_MS;
+export const FETCH_FAILURE_WINDOW_MS = FIXED_VALUES.fetchFailureWindowDays.value * DAY_MS;
+export const STALLED_FETCH_INTERVAL_MS = FIXED_VALUES.stalledFetchIntervalDays.value * DAY_MS;
 
 /** 記事の出るペースを見る期間 */
-export const PACE_WINDOW_MS = 7 * DAY_MS;
+export const PACE_WINDOW_MS = FIXED_VALUES.fetchPaceWindowDays.value * DAY_MS;
 
 /** 記事の出るペースを見るのに使う記事の数の上限（新しい順） */
-export const PACE_SAMPLE = 50;
+export const PACE_SAMPLE = FIXED_VALUES.fetchPaceSampleCount.value;
 
 /** 取得の間隔の上限。設定の間隔（下限）が 1 日より長ければ、設定の間隔 */
 export function maxFetchInterval(minMs: number): number {
@@ -55,7 +56,7 @@ export function decideFetchInterval(
 
   const oldest = Math.min(now, ...times);
   const averageGap = (now - oldest) / times.length;
-  return clamp(Math.round(averageGap / 3), input.minMs, maxMs);
+  return clamp(Math.round(averageGap / FIXED_VALUES.fetchPaceDivisor.value), input.minMs, maxMs);
 }
 
 /**

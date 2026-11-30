@@ -19,6 +19,11 @@ const DEFAULTS = {
   jobRunRetentionDays: 7,
   systemSampleRetentionDays: 30,
   translationLongThresholdChars: 3000,
+  feedLeaseRoundsPerScheduleCount: 20,
+  backgroundIntervalMinutes: 10,
+  cleanUpUtcHour: 18,
+  opmlImportPerJobCount: 10,
+  feedContentPerJobCount: 30,
 };
 
 describe("設定できる数の値", () => {
@@ -111,6 +116,18 @@ describe("設定できる数の値", () => {
   it("ログに出す、受けた値は長ければ切る", () => {
     const { errors } = resolveConfigValues({ STORAGE_LIMIT_MIB: "9".repeat(100) });
     expect(errors[0]?.value).toHaveLength(40);
+  });
+
+  it("裏の仕事の区切り（BACKGROUND_INTERVAL_MINUTES）は 5 の倍数だけを受ける", () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    expect(readConfigValues({ BACKGROUND_INTERVAL_MINUTES: "15" }).backgroundIntervalMinutes).toBe(
+      15,
+    );
+    for (const value of ["7", "0", "65"]) {
+      expect(() => readConfigValues({ BACKGROUND_INTERVAL_MINUTES: value }), value).toThrow(
+        ConfigValuesError,
+      );
+    }
   });
 
   it("刻みのある値は、その倍数だけを受ける", () => {

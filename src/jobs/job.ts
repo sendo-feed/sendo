@@ -1,20 +1,13 @@
 import { z } from "zod";
 import { MAX_FOLDER_NAME_LENGTH } from "../db/folders";
 import { MAX_URL_LENGTH } from "../opml";
+import { CONFIG_VALUES } from "../platform/config-values";
 
 /** 記事を指定した言語の判定の仕事 1 つに入れる記事の数（docs/decisions/jobs.md の 4、13） */
 export const LANGUAGE_ARTICLES_PER_JOB = 10;
 
 /** 記事の解析の仕事 1 つに入れる記事の数（docs/decisions/article-analysis.md の 2） */
 export const ANALYSIS_ARTICLES_PER_JOB = 100;
-
-/**
- * インポートを 1 つのジョブで処理する件数。
- *
- * 1 つの仕事が扱う量を抑える（docs/decisions/jobs.md の 4）。1 件ずつ別のフォルダに入れ直す最悪の
- * 場合でも、フォルダの作成と検索（2）、フィードの登録（2）、フォルダの割り当て（件数分）で 14 クエリで済む
- */
-export const IMPORT_CHUNK_SIZE = 10;
 
 /**
  * キューに流す仕事。表に積んだ中身は、取り出す側で必ず検証する（壊れた行や古い形の仕事を動かさない）。
@@ -133,7 +126,8 @@ export const jobSchema = z.discriminatedUnion("type", [
         }),
       )
       .min(1)
-      .max(IMPORT_CHUNK_SIZE),
+      // 値を下げて起動し直しても、前に積んだ仕事を読めるよう、範囲の最大で確かめる（container.md の 11）
+      .max(CONFIG_VALUES.opmlImportPerJobCount.max),
   }),
 ]);
 

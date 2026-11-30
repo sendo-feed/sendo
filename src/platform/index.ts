@@ -445,12 +445,6 @@ export interface Platform {
 }
 
 /**
- * 定期実行の間隔（分。docs/decisions/jobs.md の 12）。時計のこの分の区切りごとに、取得の時期が来た
- * フィードを積む（platform/node/scheduler.ts）
- */
-export const SCHEDULE_INTERVAL_MINUTES = 5;
-
-/**
  * 許可するメールの並び（カンマか空白で区切る）を読む。小文字にそろえ、空のものは除く。
  * 設定は実行環境ごとに渡し方が違うので、読むのは緩衝層の実装で行い、形だけここで決める。
  */

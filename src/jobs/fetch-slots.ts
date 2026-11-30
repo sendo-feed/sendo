@@ -1,5 +1,6 @@
 import type { Database } from "../db";
 import { recentPublished } from "../db/articles";
+import { FIXED_VALUES } from "../platform/config-values";
 import {
   decideFetchInterval,
   maxFetchInterval,
@@ -19,19 +20,19 @@ const MINUTE = 60 * 1000;
 const DAY = 24 * 60 * MINUTE;
 
 /** 枠を探すのに見る日数の上限 */
-export const SLOT_WINDOW_DAYS = 28;
+export const SLOT_WINDOW_DAYS = FIXED_VALUES.slotWindowDays.value;
 /** 枠を探すのに使う記事の数の上限。これに達したら（1 時間に 1 件を超えるペース）、枠は探さない */
-export const SLOT_SAMPLE = 700;
+export const SLOT_SAMPLE = FIXED_VALUES.slotSampleCount.value;
 /** 見る日数がこれに満たなければ、枠は探さない */
-export const SLOT_MIN_DAYS = 7;
+export const SLOT_MIN_DAYS = FIXED_VALUES.slotMinDays.value;
 /** 枠の幅 */
-export const SLOT_WIDTH_MS = 30 * MINUTE;
+export const SLOT_WIDTH_MS = FIXED_VALUES.slotWidthMinutes.value * MINUTE;
 /** 枠とみなす、同じ曜日のうち記事のある日の割合 */
-export const SLOT_RATIO = 0.6;
+export const SLOT_RATIO = FIXED_VALUES.slotRatio.value;
 /** 枠とみなすのに要る、記事のある日の数 */
-export const SLOT_MIN_HIT_DAYS = 3;
+export const SLOT_MIN_HIT_DAYS = FIXED_VALUES.slotMinHitDays.value;
 /** 枠の時刻を過ぎても記事がなければ、取り直す期間（枠のいちばん遅い時刻から） */
-export const SLOT_RETRY_MS = 60 * MINUTE;
+export const SLOT_RETRY_MS = FIXED_VALUES.slotRetryMinutes.value * MINUTE;
 
 /** 記事の公開日時と、その時刻まで分かるか */
 export type PublishedSample = { publishedAt: Date; timeKnown: boolean };

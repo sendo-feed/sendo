@@ -105,7 +105,7 @@ export async function enqueueRejudgeAfterWrite(
 }
 
 /**
- * 定期実行（10 分の区切り）。埋め込みの版を変えたあとの最初の遡及が終わった人と、統計を求め直す人の版を上げて
+ * 定期実行（裏の仕事の区切り。既定で 10 分）。埋め込みの版を変えたあとの最初の遡及が終わった人と、統計を求め直す人の版を上げて
  * 判定し直しを積み（2、4）、止まった判定し直しと、判定待ちの行が残った人の判定を拾う（5、6）
  */
 export async function enqueueStalledTagJudging(platform: JudgingPlatform): Promise<void> {
@@ -136,7 +136,7 @@ async function enqueueJudges(
 
 /**
  * 判定待ちの行を積んだ側（解析の仕事、取得の仕事、購読と取り込みの受信箱の補充、手直しの取り消しの API）が、
- * 行のある人の判定の仕事を積む（5）。積めなくても止めない（定期実行が 10 分の区切りで拾う）
+ * 行のある人の判定の仕事を積む（5）。積めなくても止めない（定期実行が裏の仕事の区切りで拾う）
  */
 export async function enqueueQueuedJudges(
   platform: Pick<Platform, "db" | "jobs">,

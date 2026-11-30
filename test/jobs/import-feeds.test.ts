@@ -149,7 +149,7 @@ describe("runImportFeeds", () => {
     expect(await listFolders(platform.db, userId)).toHaveLength(60);
   });
 
-  // 本番のジョブは IMPORT_CHUNK_SIZE 件ずつだが、ここで使う関数は件数を問わず分けて書き込む約束なので、
+  // 本番のジョブは opmlImportPerJobCount（既定 10、最大 50）件ずつだが、ここで使う関数は件数を問わず分けて書き込む約束なので、
   // 条件の変数を足しても 1 文の変数の上限（MAX_BOUND_PARAMETERS）に収まることを確かめる
   it("1 文の変数の上限を超える件数の既存の購読も、分けてフォルダに入れる", async () => {
     const { platform } = createTestPlatform({ now: () => NOW });

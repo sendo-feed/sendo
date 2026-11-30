@@ -2,8 +2,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createSession, SESSION_TTL_MS } from "../../src/db/sessions";
 import { runJob } from "../../src/jobs";
 import { runCleanUp } from "../../src/jobs/clean-up";
-import { MAX_CONTENT_BYTES, MAX_CONTENTS_PER_FETCH } from "../../src/jobs/fetch-feed";
+import { MAX_CONTENT_BYTES } from "../../src/jobs/fetch-feed";
 import type { Job } from "../../src/jobs/job";
+import { CONFIG_VALUES } from "../../src/platform/config-values";
 import { createSqliteJobQueue } from "../../src/platform/node/job-queue";
 import { createSafeFetch, type Resolver } from "../../src/platform/node/safe-fetch";
 import { testDb } from "../db";
@@ -760,7 +761,7 @@ describe("言葉のベル", () => {
     const [blog] = feeds;
     if (!blog) throw new Error("no feed");
     // 要約は description から採るので、言葉は本文にだけある
-    for (let i = 1; i <= MAX_CONTENTS_PER_FETCH; i++) {
+    for (let i = 1; i <= CONFIG_VALUES.feedContentPerJobCount.default; i++) {
       blog.source.items.push(
         world.item(`記事 ${i}`, MINUTE, { description: "要約", content: "<p>平常どおり</p>" }),
       );
@@ -780,7 +781,7 @@ describe("言葉のベル", () => {
     const { user, feeds, endpoint } = await wordReader(world, "障害");
     const [blog] = feeds;
     if (!blog) throw new Error("no feed");
-    for (let i = 1; i <= MAX_CONTENTS_PER_FETCH; i++) {
+    for (let i = 1; i <= CONFIG_VALUES.feedContentPerJobCount.default; i++) {
       blog.source.items.push(
         world.item(`記事 ${i}`, MINUTE, { description: "要約", content: "<p>平常どおり</p>" }),
       );

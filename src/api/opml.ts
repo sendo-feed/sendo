@@ -1,6 +1,5 @@
 import { createRoute, OpenAPIHono, z } from "@hono/zod-openapi";
 import { listSubscriptions } from "../db/subscriptions";
-import { IMPORT_CHUNK_SIZE } from "../jobs/job";
 import { readLimited, TooLargeError } from "../lib/read-limited";
 import { OpmlError, readOpml, writeOpml } from "../opml";
 import type { Platform } from "../platform";
@@ -103,11 +102,12 @@ export function opmlApi(platform: Platform) {
 
       // 1 つの仕事が扱う量を抑えるため、登録は小分けにしてキューで行う（docs/decisions/jobs.md の 4）
       const jobs = [];
-      for (let i = 0; i < result.entries.length; i += IMPORT_CHUNK_SIZE) {
+      const size = platform.configValues.opmlImportPerJobCount;
+      for (let i = 0; i < result.entries.length; i += size) {
         jobs.push({
           type: "import-feeds" as const,
           userId: c.get("user").id,
-          feeds: result.entries.slice(i, i + IMPORT_CHUNK_SIZE),
+          feeds: result.entries.slice(i, i + size),
         });
       }
       await platform.jobs.enqueue(jobs);
