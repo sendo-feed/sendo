@@ -12,14 +12,17 @@
  *   ものを使う。間にほかの結果が入ったら、数え直す
  */
 
+import { FIXED_VALUES } from "../platform/config-values";
+
 /** 一覧を取り直す間隔 */
-export const MODEL_REFRESH_MS = 24 * 60 * 60 * 1000;
+export const MODEL_REFRESH_MS =
+  FIXED_VALUES.translationModelRefreshDays.value * 24 * 60 * 60 * 1000;
 
 /** 一覧を取れなかったときに、取り直すまでの間隔（失敗のたびに、毎回の翻訳で頼まない） */
 export const MODEL_RETRY_MS = 60 * 60 * 1000;
 
 /** モデルを外すまでの、続けて起きた要求の形の誤りの数 */
-export const MAX_INVALID_REQUESTS = 3;
+export const MAX_INVALID_REQUESTS = FIXED_VALUES.translationInvalidRequestsCount.value;
 
 export interface ModelInfo {
   id: string;

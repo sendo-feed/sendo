@@ -48,19 +48,20 @@ import {
   TranslatorError,
 } from "../platform";
 import type { TranslationEffort } from "../platform/config";
+import { FIXED_VALUES } from "../platform/config-values";
 import { storageLimitBytes } from "../platform/resolve-config-values";
 import { type BodySegmentCounts, type BodySegments, splitBody } from "../translation/segments";
 
 /** 本文から送る文の合計の上限（Unicode の文字。docs/decisions/translation.md の 3） */
-export const MAX_TRANSLATED_BODY_CHARS = 60_000;
+export const MAX_TRANSLATED_BODY_CHARS = FIXED_VALUES.translatedBodyChars.value;
 
 /** 訳した本文（サニタイズしたあと）の大きさの上限（同じく 3） */
-export const MAX_TRANSLATED_BODY_BYTES = 256 * 1024;
+export const MAX_TRANSLATED_BODY_BYTES = FIXED_VALUES.translatedBodyBytes.value;
 
 /** 本文の補完に送る量の上限（docs/decisions/translation.md の 4） */
-const MAX_BATCH_REPAIRS = 2;
-const MAX_REPAIR_SEGMENTS = 4;
-const MAX_REPAIR_CHARS = 4_000;
+const MAX_BATCH_REPAIRS = FIXED_VALUES.translationRepairArticlesCount.value;
+const MAX_REPAIR_SEGMENTS = FIXED_VALUES.translationRepairSegmentsCount.value;
+const MAX_REPAIR_CHARS = FIXED_VALUES.translationRepairChars.value;
 
 type BatchRow = Awaited<ReturnType<typeof listBatchRows>>[number];
 type TranslatedBatchResult = Extract<BatchTranslationResult, { status: "translated" }>;
@@ -152,12 +153,14 @@ type MaintainPlatform = Pick<
  * @returns 写した行の数
  */
 export async function spreadRetranslations(
-  platform: Pick<Platform, "db" | "syncUpdates">,
+  platform: Pick<Platform, "db" | "syncUpdates" | "configValues">,
   sourceId?: string,
 ): Promise<number> {
   const copied: string[] = [];
   try {
-    for (const articleId of await listRetranslationTargets(platform.db, { sourceId })) {
+    // 1 回に写す行の数（残りは次の定期実行。docs/decisions/jobs.md の 4）
+    const limit = platform.configValues.retranslationCopyPerScheduleCount;
+    for (const articleId of await listRetranslationTargets(platform.db, { sourceId, limit })) {
       if (await copyRetranslation(platform.db, articleId)) copied.push(articleId);
     }
   } finally {
@@ -195,7 +198,10 @@ export async function maintainTranslations(platform: MaintainPlatform): Promise<
   if (translator === undefined) {
     return { reverted: reverted.length, spread, decided: 0, written: 0, sent: 0 };
   }
-  const decided = await decideTranslations(platform.db);
+  const decided = await decideTranslations(
+    platform.db,
+    platform.configValues.translationDecidePerJobCount,
+  );
   await notifyTranslationChanged(
     platform,
     decided.filter((row) => row.delivered).map((row) => row.articleId),
@@ -226,7 +232,7 @@ async function sendBatch(platform: MaintainPlatform, translator: Translator): Pr
   const { db } = platform;
   await releaseStaleBatchMarks(db);
   const key = crypto.randomUUID();
-  const ids = await markForBatch(db, key);
+  const ids = await markForBatch(db, key, platform.configValues.translationSendPerJobCount);
   if (ids.length === 0) return 0;
   const requests: BatchTranslationRequest[] = [];
   const empty: string[] = [];
@@ -321,7 +327,11 @@ async function checkBatches(platform: MaintainPlatform, translator: Translator):
   await configureStorage(db, storageLimitBytes(platform.configValues));
   let count = 0;
   const repairBudget = { translator, remaining: MAX_BATCH_REPAIRS };
-  for (const batchId of await listBatchesToCheck(db)) {
+  const batchIds = await listBatchesToCheck(
+    db,
+    platform.configValues.translationBatchChecksPerScheduleCount,
+  );
+  for (const batchId of batchIds) {
     try {
       count += await checkBatch(platform, repairBudget, batchId);
     } catch (error) {
