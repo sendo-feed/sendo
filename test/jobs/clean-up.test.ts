@@ -3,7 +3,7 @@ import { insertArticles } from "../../src/db/articles";
 import { readRemovalHorizon } from "../../src/db/retention";
 import { unsubscribe } from "../../src/db/subscriptions";
 import { runJob } from "../../src/jobs";
-import { runCleanUp, SWEEP_BATCH, SWEEP_ROUNDS } from "../../src/jobs/clean-up";
+import { runCleanUp, SWEEP_ROUNDS } from "../../src/jobs/clean-up";
 import type { Job } from "../../src/jobs/job";
 import { enqueueDailyCleanUp } from "../../src/jobs/schedule";
 import { CONFIG_VALUES } from "../../src/platform/config-values";
@@ -96,7 +96,8 @@ describe("runCleanUp", () => {
 
 describe("通知の行の片付け（docs/decisions/notifications.md の 10）", () => {
   /** 1 つの仕事で消せる通知の行の数 */
-  const PER_JOB = SWEEP_ROUNDS.bellNotifications * SWEEP_BATCH;
+  const PER_JOB =
+    SWEEP_ROUNDS.bellNotifications * CONFIG_VALUES.cleanUpRowsPerStatementCount.default;
   const CONTINUATION: Job = { type: "clean-up-bell-notifications" };
 
   /**
@@ -150,6 +151,21 @@ describe("通知の行の片付け（docs/decisions/notifications.md の 10）",
     expect(runs).toBe(2);
     // 作ってから 1 日たっていない行は残る
     expect(await rows()).toBe(1);
+  });
+
+  it("1 つの文で消す行の数（CLEAN_UP_ROWS_PER_STATEMENT_COUNT）の両端（100 と 5000）で、その数ずつ消す", async () => {
+    for (const batch of [100, 5000]) {
+      const { platform, enqueued } = createTestPlatform({
+        configValues: defaultConfigValues({ cleanUpRowsPerStatementCount: batch }),
+      });
+      const perJob = SWEEP_ROUNDS.bellNotifications * batch;
+      await seedNotifications(platform, perJob + 1);
+
+      await runJob(platform, { type: "clean-up" });
+      // 1 つの仕事で消すのは、文の数 × この値まで。残りは続きの仕事に回す
+      expect(await rows(), `${batch}`).toBe(2);
+      expect(enqueued, `${batch}`).toEqual([CONTINUATION]);
+    }
   });
 
   it("最後の文がちょうど満杯なら続きを積み、消すもののなかった続きの仕事は積まない", async () => {
@@ -244,7 +260,7 @@ describe("仕事の実行の記録の片付け（docs/decisions/system-status.md
 
   it("最後の文まで満杯に消したら続きの仕事を積み、続きの仕事が残りを消す（流入に追いつく）", async () => {
     const { platform, enqueued } = createTestPlatform({ now: () => NOW });
-    const limit = SWEEP_ROUNDS.jobRuns * SWEEP_BATCH;
+    const limit = SWEEP_ROUNDS.jobRuns * CONFIG_VALUES.cleanUpRowsPerStatementCount.default;
     // 1 回の上限より 1 行多い古い記録（動かして作るには多すぎるので、直接入れる）
     await testDb
       .prepare(`
@@ -269,7 +285,7 @@ describe("仕事の実行の記録の片付け（docs/decisions/system-status.md
 
   it("上限ちょうど消して残りがなくても、続きの仕事は 1 回だけで止まる", async () => {
     const { platform, enqueued } = createTestPlatform({ now: () => NOW });
-    const limit = SWEEP_ROUNDS.jobRuns * SWEEP_BATCH;
+    const limit = SWEEP_ROUNDS.jobRuns * CONFIG_VALUES.cleanUpRowsPerStatementCount.default;
     await testDb
       .prepare(`
         WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?)

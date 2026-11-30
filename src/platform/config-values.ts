@@ -137,6 +137,41 @@ export const CONFIG_VALUES = {
     whenToChange:
       "ディスクに余裕があり、古い記事を長く残したいときは増やす。ディスクが小さいときは減らし、WAL とバックアップの分の空きを残す。誤った値では起動しない",
   },
+  storageEvictionPerJobCount: {
+    env: "STORAGE_EVICTION_PER_JOB_COUNT",
+    default: 100,
+    min: 1,
+    max: 500,
+    unit: "count",
+    decision: { file: "retention.md", item: "4" },
+    summary: "容量が圧迫したときに、1 つの仕事で消す記事の数（仕事は UTC の 1 日に 10 回まで）",
+    reason: "1 日に消すのは 1,000 件まで。容量を誤って小さくしても、1 日で大量には消えない",
+    whenToChange:
+      "取り込む量が多く、1 日に消せる量が追いつかないときは増やす。増やすと、容量を誤って小さくしたときに 1 日に消える量も増える（最大の 500 で 1 日 5,000 件）。増やすときは、消した記事の分だけ増える本文の書き留めと削除記録を消せるよう、CLEAN_UP_ROWS_PER_STATEMENT_COUNT も合わせて増やす",
+  },
+  storageMeasurementPerJobCount: {
+    env: "STORAGE_MEASUREMENT_PER_JOB_COUNT",
+    default: 30,
+    min: 1,
+    max: 100,
+    unit: "count",
+    decision: { file: "retention.md", item: "2" },
+    summary: "使用量を数え直すときに、1 つの仕事で数える本文の数",
+    reason: "本文のファイルを読む数を抑え、1 つの仕事を短くする",
+    whenToChange: "本文が多く、数え直しが長くかかるときは増やす",
+  },
+  cleanUpRowsPerStatementCount: {
+    env: "CLEAN_UP_ROWS_PER_STATEMENT_COUNT",
+    default: 500,
+    min: 100,
+    max: 5000,
+    unit: "count",
+    decision: { file: "jobs.md", item: "4" },
+    summary: "1 日 1 回の片付けで、1 つの文で消す行の数",
+    reason: "1 つの文が書き込みの錠を持つ時間を短くし、片付けの間も API の書き込みを待たせない",
+    whenToChange:
+      "利用者が多いか、容量の片付けで消す記事を増やして、消す記録が 1 日で消しきれないときは増やす。片付けは種類ごとに 1 日に数回の文しか流さないので、本文の書き留めは 1 日にこの値の 2 倍、削除記録は 3 倍までしか消えない。遅いディスクで、片付けの間に API が遅れるときは減らす",
+  },
   jobRunRetentionDays: {
     env: "JOB_RUN_RETENTION_DAYS",
     default: 7,
@@ -228,6 +263,56 @@ export const FIXED_VALUES = {
   slotMinHitDays: { value: 3, unit: "days", decision: { file: "jobs.md", item: "11" } },
   slotRetryMinutes: { value: 60, unit: "minutes", decision: { file: "jobs.md", item: "11" } },
   scheduleIntervalMinutes: { value: 5, unit: "minutes", decision: { file: "jobs.md", item: "12" } },
+  // 保存容量と古い記事の片付け（docs/decisions/retention.md）。1 行の見積もりはトリガーの SQL にも
+  // 書いてあり、同じ値かをテストで確かめる（test/platform/fixed-values-sql.test.ts）
+  articleRowBytes: { value: 2048, unit: "bytes", decision: { file: "retention.md", item: "2" } },
+  inboxRowBytes: { value: 512, unit: "bytes", decision: { file: "retention.md", item: "2" } },
+  removalRowBytes: { value: 256, unit: "bytes", decision: { file: "retention.md", item: "2" } },
+  extractionRowBytes: { value: 256, unit: "bytes", decision: { file: "retention.md", item: "2" } },
+  contentRowBytes: { value: 256, unit: "bytes", decision: { file: "retention.md", item: "2" } },
+  candidateRowBytes: { value: 128, unit: "bytes", decision: { file: "retention.md", item: "2" } },
+  feedCategoryRowBytes: {
+    value: 128,
+    unit: "bytes",
+    decision: { file: "retention.md", item: "2" },
+  },
+  analysisRowBytes: { value: 256, unit: "bytes", decision: { file: "retention.md", item: "2" } },
+  articleLanguageRowBytes: {
+    value: 512,
+    unit: "bytes",
+    decision: { file: "retention.md", item: "2" },
+  },
+  articleTranslationRowBytes: {
+    value: 512,
+    unit: "bytes",
+    decision: { file: "retention.md", item: "2" },
+  },
+  articleTagRowBytes: { value: 256, unit: "bytes", decision: { file: "retention.md", item: "2" } },
+  tagSimilarityRowBytes: {
+    value: 256,
+    unit: "bytes",
+    decision: { file: "retention.md", item: "2" },
+  },
+  /** 使用量がこの割合以上で片付けを始める */
+  storageReclaimStartRatio: {
+    value: 0.9,
+    unit: "ratio",
+    decision: { file: "retention.md", item: "3" },
+  },
+  /** 片付けはこの割合以下を目指す */
+  storageReclaimTargetRatio: {
+    value: 0.8,
+    unit: "ratio",
+    decision: { file: "retention.md", item: "3" },
+  },
+  /** 容量の片付けの仕事を、UTC の 1 日に動かす回数 */
+  storageEvictionPerDayCount: {
+    value: 10,
+    unit: "times",
+    decision: { file: "retention.md", item: "4" },
+  },
+  /** 受信箱の削除記録を残す日数（差分同期の 3 も同じ） */
+  removalRetentionDays: { value: 30, unit: "days", decision: { file: "retention.md", item: "5" } },
   // 裏の仕事の実行状況（docs/decisions/system-status.md）
   /** 標本の区切り。裏の仕事の区切り（backgroundIntervalMinutes）によらない */
   systemSampleIntervalMinutes: {

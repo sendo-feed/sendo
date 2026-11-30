@@ -1,4 +1,5 @@
 import { type SQL, sql } from "drizzle-orm";
+import { FIXED_VALUES } from "../platform/config-values";
 import { type Database, getRow } from ".";
 import { CHAIN_STORAGE_SHARE } from "./article-analyses";
 import { DB_NOW_MS } from "./clock";
@@ -32,7 +33,7 @@ export const REJUDGE_DELAY_MS = 60 * 1000;
 /** 1 つの判定し直しの仕事が判定する受信箱の記事の数（6） */
 export const REJUDGE_ARTICLES_PER_JOB = 500;
 /** 記事のタグの 1 行が保存容量に数える大きさ（migrations/0084_article-tags-triggers.sql） */
-const ARTICLE_TAG_ROW_BYTES = 256;
+const ARTICLE_TAG_ROW_BYTES = FIXED_VALUES.articleTagRowBytes.value;
 
 /** libsql は blob を ArrayBuffer で返すので、Uint8Array にそろえる */
 function asBytes(value: unknown): Uint8Array | null {
@@ -709,7 +710,7 @@ export async function findPendingJudgeUsers(db: Database, limit: number): Promis
 /** 正規化した値がこの値以上の組の類似度を保存する（3。判定の版に含める） */
 export const SIMILARITY_SAVE_THRESHOLD = 1.0;
 /** 類似度の 1 行が保存容量に数える大きさ（docs/decisions/retention.md の 2。migrations/0094_tag-similarities-triggers.sql） */
-const SIMILARITY_ROW_BYTES = 256;
+const SIMILARITY_ROW_BYTES = FIXED_VALUES.tagSimilarityRowBytes.value;
 
 /** その人の、指定した記事の類似度の行（タグと記事の組ごと） */
 export async function readSimilarities(

@@ -15,6 +15,7 @@ import { MAX_ITEMS } from "../../src/fetcher/parse-feed";
 import { runCleanUp } from "../../src/jobs/clean-up";
 import { runFetchFeed } from "../../src/jobs/fetch-feed";
 import { canStoreArticles, measureExistingContents, reclaimStorage } from "../../src/jobs/storage";
+import { defaultConfigValues } from "../../src/platform/resolve-config-values";
 import { testDb } from "../db";
 import {
   addToInbox,
@@ -166,6 +167,33 @@ describe("容量による記事の保管", () => {
     expect(await articleIds(platform)).toEqual(["old"]);
   });
 
+  it("1 つの仕事で消す数（STORAGE_EVICTION_PER_JOB_COUNT）を 1 にすると、1 回の片付けで消すのは 1 件だけ", async () => {
+    const { platform } = createTestPlatform({
+      configValues: defaultConfigValues({ storageEvictionPerJobCount: 1 }),
+    });
+    await seed(platform, ["a", "b", "c"]);
+    setStorageLimitBytes(platform, 1);
+    expect((await reclaimStorage(platform)).articles).toBe(1);
+    expect(await articleIds(platform)).toEqual(["b", "c"]);
+  });
+
+  it("1 つの仕事で消す数を最大（500）にすると、1 回で 500 件まで消し、1 日の回数（10 回）の上限は変わらない", async () => {
+    const { platform } = createTestPlatform({
+      configValues: defaultConfigValues({ storageEvictionPerJobCount: 500 }),
+    });
+    const ids = Array.from({ length: 501 }, (_, i) => `a${String(i).padStart(3, "0")}`);
+    await seed(platform, ids);
+    setStorageLimitBytes(platform, 1);
+    expect((await reclaimStorage(platform)).articles).toBe(500);
+    expect(await articleIds(platform)).toEqual(["a500"]);
+
+    await platform.db.run(
+      sql`update storage_usage set eviction_day = cast(unixepoch() / 86400 as integer), eviction_batches = 10`,
+    );
+    expect((await reclaimStorage(platform)).articles).toBe(0);
+    expect(await articleIds(platform)).toEqual(["a500"]);
+  });
+
   it("解析が打ち切られた場合と、完全に読み切れた場合の掲載状態を分ける", async () => {
     const { platform } = createTestPlatform();
     const feed = await seed(platform, ["old", "listed"]);
@@ -227,6 +255,20 @@ describe("本文の容量と既存データ", () => {
         )
       )?.bytes,
     ).toBe(12);
+  });
+
+  it("数え直す数（STORAGE_MEASUREMENT_PER_JOB_COUNT）を 1 にすると、1 つの仕事で数えるのは 1 件だけ", async () => {
+    const { platform } = createTestPlatform({
+      configValues: defaultConfigValues({ storageMeasurementPerJobCount: 1 }),
+    });
+    for (const key of ["feed/legacy-a", "feed/legacy-b"]) {
+      await platform.content.put(key, "既存本文");
+      await platform.db.run(sql`insert into content_sizes (key, bytes) values (${key}, null)`);
+    }
+    await measureExistingContents(platform);
+    expect((await readStorageUsage(platform.db)).unmeasured).toBe(1);
+    await measureExistingContents(platform);
+    expect((await readStorageUsage(platform.db)).unmeasured).toBe(0);
   });
 
   it("抽出した本文の追加と、失敗から成功への更新にも容量上限を適用する", async () => {

@@ -24,6 +24,9 @@ const DEFAULTS = {
   cleanUpUtcHour: 18,
   opmlImportPerJobCount: 10,
   feedContentPerJobCount: 30,
+  storageEvictionPerJobCount: 100,
+  storageMeasurementPerJobCount: 30,
+  cleanUpRowsPerStatementCount: 500,
 };
 
 describe("設定できる数の値", () => {

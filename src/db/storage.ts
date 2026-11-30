@@ -1,4 +1,5 @@
 import { sql } from "drizzle-orm";
+import { FIXED_VALUES } from "../platform/config-values";
 import { type Database, getRow } from ".";
 import { DB_NOW_MS } from "./clock";
 
@@ -102,7 +103,8 @@ export async function evictArticles(
       ? sql`1`
       : sql`exists (
     select 1 from storage_usage where id = 1 and reclaim_token = ${reclaimToken}
-      and reclaim_until > ${DB_NOW_MS} and bytes > limit_bytes * 0.8
+      and reclaim_until > ${DB_NOW_MS}
+      and bytes > limit_bytes * ${FIXED_VALUES.storageReclaimTargetRatio.value}
   )`;
   const chosen = sql`a.id in (select value from json_each(${JSON.stringify(ids)}))`;
   const inbox = await db.all<{ id: string }>(sql`delete from user_articles
