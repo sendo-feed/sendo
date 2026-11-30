@@ -232,6 +232,7 @@ export function createTestPlatform(overrides: Partial<Platform> = {}) {
     auth: { allowedEmails: new Set(), adminEmails: new Set(), google: undefined, oauth: undefined },
     configValues: defaultConfigValues(),
     memory: () => ({ rssBytes: 100 * 1024 * 1024, heapUsedBytes: 40 * 1024 * 1024 }),
+    startedAt: new Date(),
     pageContent: unusedPageContent,
     languageDetection: unusedLanguageDetection,
     articleAnalysis: unusedArticleAnalysis,

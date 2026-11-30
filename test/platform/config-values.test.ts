@@ -43,6 +43,16 @@ const DEFAULTS = {
   translationSendPerJobCount: 100,
   translationBatchChecksPerScheduleCount: 10,
   retranslationCopyPerScheduleCount: 100,
+  feedFetchBacklogDelayMinutes: 10,
+  discordFetchBacklogDelayMinutes: 10,
+  articleLanguageBacklogDelayMinutes: 20,
+  articleSearchBacklogDelayMinutes: 20,
+  articleAnalysisBacklogDelayMinutes: 80,
+  articleAnalysisBackfillBacklogDelayMinutes: 60,
+  translationBacklogDelayMinutes: 120,
+  tagJudgeBacklogDelayMinutes: 20,
+  tagRejudgeBacklogDelayMinutes: 30,
+  storageMeasureBacklogDelayMinutes: 60,
 };
 
 describe("設定できる数の値", () => {

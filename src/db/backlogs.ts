@@ -1,19 +1,23 @@
 /**
  * 裏の仕組みの積み残しを報告する口（docs/decisions/system-status.md の 2）。ジョブの表の外に待ちを持つ仕組み
- * ごとに、待っている数、いちばん古い待ちの時刻、最後に進んだ時刻を同じ形で返す。数える文は読むだけで、
- * 重い読み取り（platform.heavyRead）で流す。
+ * ごとに、待っている数、いちばん古い待ちの時刻、最後に進んだ時刻、1 回に拾える数、遅れとみなす長さを同じ形で
+ * 返す。数える文は読むだけで、重い読み取り（platform.heavyRead）で流す。遅れの状態は、この値から
+ * system-status/backlog-state.ts が決める。
  *
  * 何を待ちとして数えるかは、それぞれの決定と、その仕組みが拾う条件に従う（関数名を添える）。待ちをジョブの表の
  * 行だけで持つ仕組み（ページの本文の抽出、ベルの通知を送る仕事など）は、ジョブの表の種類ごとの数で足りるので、
  * ここには入れない。1 日 1 回の片付けが消す行も数えない。
  *
- * ジョブの表の外に待ちを持つ裏の仕組みを足すときは、同じ PR でここにも口を足す（AGENTS.md）
+ * ジョブの表の外に待ちを持つ裏の仕組みを足すときは、同じ PR でここにも口を足し、1 回に拾える数と、遅れとみなす
+ * 長さ（設定できる値の一覧の <名前>_BACKLOG_DELAY_MINUTES）も決める（AGENTS.md、決定の 2 の表）
  */
 import { type SQL, sql } from "drizzle-orm";
 import type { HeavyRead } from "../platform";
+import type { ConfigValues } from "../platform/config-values";
 import type { Database } from ".";
 import { type AnalysisRevisions, waitingForAnalysis } from "./article-analysis-backfill";
 import { DB_NOW_MS } from "./clock";
+import { MAX_LEASE } from "./feeds";
 
 /** 口の名前（英語の固定の名前）。並びは返す順 */
 export const BACKLOG_NAMES = [
@@ -47,7 +51,37 @@ export interface BacklogReport {
   oldestPendingAt: Date | null;
   /** 最後に進んだ時刻（待ちを 1 件以上減らした最後の時刻）。まだ進んでいなければ null */
   lastProgressAt: Date | null;
+  /** 1 回の区切りで拾える上限。1 回の上限のない仕組み（連鎖、続きの仕事）は null */
+  perRunCount: number | null;
+  /** 遅れとみなす長さ（分） */
+  delayAfterMinutes: number;
 }
+
+/**
+ * 遅れを測る起点（決定の 2 の表）。oldest はいちばん古い待ちの時刻、progress は最後に進んだ時刻と sendo が
+ * 起動した時刻の新しいほう（いちばん古い待ちの時刻が、待ち始めを表さない仕組み）
+ */
+export type BacklogMeasuredFrom = "oldest" | "progress";
+
+/** 遅れの状態（決定の 2）。決めるのは system-status/backlog-state.ts の judgeBacklog */
+export const BACKLOG_STATES = ["idle", "on_schedule", "delay_expected", "delayed"] as const;
+export type BacklogState = (typeof BACKLOG_STATES)[number];
+
+/** 口の値に、遅れを測る起点と状態を足したもの */
+export interface BacklogStatus extends BacklogReport {
+  /** 遅れを測る起点の時刻。待ちがないか、起点が分からなければ null */
+  waitedSince: Date | null;
+  state: BacklogState;
+}
+
+/**
+ * 標本に残した積み残し。前の版の sendo が取った行は、1 回に拾える数、遅れとみなす長さ、起点、状態を持たない
+ * ので null になる（決定の 3）
+ */
+export type SampledBacklog = Omit<BacklogStatus, "delayAfterMinutes" | "state"> & {
+  delayAfterMinutes: number | null;
+  state: BacklogState | null;
+};
 
 export interface BacklogInput {
   now: Date;
@@ -57,6 +91,79 @@ export interface BacklogInput {
   analysisRevisions: AnalysisRevisions;
   /** 新しい記事の解析として数える、取り込んでからの長さ（拾い直しの窓。jobs/article-analyses.ts） */
   analysisWindowMs: number;
+  /** 起動したときに求めた設定できる値（1 回に拾える数と遅れとみなす長さを、ここから求める） */
+  configValues: ConfigValues;
+}
+
+/**
+ * 仕組みごとの、1 回に拾える数と遅れとみなす長さ（決定の 2 の表）。1 回に拾える数は、仕組みが実際に使う上限
+ * （設定できる値と MAX_LEASE）から求め、同じ数をここに書かない
+ */
+export function backlogLimits(
+  configValues: ConfigValues,
+): Record<
+  BacklogName,
+  { perRunCount: number | null; delayAfterMinutes: number; measuredFrom: BacklogMeasuredFrom }
+> {
+  // 定期実行が 1 回に借りる（積む）フィードの数（jobs/schedule.ts の enqueueDueFeeds）。Discord も同じ上限で積む
+  const leasePerSchedule = MAX_LEASE * configValues.feedLeaseRoundsPerScheduleCount;
+  return {
+    "feed-fetch": {
+      perRunCount: leasePerSchedule,
+      delayAfterMinutes: configValues.feedFetchBacklogDelayMinutes,
+      measuredFrom: "oldest",
+    },
+    "discord-fetch": {
+      perRunCount: leasePerSchedule,
+      delayAfterMinutes: configValues.discordFetchBacklogDelayMinutes,
+      measuredFrom: "oldest",
+    },
+    // 連鎖で積み、残りは続きの仕事に引き継ぐ
+    "article-language": {
+      perRunCount: null,
+      delayAfterMinutes: configValues.articleLanguageBacklogDelayMinutes,
+      measuredFrom: "oldest",
+    },
+    // 裏の区切りごとの索引の仕事（jobs/article-search.ts）
+    "article-search": {
+      perRunCount: configValues.searchIndexPerJobCount,
+      delayAfterMinutes: configValues.articleSearchBacklogDelayMinutes,
+      measuredFrom: "oldest",
+    },
+    // 新しい記事は連鎖で積み、拾い直しは裏の区切りごとにこの数まで拾う（jobs/article-analyses.ts）
+    "article-analysis": {
+      perRunCount: configValues.analysisRepickPerScheduleCount,
+      delayAfterMinutes: configValues.articleAnalysisBacklogDelayMinutes,
+      measuredFrom: "oldest",
+    },
+    "article-analysis-backfill": {
+      perRunCount: null,
+      delayAfterMinutes: configValues.articleAnalysisBackfillBacklogDelayMinutes,
+      measuredFrom: "progress",
+    },
+    // 待ちにバッチの結果を待つ記事も入るので、送る数とは比べない（決定の 2 の理由）
+    translation: {
+      perRunCount: null,
+      delayAfterMinutes: configValues.translationBacklogDelayMinutes,
+      measuredFrom: "oldest",
+    },
+    "tag-judge": {
+      perRunCount: null,
+      delayAfterMinutes: configValues.tagJudgeBacklogDelayMinutes,
+      measuredFrom: "progress",
+    },
+    "tag-rejudge": {
+      perRunCount: null,
+      delayAfterMinutes: configValues.tagRejudgeBacklogDelayMinutes,
+      measuredFrom: "oldest",
+    },
+    // 取得の仕事ごとに測る
+    "storage-measure": {
+      perRunCount: null,
+      delayAfterMinutes: configValues.storageMeasureBacklogDelayMinutes,
+      measuredFrom: "progress",
+    },
+  };
 }
 
 /**
@@ -203,6 +310,7 @@ export async function reportBacklogs(
   input: BacklogInput,
 ): Promise<BacklogReport[]> {
   const queries = reportQueries(input);
+  const limits = backlogLimits(input.configValues);
   const reports: BacklogReport[] = [];
   for (const name of BACKLOG_NAMES) {
     const [row] = await heavyRead.all<{
@@ -219,6 +327,8 @@ export async function reportBacklogs(
           ? new Date(row.oldest)
           : null,
       lastProgressAt: row?.last === null || row?.last === undefined ? null : new Date(row.last),
+      perRunCount: limits[name].perRunCount,
+      delayAfterMinutes: limits[name].delayAfterMinutes,
     });
   }
   return reports;

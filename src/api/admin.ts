@@ -7,7 +7,7 @@
  */
 import { createRoute, OpenAPIHono, z } from "@hono/zod-openapi";
 import type { MiddlewareHandler } from "hono";
-import { BACKLOG_NAMES } from "../db/backlogs";
+import { BACKLOG_NAMES, BACKLOG_STATES, type SampledBacklog } from "../db/backlogs";
 import { JOB_RUN_RESULTS, type User } from "../db/schema";
 import { readStorageUsage } from "../db/storage";
 import {
@@ -102,19 +102,73 @@ const RunningJobSchema = z
   })
   .openapi("AdminRunningJob");
 
+const backlogReportFields = {
+  name: z.enum(BACKLOG_NAMES).openapi({ description: "裏の仕組みの名前" }),
+  pending: z.int().nonnegative().openapi({ description: "待っている数" }),
+  oldestPendingAt: dateTime.nullable().openapi({
+    description: "いちばん古い待ちの時刻。待ちがないか、時刻が分からなければ null",
+  }),
+  lastProgressAt: dateTime.nullable().openapi({
+    description: "最後に進んだ時刻（待ちを 1 件以上減らした最後の時刻）。まだ進んでいなければ null",
+  }),
+  perRunCount: z.int().positive().nullable().openapi({
+    description:
+      "1 回の区切りで拾える上限。前の処理が終わったら積む（連鎖）など、1 回の上限のない仕組みは null",
+  }),
+  waitedSince: dateTime.nullable().openapi({
+    description:
+      "遅れを測る起点の時刻。いちばん古い待ちの時刻か、それが待ち始めを表さない仕組みでは、最後に進んだ時刻と sendo が起動した時刻の新しいほう。待ちがないか、起点が分からなければ null",
+  }),
+};
+const delayAfterMinutesDescription =
+  "遅れとみなす長さ（分）。起点から値を集め始めた時刻までがこれを超えたら delayed";
+const stateDescription =
+  "遅れの状態（docs/decisions/system-status.md の 2）。idle（待ちが 0）、delayed（待った長さが遅れとみなす長さを超える）、delay_expected（待ちが 1 回に拾える数を超える）、on_schedule（それ以外）。この順に見て、最初に当てはまるもの。値は今後増えうる";
+
 const BacklogSchema = z
   .object({
-    name: z.enum(BACKLOG_NAMES).openapi({ description: "裏の仕組みの名前" }),
-    pending: z.int().nonnegative().openapi({ description: "待っている数" }),
-    oldestPendingAt: dateTime.nullable().openapi({
-      description: "いちばん古い待ちの時刻。待ちがないか、時刻が分からなければ null",
-    }),
-    lastProgressAt: dateTime.nullable().openapi({
-      description:
-        "最後に進んだ時刻（待ちを 1 件以上減らした最後の時刻）。まだ進んでいなければ null",
-    }),
+    ...backlogReportFields,
+    delayAfterMinutes: z.int().positive().openapi({ description: delayAfterMinutesDescription }),
+    state: z.enum(BACKLOG_STATES).openapi({ description: stateDescription }),
   })
   .openapi("AdminBacklog");
+
+const SampleBacklogSchema = z
+  .object({
+    ...backlogReportFields,
+    perRunCount: backlogReportFields.perRunCount.openapi({
+      description:
+        "1 回の区切りで拾える上限。1 回の上限のない仕組みと、前の版の sendo が取った標本（state が null）では null",
+    }),
+    waitedSince: backlogReportFields.waitedSince.openapi({
+      description:
+        "遅れを測る起点の時刻。待ちがないか、起点が分からないか、前の版の sendo が取った標本（state が null）では null",
+    }),
+    delayAfterMinutes: z
+      .int()
+      .positive()
+      .nullable()
+      .openapi({
+        description: `${delayAfterMinutesDescription}。前の版の sendo が取った標本では null`,
+      }),
+    state: z
+      .enum(BACKLOG_STATES)
+      .nullable()
+      .openapi({ description: `${stateDescription}。前の版の sendo が取った標本では null` }),
+  })
+  .openapi("AdminSampleBacklog");
+
+/** 積み残しの行を、応答の形にする（今の状態と標本で同じ。遅れとみなす長さと状態は、呼ぶ側で足す） */
+function backlogToResponse(row: SampledBacklog) {
+  return {
+    name: row.name,
+    pending: row.pending,
+    oldestPendingAt: row.oldestPendingAt?.toISOString() ?? null,
+    lastProgressAt: row.lastProgressAt?.toISOString() ?? null,
+    perRunCount: row.perRunCount,
+    waitedSince: row.waitedSince?.toISOString() ?? null,
+  };
+}
 
 const statusRoute = createRoute({
   method: "get",
@@ -159,7 +213,7 @@ const statusRoute = createRoute({
 const SampleSchema = z
   .object({
     takenAt: dateTime.openapi({ description: "取った時刻（予定された 10 分の区切りの時刻）" }),
-    backlogs: z.array(BacklogSchema),
+    backlogs: z.array(SampleBacklogSchema),
     jobQueue: z.array(JobQueueTypeSchema),
     storage: z.object({
       usedBytes: z.int().nonnegative(),
@@ -340,10 +394,9 @@ export function adminApi(platform: Platform) {
         {
           collectedAt: at.toISOString(),
           backlogs: backlogs.map((row) => ({
-            name: row.name,
-            pending: row.pending,
-            oldestPendingAt: row.oldestPendingAt?.toISOString() ?? null,
-            lastProgressAt: row.lastProgressAt?.toISOString() ?? null,
+            ...backlogToResponse(row),
+            delayAfterMinutes: row.delayAfterMinutes,
+            state: row.state,
           })),
           jobQueue: jobQueue.map((row) => ({
             ...row,
@@ -396,10 +449,9 @@ export function adminApi(platform: Platform) {
           samples: samples.map((sample) => ({
             takenAt: sample.takenAt.toISOString(),
             backlogs: sample.backlogs.map((row) => ({
-              name: row.name,
-              pending: row.pending,
-              oldestPendingAt: row.oldestPendingAt?.toISOString() ?? null,
-              lastProgressAt: row.lastProgressAt?.toISOString() ?? null,
+              ...backlogToResponse(row),
+              delayAfterMinutes: row.delayAfterMinutes,
+              state: row.state,
             })),
             jobQueue: sample.jobQueue.map((row) => ({
               ...row,
