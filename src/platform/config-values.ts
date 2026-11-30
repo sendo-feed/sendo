@@ -20,6 +20,8 @@ export type ConfigValueUnit =
   | "chars"
   /** 件数 */
   | "count"
+  /** 行数 */
+  | "rows"
   /** 回数 */
   | "times"
   /** UTC の時刻の時（0〜23） */
@@ -165,7 +167,7 @@ export const CONFIG_VALUES = {
     default: 500,
     min: 100,
     max: 5000,
-    unit: "count",
+    unit: "rows",
     decision: { file: "jobs.md", item: "4" },
     summary: "1 日 1 回の片付けで、1 つの文で消す行の数",
     reason: "1 つの文が書き込みの錠を持つ時間を短くし、片付けの間も API の書き込みを待たせない",

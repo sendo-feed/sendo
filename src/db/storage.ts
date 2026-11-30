@@ -60,24 +60,38 @@ export async function readEvictionCandidates(
     fields.map((field) => sql`coalesce(length(cast(a.${sql.identifier(field)} as blob)), 0)`),
     sql` + `,
   );
+  // 1 行の見積もりは、容量のトリガーと同じ値（docs/decisions/retention.md の 2。一覧の固定の値）
+  const row = {
+    article: FIXED_VALUES.articleRowBytes.value,
+    inbox: FIXED_VALUES.inboxRowBytes.value,
+    removal: FIXED_VALUES.removalRowBytes.value,
+    extraction: FIXED_VALUES.extractionRowBytes.value,
+    content: FIXED_VALUES.contentRowBytes.value,
+    candidate: FIXED_VALUES.candidateRowBytes.value,
+    category: FIXED_VALUES.feedCategoryRowBytes.value,
+    analysis: FIXED_VALUES.analysisRowBytes.value,
+    language: FIXED_VALUES.articleLanguageRowBytes.value,
+    translation: FIXED_VALUES.articleTranslationRowBytes.value,
+    similarity: FIXED_VALUES.tagSimilarityRowBytes.value,
+  };
   const rows = await db.all<{ id: string; bytes: number }>(sql`select a.id,
-    2048 + ${metadata} + a.reserved_inbox_bytes + a.reserved_inbox_bytes
-    + coalesce((select bytes + article_bytes + 256 from content_sizes where key = a.content_key), 0)
-    + coalesce((select length(cast(html as blob)) + 256 from page_contents where article_id = a.id), 0)
-    + (select count(*) * 512 from article_languages where article_id = a.id)
-    + coalesce((select 256 + coalesce(length(embedding), 0) from article_analyses where article_id = a.id), 0)
-    + coalesce((select sum(128 + length(cast(key as blob)) + length(cast(surface as blob)))
+    ${row.article} + ${metadata} + a.reserved_inbox_bytes + a.reserved_inbox_bytes
+    + coalesce((select bytes + article_bytes + ${row.content} from content_sizes where key = a.content_key), 0)
+    + coalesce((select length(cast(html as blob)) + ${row.extraction} from page_contents where article_id = a.id), 0)
+    + (select count(*) * ${row.language} from article_languages where article_id = a.id)
+    + coalesce((select ${row.analysis} + coalesce(length(embedding), 0) from article_analyses where article_id = a.id), 0)
+    + coalesce((select sum(${row.candidate} + length(cast(key as blob)) + length(cast(surface as blob)))
       from article_candidates where article_id = a.id), 0)
-    + coalesce((select sum(128 + length(cast(name as blob))) from article_categories
+    + coalesce((select sum(${row.category} + length(cast(name as blob))) from article_categories
       where article_id = a.id), 0)
-    + coalesce((select 512 + coalesce(length(cast(t.title as blob)), 0)
+    + coalesce((select ${row.translation} + coalesce(length(cast(t.title as blob)), 0)
       + coalesce(length(cast(t.summary as blob)), 0) + coalesce(length(cast(t.model as blob)), 0)
       + coalesce(length(cast(t.content as blob)), 0)
       from article_translations t where t.article_id = a.id), 0)
     + coalesce((select bytes from article_search_documents where article_id = a.id), 0)
-    + (select count(*) * 256 from tag_similarities where article_id = a.id)
-    + (select count(*) * 512 from user_articles u where u.article_id = a.id)
-    - (select count(*) * 256 from user_articles u where u.article_id = a.id
+    + (select count(*) * ${row.similarity} from tag_similarities where article_id = a.id)
+    + (select count(*) * ${row.inbox} from user_articles u where u.article_id = a.id)
+    - (select count(*) * ${row.removal} from user_articles u where u.article_id = a.id
       and not exists (select 1 from user_article_removals r where r.user_id = u.user_id and r.article_id = u.article_id))
     as bytes from articles a
     where ${evictable} order by a.created_at, a.id limit ${limit}`);

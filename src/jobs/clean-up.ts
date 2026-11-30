@@ -22,8 +22,6 @@ import { collectRemovedTags, TAG_REMOVAL_RETENTION_MS } from "../db/tags";
 import type { Platform } from "../platform";
 import { measureExistingContents, reclaimStorage } from "./storage";
 
-/** 同期の削除記録、設定、行のない本文を回収し、容量が圧迫していれば古い記事も片付ける */
-
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 /**
@@ -166,6 +164,7 @@ async function sweepContents(
   return removed;
 }
 
+/** 同期の削除記録、設定、行のない本文を回収し、容量が圧迫していれば古い記事も片付ける */
 export async function runCleanUp(
   platform: Pick<Platform, "db" | "content" | "jobs" | "now" | "configValues">,
 ): Promise<CleanUpOutcome> {

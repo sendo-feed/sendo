@@ -1,5 +1,6 @@
 import { and, desc, eq, gt, isNotNull, isNull, sql } from "drizzle-orm";
 import { MAX_ITEMS } from "../fetcher/parse-feed";
+import { FIXED_VALUES } from "../platform/config-values";
 import type { Database } from ".";
 import { chunked } from "./chunk";
 import { DB_NOW_MS } from "./clock";
@@ -124,7 +125,7 @@ export async function recordCurrentFeed(
 export function estimateArticleBytes(row: ArticleInput): number {
   const encoder = new TextEncoder();
   return (
-    2048 +
+    FIXED_VALUES.articleRowBytes.value +
     [
       row.id,
       row.feedId,

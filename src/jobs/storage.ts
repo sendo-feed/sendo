@@ -61,10 +61,11 @@ export function reportStorageFull(
   });
 }
 
-/** 使用量が上限の 90% から片付け、80% で止める（docs/decisions/retention.md の 3）。1 回で足りなければ次の仕事に回す */
+/** 片付けを始める使用量の割合と、目指す割合（docs/decisions/retention.md の 3） */
 const START_RATIO = FIXED_VALUES.storageReclaimStartRatio.value;
 const TARGET_RATIO = FIXED_VALUES.storageReclaimTargetRatio.value;
 
+/** 使用量が上限の 90% から片付け、80% で止める。1 回で足りなければ次の仕事に回す */
 export async function reclaimStorage(
   platform: Pick<Platform, "db" | "configValues">,
 ): Promise<{ inbox: number; articles: number }> {

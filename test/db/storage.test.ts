@@ -271,6 +271,19 @@ describe("本文の容量と既存データ", () => {
     expect((await readStorageUsage(platform.db)).unmeasured).toBe(0);
   });
 
+  it("数え直す数を最大（100）にすると、1 つの仕事で 100 件まで数える", async () => {
+    const { platform } = createTestPlatform({
+      configValues: defaultConfigValues({ storageMeasurementPerJobCount: 100 }),
+    });
+    for (let i = 0; i < 101; i++) {
+      const key = `feed/legacy-${i}`;
+      await platform.content.put(key, "既存本文");
+      await platform.db.run(sql`insert into content_sizes (key, bytes) values (${key}, null)`);
+    }
+    await measureExistingContents(platform);
+    expect((await readStorageUsage(platform.db)).unmeasured).toBe(1);
+  });
+
   it("抽出した本文の追加と、失敗から成功への更新にも容量上限を適用する", async () => {
     const { platform } = createTestPlatform();
     await seed(platform, ["page"]);

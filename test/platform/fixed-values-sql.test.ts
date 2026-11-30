@@ -7,44 +7,54 @@ import { testDb } from "../db";
  * （docs/decisions/container.md の 11）。生成したマイグレーションは書き換えないので、片方だけを
  * 変えると、ここで落ちる。マイグレーションを当てたあとの DB のトリガーを読む
  */
-const ROW_ESTIMATES = {
-  articleRowBytes: "articles",
-  inboxRowBytes: "user_articles",
-  removalRowBytes: "user_article_removals",
-  extractionRowBytes: "page_contents",
-  contentRowBytes: "content_sizes",
-  candidateRowBytes: "article_candidates",
-  feedCategoryRowBytes: "article_categories",
-  analysisRowBytes: "article_analyses",
-  articleLanguageRowBytes: "article_languages",
-  articleTranslationRowBytes: "article_translations",
-  articleTagRowBytes: "article_tags",
-  tagSimilarityRowBytes: "tag_similarities",
-} as const satisfies Partial<Record<keyof typeof FIXED_VALUES, string>>;
+const storage = (table: string, kinds: readonly string[]) =>
+  kinds.map((kind) => `${table}_storage_${kind}`);
+const ALL = ["admission", "delete", "insert", "update"] as const;
+const ROWS = ["admission", "delete", "insert"] as const;
 
-/** 行を足す・消すときに使用量を動かすトリガー */
-async function storageTriggers(table: string) {
-  const { results } = await testDb
-    .prepare(
-      "SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND name IN (?, ?) ORDER BY name",
-    )
-    .bind(`${table}_storage_delete`, `${table}_storage_insert`)
-    .all<{ name: string; sql: string }>();
-  return results;
+/** 1 行の見積もりと、その値を書いたトリガー（行を足す・消す・変える、上限を確かめる、予約する） */
+const ROW_ESTIMATES = {
+  articleRowBytes: storage("articles", ALL),
+  inboxRowBytes: [
+    ...storage("user_articles", ALL),
+    // 記事を入れるときに、配る先の受信箱の分を上限で確かめ、予約する
+    "articles_storage_admission",
+    "articles_reserve_delivery",
+  ],
+  removalRowBytes: storage("user_article_removals", ["delete", "insert", "update"]),
+  extractionRowBytes: storage("page_contents", ALL),
+  contentRowBytes: storage("content_sizes", ALL),
+  candidateRowBytes: storage("article_candidates", ROWS),
+  feedCategoryRowBytes: storage("article_categories", ROWS),
+  analysisRowBytes: storage("article_analyses", ROWS),
+  articleLanguageRowBytes: storage("article_languages", ROWS),
+  articleTranslationRowBytes: storage("article_translations", ROWS),
+  articleTagRowBytes: storage("article_tags", ["delete", "insert"]),
+  tagSimilarityRowBytes: storage("tag_similarities", ROWS),
+} as const satisfies Partial<Record<keyof typeof FIXED_VALUES, readonly string[]>>;
+
+async function trigger(name: string) {
+  return await testDb
+    .prepare("SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = ?")
+    .bind(name)
+    .first<string>("sql");
 }
 
 describe("トリガーに書いた固定の値（docs/decisions/retention.md の 2）", () => {
-  it.each(Object.entries(ROW_ESTIMATES))("%s は、%s の行の見積もりと同じ", async (name, table) => {
-    const value = FIXED_VALUES[name as keyof typeof ROW_ESTIMATES].value;
-    const triggers = await storageTriggers(table);
-    expect(triggers.map((trigger) => trigger.name)).toEqual([
-      `${table}_storage_delete`,
-      `${table}_storage_insert`,
-    ]);
-    for (const trigger of triggers) {
-      // 見積もりは、使用量に足す・引く式の始めの数として書いてある。書き方はマイグレーションごとに違う
-      // （bytes + (512 + ...)、bytes + (-(512))、`bytes` - 128 ...）
-      expect(trigger.sql, trigger.name).toMatch(new RegExp(`bytes\`?\\s*[+-][\\s(-]*${value}\\b`));
-    }
-  });
+  it.each(Object.entries(ROW_ESTIMATES))(
+    "%s は、%s のトリガーの見積もりと同じ",
+    async (name, names) => {
+      const value = FIXED_VALUES[name as keyof typeof ROW_ESTIMATES].value;
+      for (const triggerName of names) {
+        const sql = await trigger(triggerName);
+        expect(sql, `${triggerName} がない`).not.toBeNull();
+        expect(sql, triggerName).toMatch(new RegExp(`(?<![0-9.])${value}(?![0-9.])`));
+        if (triggerName.endsWith("_insert") || triggerName.endsWith("_delete")) {
+          // 行を足す・消すトリガーでは、使用量に足す・引く式の始めの数として書いてある。書き方は
+          // マイグレーションごとに違う（bytes + (512 + ...)、bytes + (-(512))、`bytes` - 128 ...）
+          expect(sql, triggerName).toMatch(new RegExp(`bytes\`?\\s*[+-][\\s(-]*${value}\\b`));
+        }
+      }
+    },
+  );
 });
