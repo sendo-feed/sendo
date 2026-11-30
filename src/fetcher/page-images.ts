@@ -151,7 +151,12 @@ export async function resolvePageImages(
         const target = await resource(link.target);
         if (!target) continue;
         const candidates =
-          target.kind === "html" ? (await images.candidates(target)).slice(0, 3) : [link.target];
+          target.kind === "html"
+            ? (await images.candidates(target)).slice(
+                0,
+                FIXED_VALUES.pageLinkHtmlCandidatesCount.value,
+              )
+            : [link.target];
         for (const candidate of candidates) {
           const full = await resource(candidate);
           if (full?.kind !== "image") continue;
@@ -185,7 +190,10 @@ export async function resolvePageImages(
       if (exhausted() && !fetched.has(src)) break;
       const bytes = await picture(src);
       if (!bytes) continue;
-      for (const other of [...lead.slice(index + 1), ...later].slice(0, PAGE_IMAGE_LIMITS.links)) {
+      for (const other of [...lead.slice(index + 1), ...later].slice(
+        0,
+        FIXED_VALUES.leadComparedImagesCount.value,
+      )) {
         if (exhausted() && !fetched.has(other)) break;
         const otherBytes = await picture(other);
         if (otherBytes && (await images.samePicture(bytes, otherBytes))) {

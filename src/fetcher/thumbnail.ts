@@ -122,7 +122,8 @@ export function firstImageSrc(html: string | undefined): string | null {
 }
 
 function isTiny(size: string | undefined): boolean {
-  // 1 桁の数（px を付けてもよい）で、計測用とみなす大きさ以下（docs/decisions/images.md の 7）
+  // 1 桁の数（px を付けてもよい）で、計測用とみなす大きさ以下（docs/decisions/images.md の 7）。
+  // 値を 10 以上にするときは、1 桁だけを受ける正規表現も直す
   const digit = size === undefined ? null : /^\s*(\d)(px)?\s*$/i.exec(size);
   return (
     digit?.[1] !== undefined &&

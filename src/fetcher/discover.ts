@@ -38,7 +38,10 @@ const FEED_TYPES = new Set([
 // application/json は入れない。WordPress などは、REST API を指す <link rel="alternate"
 // type="application/json"> をどのページにも置くので、フィードでない候補が混ざる
 
-/** HTML のうち、<link> を探す範囲。<link> はふつう <head> にあるので、先頭だけで足りる */
+/**
+ * 404 の本文と移転先の候補の本文を読む上限（docs/decisions/feed-relocation.md の 2）。<link> を探す範囲は、
+ * デコードしたあとの UTF-16 のコード単位で数える relocationLinkScanChars
+ */
 export const MAX_FEED_LINK_PAGE_BYTES = FIXED_VALUES.relocationPageBytes.value;
 /** 1 つのタグとして読む長さの上限 */
 const MAX_TAG_LENGTH = 4096;
