@@ -1,4 +1,5 @@
 import { decodeHTML } from "entities";
+import { FIXED_VALUES } from "../platform/config-values";
 
 /*
  * 計測用の画像（トラッキングピクセル）の見分け方（docs/decisions/content.md の 2）。
@@ -76,5 +77,5 @@ function isAtMostOnePixel(attribute: string | undefined): boolean {
   if (attribute === undefined) return false;
   let value = decodeHTML(attribute).trim().toLowerCase();
   if (value.endsWith("px")) value = value.slice(0, -2).trimEnd();
-  return PIXEL_NUMBER.test(value) && Number(value) <= 1;
+  return PIXEL_NUMBER.test(value) && Number(value) <= FIXED_VALUES.trackingImageHighestPixels.value;
 }

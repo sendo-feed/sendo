@@ -8,8 +8,8 @@ import { nextSeq } from "./seq";
 export const SAVED_PAGE_LIMITS = {
   active: FIXED_VALUES.savedPageActiveCount.value,
   total: FIXED_VALUES.savedPageTotalCount.value,
-  url: 2048,
-  title: 300,
+  url: FIXED_VALUES.savedPageUrlChars.value,
+  title: FIXED_VALUES.savedPageTitleChars.value,
 } as const;
 export const SAVED_PAGE_REMOVAL_RETENTION_MS =
   FIXED_VALUES.savedPageRemovalRetentionDays.value * 24 * 60 * 60 * 1000;

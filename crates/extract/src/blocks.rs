@@ -6,6 +6,9 @@ use dom_query::{Document, NodeRef, Selection};
 
 use crate::{ExtractError, Extracted};
 
+/// 前半を足した本文が、もとの本文のこの倍を超えるなら、前半を残さない（docs/decisions/content.md の 19）
+const TEASER_GROWTH_FACTOR: usize = 2;
+
 const BODY_BLOCKS: &str =
     "p, pre, td, th, blockquote, div, section, article, main, body, li, dt, dd";
 
@@ -236,7 +239,7 @@ pub(crate) fn extract(html: &str, url: &str) -> Result<Extracted, ExtractError> 
         // 本文より前の兄弟に、引用か文章の段落があれば、前半として一緒に残す。
         // 前半を足して 2 倍を超えるなら、別の記事や共通の部分のことがあるので広げない。
         let lead_text = !has_lead
-            && size <= best_size * 2
+            && size <= best_size * TEASER_GROWTH_FACTOR
             && in_article(&parent)
             && parent
                 .children()

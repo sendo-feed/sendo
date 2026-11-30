@@ -68,6 +68,17 @@ describe("記事のサムネイル", () => {
     ).toBe("https://example.com/real.jpg");
   });
 
+  it("計測用とみなすのは幅か高さが 2 まで。3 なら採る", () => {
+    expect(
+      rss(`<description><![CDATA[<img src="https://t.example.com/two.gif" width="2px">
+        <img src="https://example.com/real.jpg" width="640">]]></description>`),
+    ).toBe("https://example.com/real.jpg");
+    expect(
+      rss(`<description><![CDATA[<img src="https://example.com/three.gif" height="3">
+        <img src="https://example.com/real.jpg" width="640">]]></description>`),
+    ).toBe("https://example.com/three.gif");
+  });
+
   it("http ／ https でない URL、長すぎる URL は採らない", () => {
     expect(rss(`<media:thumbnail url="data:image/png;base64,AAAA"/>`)).toBeNull();
     expect(rss(`<media:thumbnail url="javascript:alert(1)"/>`)).toBeNull();

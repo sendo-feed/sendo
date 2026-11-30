@@ -1,4 +1,5 @@
 import { decodeHTML } from "entities";
+import { FIXED_VALUES } from "../platform/config-values";
 import { escapeHtml, parseAttributes, tokenizeHtml } from "./html";
 import { isTrackingImage } from "./tracking-image";
 
@@ -105,7 +106,9 @@ const X_EMBED = "twitter-tweet";
 /** 投稿の ID の印（docs/decisions/content.md の 2）。sendo が付け、出力に残る */
 const X_POST_ATTRIBUTE = "data-x-post";
 const X_POST_HOSTS = new Set(["x.com", "twitter.com"]);
-const X_POST_PATH = /^\/[A-Za-z0-9_]{1,15}\/status\/(\d{1,20})\/?$/;
+const X_POST_PATH = new RegExp(
+  `^/[A-Za-z0-9_]{1,${FIXED_VALUES.xPostUserNameChars.value}}/status/(\\d{1,${FIXED_VALUES.xPostIdDigitsCount.value}})/?$`,
+);
 
 /**
  * リンクが X の投稿を指していれば、その ID を返す（docs/decisions/content.md の 2）。

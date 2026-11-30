@@ -407,6 +407,8 @@ export type FixedValueUnit =
   | "chars"
   | "count"
   | "times"
+  /** 画素（px） */
+  | "pixels"
   /** 単位のない係数・割合 */
   | "ratio";
 
@@ -1013,6 +1015,128 @@ export const FIXED_VALUES = {
     unit: "count",
     decision: { file: "discord.md", item: "3" },
   },
+  // 決定の表に足した値（docs/decisions/config-values.md の 3。#525）
+  /** 判定の入力の文字数。長ければ先頭・中央・末尾から 3 分の 1 ずつ取る */
+  languageSampleChars: {
+    value: 2000,
+    unit: "chars",
+    decision: { file: "article-language.md", item: "2" },
+  },
+  /** 判定入力の Unicode Alphabetic の文字がこれ未満なら insufficient */
+  languageLowestChars: {
+    value: 40,
+    unit: "chars",
+    decision: { file: "article-language.md", item: "3" },
+  },
+  languageLowestScore: {
+    value: 0.8,
+    unit: "ratio",
+    decision: { file: "article-language.md", item: "3" },
+  },
+  languageLowestScoreGap: {
+    value: 0.2,
+    unit: "ratio",
+    decision: { file: "article-language.md", item: "3" },
+  },
+  candidateBodyChars: {
+    value: 20000,
+    unit: "chars",
+    decision: { file: "article-analysis.md", item: "8" },
+  },
+  /** 空白 1 つで 2〜3 語続く並びを 1 つの候補にする */
+  candidatePhraseWordsCount: {
+    value: 3,
+    unit: "count",
+    decision: { file: "article-analysis.md", item: "9" },
+  },
+  savedPageUrlChars: { value: 2048, unit: "chars", decision: { file: "saved.md", item: "1" } },
+  savedPageTitleChars: { value: 300, unit: "chars", decision: { file: "saved.md", item: "1" } },
+  /** 幅と高さがともにこれ以下の画像を計測用として落とす */
+  trackingImageHighestPixels: {
+    value: 1,
+    unit: "pixels",
+    decision: { file: "content.md", item: "2" },
+  },
+  xPostUserNameChars: { value: 15, unit: "chars", decision: { file: "content.md", item: "2" } },
+  xPostIdDigitsCount: { value: 20, unit: "count", decision: { file: "content.md", item: "2" } },
+  robotsFetchSeconds: { value: 10, unit: "seconds", decision: { file: "content.md", item: "18" } },
+  robotsRedirectsCount: { value: 5, unit: "times", decision: { file: "content.md", item: "18" } },
+  srcsetHighestWidthPixels: {
+    value: 2560,
+    unit: "pixels",
+    decision: { file: "content.md", item: "19" },
+  },
+  srcsetHighestDensity: { value: 3, unit: "ratio", decision: { file: "content.md", item: "19" } },
+  /** 前半を足した本文がこの倍を超えるなら残さない */
+  teaserGrowthFactor: { value: 2, unit: "ratio", decision: { file: "content.md", item: "19" } },
+  pageLinkHtmlBytes: {
+    value: 3145728,
+    unit: "bytes",
+    decision: { file: "content.md", item: "20" },
+  },
+  pageLinkImageBytes: {
+    value: 5242880,
+    unit: "bytes",
+    decision: { file: "content.md", item: "20" },
+  },
+  pageLinkRedirectsCount: { value: 5, unit: "times", decision: { file: "content.md", item: "20" } },
+  pageLinkHtmlCandidatesCount: {
+    value: 3,
+    unit: "count",
+    decision: { file: "content.md", item: "20" },
+  },
+  pageImageLowestWidthPixels: {
+    value: 80,
+    unit: "pixels",
+    decision: { file: "content.md", item: "20" },
+  },
+  pageImageLowestHeightPixels: {
+    value: 60,
+    unit: "pixels",
+    decision: { file: "content.md", item: "20" },
+  },
+  pageImageAreaFactor: { value: 1.1, unit: "ratio", decision: { file: "content.md", item: "20" } },
+  imageDecodeSidePixels: {
+    value: 10000,
+    unit: "pixels",
+    decision: { file: "content.md", item: "20" },
+  },
+  imageDecodePixelsCount: {
+    value: 40000000,
+    unit: "count",
+    decision: { file: "content.md", item: "20" },
+  },
+  imageDecodeBytes: {
+    value: 209715200,
+    unit: "bytes",
+    decision: { file: "content.md", item: "20" },
+  },
+  leadParagraphLowestChars: {
+    value: 20,
+    unit: "chars",
+    decision: { file: "content.md", item: "21" },
+  },
+  leadImagesCount: { value: 3, unit: "count", decision: { file: "content.md", item: "21" } },
+  leadComparedImagesCount: {
+    value: 12,
+    unit: "count",
+    decision: { file: "content.md", item: "21" },
+  },
+  /** 帯を除くと縦か横がこれ未満になる画像は一致としない */
+  letterboxLowestRatio: { value: 0.5, unit: "ratio", decision: { file: "content.md", item: "21" } },
+  /** 幅か高さが 1〜2 と書かれた画像はサムネイルにしない */
+  thumbnailTrackingHighestPixels: {
+    value: 2,
+    unit: "pixels",
+    decision: { file: "images.md", item: "7" },
+  },
+  /** UTF-16 のコード単位 */
+  relocationLinkScanChars: {
+    value: 524288,
+    unit: "chars",
+    decision: { file: "feed-relocation.md", item: "2" },
+  },
+  errorKindChars: { value: 64, unit: "chars", decision: { file: "system-status.md", item: "1" } },
 } as const satisfies Record<string, FixedValueDefinition>;
 
 /** 一覧の名前 */

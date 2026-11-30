@@ -12,7 +12,7 @@ export const PAGE_IMAGE_LIMITS = {
   links: FIXED_VALUES.pageImageLinksCount.value,
   requests: FIXED_VALUES.pageImageRequestsCount.value,
   bytes: FIXED_VALUES.pageImageBytes.value,
-  resourceBytes: 5 * 1024 * 1024,
+  resourceBytes: FIXED_VALUES.pageLinkImageBytes.value,
   timeoutMs: FIXED_VALUES.pageImageSeconds.value * 1000,
 } as const;
 
@@ -124,6 +124,7 @@ export async function resolvePageImages(
         fetch: budget.resourceFetch,
         signal,
         maxBytes: Math.min(budget.remainingBytes(), PAGE_IMAGE_LIMITS.resourceBytes),
+        maxRedirects: FIXED_VALUES.pageLinkRedirectsCount.value,
         isAllowed: (target) => options.isAllowed(target, budget.fetch, signal),
       };
       const result = await fetchImageOrPage(target, opts);
@@ -150,7 +151,12 @@ export async function resolvePageImages(
         const target = await resource(link.target);
         if (!target) continue;
         const candidates =
-          target.kind === "html" ? (await images.candidates(target)).slice(0, 3) : [link.target];
+          target.kind === "html"
+            ? (await images.candidates(target)).slice(
+                0,
+                FIXED_VALUES.pageLinkHtmlCandidatesCount.value,
+              )
+            : [link.target];
         for (const candidate of candidates) {
           const full = await resource(candidate);
           if (full?.kind !== "image") continue;
@@ -184,7 +190,10 @@ export async function resolvePageImages(
       if (exhausted() && !fetched.has(src)) break;
       const bytes = await picture(src);
       if (!bytes) continue;
-      for (const other of [...lead.slice(index + 1), ...later].slice(0, PAGE_IMAGE_LIMITS.links)) {
+      for (const other of [...lead.slice(index + 1), ...later].slice(
+        0,
+        FIXED_VALUES.leadComparedImagesCount.value,
+      )) {
         if (exhausted() && !fetched.has(other)) break;
         const otherBytes = await picture(other);
         if (otherBytes && (await images.samePicture(bytes, otherBytes))) {

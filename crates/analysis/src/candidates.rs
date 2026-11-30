@@ -15,6 +15,8 @@ pub const MAX_CATEGORIES: usize = 10;
 /// 本文から語を拾う長さ（記事の解析の 8）
 pub const BODY_CHARS: usize = 20_000;
 const MIN_CHARS: usize = 2;
+/// 空白 1 つで続く語の並びを 1 つの候補にする、語の数の上限（docs/decisions/article-analysis.md の 9。2〜3 語）
+const MAX_PHRASE_WORDS: usize = 3;
 const MAX_CHARS: usize = 40;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -238,7 +240,7 @@ fn flush_run(run: &mut Vec<RunWord>, out: &mut Vec<(usize, String)>) {
     }
     match words.len() {
         0 => {}
-        1..=3 => {
+        1..=MAX_PHRASE_WORDS => {
             let start = words[0].start;
             let joined = words
                 .into_iter()

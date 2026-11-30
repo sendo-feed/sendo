@@ -38,7 +38,10 @@ const FEED_TYPES = new Set([
 // application/json は入れない。WordPress などは、REST API を指す <link rel="alternate"
 // type="application/json"> をどのページにも置くので、フィードでない候補が混ざる
 
-/** HTML のうち、<link> を探す範囲。<link> はふつう <head> にあるので、先頭だけで足りる */
+/**
+ * 404 の本文と移転先の候補の本文を読む上限（docs/decisions/feed-relocation.md の 2）。<link> を探す範囲は、
+ * デコードしたあとの UTF-16 のコード単位で数える relocationLinkScanChars
+ */
 export const MAX_FEED_LINK_PAGE_BYTES = FIXED_VALUES.relocationPageBytes.value;
 /** 1 つのタグとして読む長さの上限 */
 const MAX_TAG_LENGTH = 4096;
@@ -181,7 +184,7 @@ export function findFeedLinks(html: string, pageUrl: string): FeedCandidate[] {
   // HTML の決まりでは、<link> より後に書かれていても文書全体に効くので、最後まで読んでから解決する
   let base: string | null = null;
 
-  for (const token of tokenizeHtml(html.slice(0, MAX_FEED_LINK_PAGE_BYTES))) {
+  for (const token of tokenizeHtml(html.slice(0, FIXED_VALUES.relocationLinkScanChars.value))) {
     if (token.type !== "tag" || token.closing) continue;
     if (token.name !== "link" && token.name !== "base") continue;
     if (token.attributes.length > MAX_TAG_LENGTH) continue;

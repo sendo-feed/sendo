@@ -165,7 +165,7 @@ async function fetchResource(
         const bytes = await readLimited(
           res.body,
           res.headers.get("content-length"),
-          Math.min(maxBytes, 3 * 1024 * 1024),
+          Math.min(maxBytes, FIXED_VALUES.pageLinkHtmlBytes.value),
         );
         return { url: current.href, contentType: declaredType, bytes };
       }
