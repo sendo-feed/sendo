@@ -9,7 +9,12 @@ import { runCleanUp } from "../../src/jobs/clean-up";
 import { jobSchema } from "../../src/jobs/job";
 import type { Platform } from "../../src/platform";
 import { testDb } from "../db";
-import { createTestPlatform, fakeArticleAnalysis, statementHook } from "../helpers";
+import {
+  createTestPlatform,
+  fakeArticleAnalysis,
+  setStorageLimitBytes,
+  statementHook,
+} from "../helpers";
 
 /*
  * 記事の解析の保存（docs/decisions/article-analysis.md の 3〜5、8、12）。仕事は本番と同じく runJob から
@@ -418,7 +423,7 @@ describe("容量", () => {
     onTestFinished(() => testDb.exec(`UPDATE storage_usage SET bytes = ${saved} WHERE id = 1`));
     const total = 256 + 1024 + 128 + 4 + 4;
     // 上限 10,000 の 90% は 9,000。書いたあとがちょうど 9,000 になる使用量にする
-    platform.retentionConfig = { maxBytes: 10_000 };
+    setStorageLimitBytes(platform, 10_000);
     await testDb.exec(`UPDATE storage_usage SET bytes = ${9_000 - total} WHERE id = 1`);
     await analyze(platform, ["a", "b"]);
     expect(articleAnalysis.analyze).toHaveBeenCalledTimes(1);
@@ -444,7 +449,7 @@ describe("容量", () => {
     await seed(platform, [{ id: "a" }]);
     const saved = await usedBytes();
     onTestFinished(() => testDb.exec(`UPDATE storage_usage SET bytes = ${saved} WHERE id = 1`));
-    platform.retentionConfig = { maxBytes: 10_000 };
+    setStorageLimitBytes(platform, 10_000);
     await testDb.exec(`UPDATE storage_usage SET bytes = ${9_000 - 1280} WHERE id = 1`);
     await analyze(platform, ["a"]);
     expect(articleAnalysis.analyze).toHaveBeenCalledTimes(1);
@@ -477,7 +482,7 @@ describe("容量", () => {
     const { platform } = createTestPlatform({ articleAnalysis });
     await seed(platform, [{ id: "a" }]);
     const usage = await readStorageUsage(platform.db);
-    platform.retentionConfig = { maxBytes: Math.floor(usage.bytes / 0.9) };
+    setStorageLimitBytes(platform, Math.floor(usage.bytes / 0.9));
     await analyze(platform, ["a"]);
     expect(articleAnalysis.analyze).not.toHaveBeenCalled();
     expect(await analysisOf("a")).toBeNull();

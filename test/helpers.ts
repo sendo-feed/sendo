@@ -13,21 +13,18 @@ import { createSession } from "../src/db/sessions";
 import { subscribeMany } from "../src/db/subscriptions";
 import { createAccessToken } from "../src/db/tokens";
 import type { Job } from "../src/jobs/job";
-import {
-  type ArticleAnalysisInput,
-  type ArticleAnalysisResult,
-  type ArticleAnalyzer,
-  DEFAULT_FETCH_INTERVAL_MINUTES,
-  DEFAULT_JOB_RUN_RETENTION_DAYS,
-  DEFAULT_SAMPLE_RETENTION_DAYS,
-  DEFAULT_STORAGE_LIMIT_MIB,
-  type HeavyRead,
-  type LanguageDetector,
-  type PageContentExtractor,
-  type Platform,
-  type SyncUpdates,
+import type {
+  ArticleAnalysisInput,
+  ArticleAnalysisResult,
+  ArticleAnalyzer,
+  HeavyRead,
+  LanguageDetector,
+  PageContentExtractor,
+  Platform,
+  SyncUpdates,
 } from "../src/platform";
 import { createFileObjectStore } from "../src/platform/node/file-store";
+import { defaultConfigValues } from "../src/platform/resolve-config-values";
 import { createSqliteArticleSearch } from "../src/platform/sqlite/article-search";
 import { testDatabase } from "./db";
 import { TEST_TOKEN as API_TOKEN, TEST_USER } from "./fixtures/user";
@@ -230,12 +227,7 @@ export function createTestPlatform(overrides: Partial<Platform> = {}) {
     },
     now: () => new Date(),
     auth: { allowedEmails: new Set(), adminEmails: new Set(), google: undefined, oauth: undefined },
-    fetchConfig: { intervalMs: DEFAULT_FETCH_INTERVAL_MINUTES * 60 * 1000 },
-    retentionConfig: { maxBytes: DEFAULT_STORAGE_LIMIT_MIB * 1024 * 1024 },
-    systemStatusConfig: {
-      jobRunRetentionDays: DEFAULT_JOB_RUN_RETENTION_DAYS,
-      sampleRetentionDays: DEFAULT_SAMPLE_RETENTION_DAYS,
-    },
+    configValues: defaultConfigValues(),
     memory: () => ({ rssBytes: 100 * 1024 * 1024, heapUsedBytes: 40 * 1024 * 1024 }),
     pageContent: unusedPageContent,
     languageDetection: unusedLanguageDetection,
@@ -387,4 +379,26 @@ export function statementHook(
       armed = true;
     },
   };
+}
+
+/**
+ * 保存容量をバイトで差し替えた Platform を返す。容量の値は MiB で持つが、テストでは境界をバイトで
+ * 作りたいので、バイトを MiB にして渡す（2 の累乗で割るので、バイトに戻すと同じ値になる）
+ */
+export function withStorageLimitBytes<P extends Pick<Platform, "configValues">>(
+  platform: P,
+  bytes: number,
+): P {
+  return {
+    ...platform,
+    configValues: { ...platform.configValues, storageLimitMib: bytes / (1024 * 1024) },
+  };
+}
+
+/** 保存容量をバイトで差し替える（同じ Platform を使い続けるテスト向け） */
+export function setStorageLimitBytes(
+  platform: Pick<Platform, "configValues">,
+  bytes: number,
+): void {
+  platform.configValues = { ...platform.configValues, storageLimitMib: bytes / (1024 * 1024) };
 }

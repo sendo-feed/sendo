@@ -7,6 +7,7 @@ import { base64UrlDecode, base64UrlEncode } from "../../src/lib/crypto";
 import type { Platform } from "../../src/platform";
 import { createNodePlatform, type NodeEnv } from "../../src/platform/node";
 import { createSqliteJobQueue } from "../../src/platform/node/job-queue";
+import { defaultConfigValues } from "../../src/platform/resolve-config-values";
 import { testDatabase, testDb } from "../db";
 import { createFakeGoogle, GOOGLE_CLIENT, type Jar, login, send } from "../google-login";
 import {
@@ -31,6 +32,7 @@ function platformFor(
   overrides: { fetch?: typeof fetch; db?: Database } = {},
 ): Platform {
   return createNodePlatform({
+    configValues: defaultConfigValues(),
     env: { DATA_DIR: testDatabase.directory, ...env },
     db: overrides.db ?? testDatabase.db,
     heavyRead: inThreadHeavyRead(overrides.db ?? testDatabase.db),

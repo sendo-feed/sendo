@@ -21,6 +21,7 @@ Sendo のサーバー本体。REST API、MCP、フィードの取得ジョブを
 - `pnpm build:native`：Rust（`crates/`）を napi-rs のネイティブのモジュール（`native/sendo.node`）にする。`pnpm dev` とテストが読み込む
 - `pnpm model:prepare`：記事の解析の埋め込みのモデルを、`models/potion-multilingual-128m.json` に固定した版で取り、SHA-256 を確かめて行ごとの int8 に変換する（`models/potion-multilingual-128m/`。docs/decisions/article-analysis.md の 6）。`pnpm dev` と、本物のモデルを読み込むテストが使う（CI も同じ道具で用意し、取ってきた元のファイルをキャッシュする）。Rust のテスト（`crates/analysis`）は小さなモデルを組み立てる。用意したディレクトリの `.prepared.json` に変換したファイルの SHA-256 を書き、`pnpm dev` は固定ファイルと合わなければ止まる
 - `pnpm build`：バンドル（`dist/node/sendo.mjs`）を作る。`DATA_DIR=<ディレクトリ> pnpm start` で動かせる。イメージは `docker build -t sendo .`
+- 設定できる数の値の一覧（`src/platform/config-values.ts`）を変えたら `pnpm config:docs` で `.env.example` とセルフホストの手引きの表を作り直し、一緒にコミットする（CI で食い違いを検査している）
 - API（`src/api/`）を変えたら `pnpm openapi:generate` で `spec/openapi.json` を書き出し、一緒にコミットする。sendo-reader はこのファイルから型を作る（CI で食い違いを検査している）
 - `src/db/schema.ts` を変えたら `pnpm db:generate` でマイグレーションを作り、一緒にコミットする。作ったマイグレーションは手で直さない（CI で食い違いを検査している）
 - 手元で動かすときは `pnpm build:native`、`pnpm model:prepare`、`pnpm token:create --email <メール>` のあとに `pnpm dev`（`scripts/dev.mjs`。`.env` を読み、データは `.data/`、マイグレーションは起動時に当てる）。発行したトークンを `Authorization: Bearer` に付ける。ブラウザのログイン（Google）などを試すときは、`.env.example` を `.env` に写して設定を書く
@@ -29,7 +30,9 @@ Sendo のサーバー本体。REST API、MCP、フィードの取得ジョブを
 
 - `src/app.ts`：HTTP のルーティング。実行環境の入出力には直接触らず、`Platform` で受け取る
 - `crates/`：重い処理（Rust。docs/decisions/tech-stack.md の 5）。処理の本体の crate（`extract/` など。`#![forbid(unsafe_code)]`）と、Node から呼ぶための結び（`node/`。napi-rs）を分ける。外への取得と DB には触らず、TypeScript の側からバイト列を受け取って結果を返す。重い処理は `AsyncTask` でスレッドプールに出す
-- `src/platform/`：緩衝層。実行環境の入出力（DB、ファイル、外への取得、Rust のネイティブのモジュール、タイマー）をまとめる。インターフェースは `src/platform/index.ts`、実装と入口（`main.ts`）は `src/platform/node/` に置く（docs/decisions/tech-stack.md の 3、docs/decisions/container.md）。アプリはインターフェース越しに使い、テストでは差し替える。設定の読み方は `config.ts`
+- `src/platform/`：緩衝層。実行環境の入出力（DB、ファイル、外への取得、Rust のネイティブのモジュール、タイマー）をまとめる。インターフェースは `src/platform/index.ts`、実装と入口（`main.ts`）は `src/platform/node/` に置く（docs/decisions/tech-stack.md の 3、docs/decisions/container.md）。アプリはインターフェース越しに使い、テストでは差し替える。数でない設定の読み方は `config.ts`
+  - 設定できる数の値と、決定に書いた固定の値は、一覧（`config-values.ts`）に置く（docs/decisions/container.md の 11、docs/decisions/config-values.md）。使う側は `platform.configValues` から名前で読み、環境変数の名前・既定・範囲を、使う場所に書かない。値は起動したとき、マイグレーションの前に `node/index.ts` の `readConfigValues` で 1 回だけ求め（求め方は `resolve-config-values.ts`）、形が正しくなければ起動を止める。テストでは `defaultConfigValues` の一部を差し替える
+  - 一覧のファイルは、ほかのモジュールを読み込まず（`import type` も使わない）、型を消すだけで JavaScript になる書き方だけで書く（container.md の 12。`tsconfig.config-values.json` の `erasableSyntaxOnly` と `scripts/config-docs.mjs` で確かめる）。決定に数を書いた値を実装するときは一覧に載せる。環境変数にする値を足すか変えたら、`pnpm config:docs` で `.env.example` の数の値の節とセルフホストの手引きの表を作り直し、一緒にコミットする（CI で、依存を入れる前に食い違いを検査している）
   - Rust の処理（`pageContent`、`languageDetection`、`articleAnalysis`）は `Platform` の必須の項目。読み込めなければ起動しない（docs/decisions/container.md の 2）
   - 埋め込みのモデルのファイルは `main.ts` が読み、バイト列を Rust に渡す（`EMBEDDING_MODEL_DIR`。既定はイメージの `models/potion-multilingual-128m`）。モデルの版を上げるときは、固定ファイルの SHA-256 と、変換したファイルの SHA-256 を両方直す
   - Rust のネイティブのモジュールを読み込むのは `src/platform/node/native.ts` だけ

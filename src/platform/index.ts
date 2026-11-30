@@ -13,6 +13,7 @@ import type { SessionIdentity } from "../db/sessions";
 import type { Job } from "../jobs/job";
 import type { SyncNotifier } from "../lib/sync-notify";
 import type { TranslationEffort } from "./config";
+import type { ConfigValues } from "./config-values";
 
 /** 重い処理を、API の応答と切り離して後で実行する */
 export interface JobQueue {
@@ -107,29 +108,6 @@ export interface AuthConfig {
   google: OAuthClient | undefined;
   /** OAuth の認可サーバー。なければ OAuth は使えない（/mcp は MCP 用のトークンだけで使う） */
   oauth: OAuthServerConfig | undefined;
-}
-
-/** フィードの取得の設定（docs/decisions/jobs.md の 6） */
-export interface FetchConfig {
-  /**
-   * 取得の間隔の下限（ミリ秒）。フィードごとの間隔は、記事の出るペースから、これより短くならない
-   * ように決める（docs/decisions/jobs.md の 7）
-   */
-  intervalMs: number;
-}
-
-/** 裏の仕事の実行状況の設定（docs/decisions/system-status.md の 4） */
-export interface SystemStatusConfig {
-  /** 実行の記録を残す日数 */
-  jobRunRetentionDays: number;
-  /** 標本を残す日数 */
-  sampleRetentionDays: number;
-}
-
-/** 古い記事の片付けの設定（docs/decisions/retention.md の 1） */
-export interface RetentionConfig {
-  /** 記事と本文を保管する容量の上限（バイト。行と索引の分は見積もり） */
-  maxBytes: number;
 }
 
 /**
@@ -448,9 +426,11 @@ export interface Platform {
   discord?: DiscordConfig;
   /** Web Push。設定がそろっていなければない（docs/decisions/web-push.md の 3） */
   push?: PushConfig;
-  fetchConfig: FetchConfig;
-  retentionConfig: RetentionConfig;
-  systemStatusConfig: SystemStatusConfig;
+  /**
+   * 設定できる数の値（docs/decisions/container.md の 11）。起動したときに一覧（config-values.ts）と
+   * 環境変数から 1 回だけ求める。名前で読み、環境変数・既定・範囲を使う場所に書かない
+   */
+  configValues: ConfigValues;
   /** 記事のページから本文を抜く（Rust） */
   pageContent: PageContentExtractor;
   /** 記事の主言語を調べる（Rust） */
@@ -464,84 +444,11 @@ export interface Platform {
   translator?: Translator;
 }
 
-/** 取得の間隔の既定（分） */
-export const DEFAULT_FETCH_INTERVAL_MINUTES = 30;
-
-/**
- * 取得の間隔の下限（分）。相手への取得の頻度を決めるもので、定期実行の間隔（SCHEDULE_INTERVAL_MINUTES）
- * とは別に決める（docs/decisions/jobs.md の 6）
- */
-export const MIN_FETCH_INTERVAL_MINUTES = 10;
-
 /**
  * 定期実行の間隔（分。docs/decisions/jobs.md の 12）。時計のこの分の区切りごとに、取得の時期が来た
  * フィードを積む（platform/node/scheduler.ts）
  */
 export const SCHEDULE_INTERVAL_MINUTES = 5;
-
-/** 保存容量の既定（MiB）。10 GiB */
-export const DEFAULT_STORAGE_LIMIT_MIB = 10 * 1024;
-export const MIN_STORAGE_LIMIT_MIB = 16;
-
-/** 実行の記録を残す日数の既定と範囲（docs/decisions/system-status.md の 4） */
-export const DEFAULT_JOB_RUN_RETENTION_DAYS = 7;
-export const MAX_JOB_RUN_RETENTION_DAYS = 30;
-
-/** 実行の記録を残す日数（1〜30）。空なら undefined（既定を使う）。範囲の整数でなければ例外 */
-export function parseJobRunRetentionDays(value: string | undefined): number | undefined {
-  const days = parseIntegerSetting(value, 1, "job run retention (days)");
-  if (days !== undefined && days > MAX_JOB_RUN_RETENTION_DAYS) {
-    throw new RangeError(`job run retention must be at most ${MAX_JOB_RUN_RETENTION_DAYS} days`);
-  }
-  return days;
-}
-
-/** 標本を残す日数の既定と範囲（docs/decisions/system-status.md の 4） */
-export const DEFAULT_SAMPLE_RETENTION_DAYS = 30;
-export const MAX_SAMPLE_RETENTION_DAYS = 90;
-
-/** 標本を残す日数（1〜90）。空なら undefined（既定を使う）。範囲の整数でなければ例外 */
-export function parseSampleRetentionDays(value: string | undefined): number | undefined {
-  const days = parseIntegerSetting(value, 1, "system sample retention (days)");
-  if (days !== undefined && days > MAX_SAMPLE_RETENTION_DAYS) {
-    throw new RangeError(
-      `system sample retention must be at most ${MAX_SAMPLE_RETENTION_DAYS} days`,
-    );
-  }
-  return days;
-}
-
-/** 下限以上の整数の設定を読む。空なら undefined（既定を使う）。下限以上の整数でなければ例外 */
-function parseIntegerSetting(
-  value: string | undefined,
-  min: number,
-  name: string,
-): number | undefined {
-  const text = value?.trim() ?? "";
-  if (text === "") return undefined;
-  const number = Number(text);
-  if (!/^\d+$/.test(text) || number < min) {
-    throw new RangeError(`${name} must be an integer of at least ${min}: ${text}`);
-  }
-  return number;
-}
-
-/**
- * 取得の間隔（分）の設定を読む。空なら undefined（既定を使う）。下限以上の整数でなければ例外。
- * 設定は実行環境ごとに渡し方が違うので、読むのは緩衝層の実装で行い、形だけここで決める。
- */
-export function parseFetchIntervalMinutes(value: string | undefined): number | undefined {
-  return parseIntegerSetting(value, MIN_FETCH_INTERVAL_MINUTES, "fetch interval (minutes)");
-}
-
-/** 保存容量（MiB）。誤設定で意図せず記事を消さないよう、整数の範囲も確かめる */
-export function parseStorageLimitMiB(value: string | undefined): number | undefined {
-  const mib = parseIntegerSetting(value, MIN_STORAGE_LIMIT_MIB, "storage limit (MiB)");
-  if (mib !== undefined && !Number.isSafeInteger(mib * 1024 * 1024)) {
-    throw new RangeError("storage limit is too large");
-  }
-  return mib;
-}
 
 /**
  * 許可するメールの並び（カンマか空白で区切る）を読む。小文字にそろえ、空のものは除く。

@@ -21,6 +21,7 @@ import {
   createTestPlatform,
   createUser,
   fakeFetch,
+  setStorageLimitBytes,
   statementHook,
   subscribeFeed,
   TEST_USER,
@@ -135,7 +136,7 @@ describe("容量による記事の保管", () => {
       Array.from({ length: 20 }, (_, i) => `a${i}`),
     );
     const usage = await readStorageUsage(platform.db);
-    platform.retentionConfig.maxBytes = Math.ceil(usage.bytes / 0.95);
+    setStorageLimitBytes(platform, Math.ceil(usage.bytes / 0.95));
     const result = await reclaimStorage(platform);
     expect(result.articles).toBeGreaterThan(0);
     expect(result.articles).toBeLessThan(20);
@@ -157,7 +158,7 @@ describe("容量による記事の保管", () => {
   it("1 日の片付け回数を超えたら残りを次に回す", async () => {
     const { platform } = createTestPlatform();
     await seed(platform, ["old"]);
-    platform.retentionConfig.maxBytes = 1;
+    setStorageLimitBytes(platform, 1);
     await platform.db.run(
       sql`update storage_usage set eviction_day = cast(unixepoch() / 86400 as integer), eviction_batches = 10`,
     );
@@ -214,7 +215,7 @@ describe("本文の容量と既存データ", () => {
     await seed(platform, ["old"]);
     await platform.content.put("feed/legacy", "既存本文");
     await platform.db.run(sql`insert into content_sizes (key, bytes) values ('feed/legacy', null)`);
-    platform.retentionConfig.maxBytes = 1;
+    setStorageLimitBytes(platform, 1);
     expect(await canStoreArticles(platform)).toBe(false);
     expect((await reclaimStorage(platform)).articles).toBe(0);
     await measureExistingContents(platform);
@@ -273,7 +274,7 @@ describe("取得の停止と再開", () => {
     const { platform, enqueued } = createTestPlatform({ fetch });
     const feed = await seed(platform, ["old"]);
     await platform.db.update(articles).set({ inCurrentFeed: true });
-    platform.retentionConfig.maxBytes = 1;
+    setStorageLimitBytes(platform, 1);
     expect(await runFetchFeed(platform, feed.id)).toEqual({ status: "storage-full" });
     expect(await readEvictionCandidates(platform.db, 10)).toEqual(["old"]);
     expect(
@@ -284,7 +285,7 @@ describe("取得の停止と再開", () => {
       )?.etag,
     ).toBeNull();
     expect(enqueued).toContainEqual({ type: "clean-up" });
-    platform.retentionConfig.maxBytes = 16 * 1024 * 1024;
+    setStorageLimitBytes(platform, 16 * 1024 * 1024);
     expect(await runFetchFeed(platform, feed.id)).toMatchObject({ status: "fetched", inserted: 1 });
     await runFetchFeed(platform, feed.id);
     expect(await articleIds(platform)).toHaveLength(2);
@@ -323,7 +324,7 @@ describe("容量回収の並行実行", () => {
       Array.from({ length: 20 }, (_, i) => `a${i}`),
     );
     const usage = await readStorageUsage(platform.db);
-    platform.retentionConfig.maxBytes = Math.ceil(usage.bytes / 0.95);
+    setStorageLimitBytes(platform, Math.ceil(usage.bytes / 0.95));
     let release = () => {};
     let notify = () => {};
     const held = new Promise<void>((resolve) => {
@@ -380,7 +381,7 @@ describe("本文の容量不足からの再試行", () => {
     );
     const { platform } = createTestPlatform({ fetch });
     const feed = await subscribeFeed(platform, {});
-    platform.retentionConfig.maxBytes = 4096;
+    setStorageLimitBytes(platform, 4096);
     expect(await runFetchFeed(platform, feed.id)).toEqual({ status: "storage-full" });
     expect(await articleIds(platform)).toEqual([]);
     expect(
@@ -390,7 +391,7 @@ describe("本文の容量不足からの再試行", () => {
         )
       )?.etag,
     ).toBeNull();
-    platform.retentionConfig.maxBytes = 32 * 1024;
+    setStorageLimitBytes(platform, 32 * 1024);
     expect(await runFetchFeed(platform, feed.id)).toEqual({ status: "fetched", inserted: 1 });
     const row = (await platform.db.select().from(articles))[0];
     expect(row?.contentKey).toBeTruthy();
@@ -409,7 +410,7 @@ describe("削除目標の容量見積もり", () => {
     );
     await platform.db.update(articles).set({ title: "あ".repeat(5000) });
     const usage = await readStorageUsage(platform.db);
-    platform.retentionConfig.maxBytes = Math.ceil(usage.bytes / 0.95);
+    setStorageLimitBytes(platform, Math.ceil(usage.bytes / 0.95));
     const result = await reclaimStorage(platform);
     expect(result.articles).toBeGreaterThan(0);
     expect(result.articles).toBeLessThan(5);
@@ -434,13 +435,13 @@ describe("記事と受信箱を含む容量予約", () => {
     );
     const { platform } = createTestPlatform({ fetch });
     const feed = await subscribeFeed(platform, {});
-    platform.retentionConfig.maxBytes = 16 * 1024;
+    setStorageLimitBytes(platform, 16 * 1024);
     expect(await runFetchFeed(platform, feed.id)).toEqual({ status: "storage-full" });
     expect(await articleIds(platform)).toHaveLength(1);
     expect(await platform.db.select().from(userArticles)).toHaveLength(1);
     expect((await readStorageUsage(platform.db)).bytes).toBeLessThanOrEqual(16 * 1024);
     expect((await platform.db.select().from(articles))[0]?.reservedInboxBytes).toBe(0);
-    platform.retentionConfig.maxBytes = 32 * 1024;
+    setStorageLimitBytes(platform, 32 * 1024);
     expect(await runFetchFeed(platform, feed.id)).toEqual({ status: "fetched", inserted: 1 });
     expect(await platform.db.select().from(userArticles)).toHaveLength(2);
     for (const row of await platform.db.select().from(articles)) {
@@ -458,7 +459,7 @@ describe("記事と受信箱を含む容量予約", () => {
     );
     const { platform } = createTestPlatform({ fetch });
     const feed = await subscribeFeed(platform, {});
-    platform.retentionConfig.maxBytes = 16 * 1024;
+    setStorageLimitBytes(platform, 16 * 1024);
     expect(await runFetchFeed(platform, feed.id)).toEqual({ status: "storage-full" });
     const saved = await articleIds(platform);
     expect(saved.length).toBeGreaterThan(0);
@@ -480,7 +481,7 @@ describe("記事と受信箱を含む容量予約", () => {
       { id: "pending", feedId: feed.id, guid: "pending", publishedAt: NOW },
     ]);
     const before = await readStorageUsage(platform.db);
-    platform.retentionConfig.maxBytes = before.bytes;
+    setStorageLimitBytes(platform, before.bytes);
     expect((await platform.db.select().from(articles))[0]?.reservedInboxBytes).toBe(512);
     await runFetchFeed(platform, feed.id);
     expect(await platform.db.select().from(userArticles)).toHaveLength(1);

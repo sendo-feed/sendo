@@ -33,6 +33,7 @@ import { FetchFeedError } from "../fetcher/fetch-feed";
 import { findFeedIcon, ICON_CHECK_INTERVAL_MS } from "../fetcher/find-icon";
 import { sanitizeHtml } from "../lib/sanitize-html";
 import type { Platform } from "../platform";
+import { fetchIntervalMs, storageLimitBytes } from "../platform/resolve-config-values";
 import { enqueueArticleAnalyses } from "./article-analyses";
 import { notifyBells } from "./bell-notifications";
 import type { FetchFeedOutcome } from "./fetch-feed";
@@ -43,15 +44,7 @@ import { enqueueQueuedJudges } from "./tag-judging";
 export async function runFetchDiscord(
   platform: Pick<
     Platform,
-    | "db"
-    | "fetch"
-    | "discord"
-    | "content"
-    | "fetchConfig"
-    | "retentionConfig"
-    | "jobs"
-    | "syncUpdates"
-    | "push"
+    "db" | "fetch" | "discord" | "content" | "configValues" | "jobs" | "syncUpdates" | "push"
   >,
   feed: Feed,
   startedAt: Date,
@@ -179,12 +172,12 @@ export async function runFetchDiscord(
       return { status: "storage-full" };
     }
   }
-  if (usage.bytes >= platform.retentionConfig.maxBytes * 0.9) {
+  if (usage.bytes >= storageLimitBytes(platform.configValues) * 0.9) {
     await platform.jobs.enqueue([{ type: "clean-up" }]);
   }
 
   const hasMore = mayHaveOlder || (!first && messages.length === DISCORD_PAGE_SIZE);
-  const minMs = platform.fetchConfig.intervalMs;
+  const minMs = fetchIntervalMs(platform.configValues);
   const interval = hasMore
     ? minMs
     : await nextFetchInterval(db, {

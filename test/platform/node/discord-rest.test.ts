@@ -3,6 +3,7 @@ import { getDiscordMessages } from "../../../src/discord/client";
 import { createNodePlatform } from "../../../src/platform/node";
 import { createDiscordBotFetch } from "../../../src/platform/node/discord-rest";
 import { createSqliteJobQueue } from "../../../src/platform/node/job-queue";
+import { defaultConfigValues } from "../../../src/platform/resolve-config-values";
 import { testDatabase } from "../../db";
 import { fakeFetch, inThreadHeavyRead, unusedNative, unusedSyncUpdates } from "../../helpers";
 
@@ -143,6 +144,7 @@ it("Node の組み立てで Bot の読み取りに制限を反映し、通信失
     });
   });
   const platform = createNodePlatform({
+    configValues: defaultConfigValues(),
     db: testDatabase.db,
     heavyRead: inThreadHeavyRead(testDatabase.db),
     jobs: createSqliteJobQueue(testDatabase.db),

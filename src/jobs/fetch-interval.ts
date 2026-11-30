@@ -3,7 +3,7 @@ import type { Feed } from "../db/schema";
 /*
  * フィードごとの取得の間隔（docs/decisions/jobs.md の 7、8）。
  *
- * 設定の間隔（platform.fetchConfig.intervalMs）を下限、1 日を上限にして、記事の出るペースから決める。
+ * 設定の間隔（fetchIntervalMs(platform.configValues)）を下限、1 日を上限にして、記事の出るペースから決める。
  * 記事の出る時刻に癖（枠）があれば、fetch-slots.ts が枠の時刻に合わせる（11）。
  * 失敗したときに延ばす間隔と、429 ／ 503 の Retry-After の扱いもここに置く。
  */

@@ -9,6 +9,7 @@ import {
   readStorageUsage,
 } from "../db/storage";
 import type { Platform } from "../platform";
+import { storageLimitBytes } from "../platform/resolve-config-values";
 
 /** 1 つの仕事で扱う量を抑える（docs/decisions/jobs.md の 4）。残りは次の仕事に回す */
 export const EVICTION_BATCH = 100;
@@ -39,13 +40,13 @@ export async function measureExistingContents(
 
 /** 保存前の確認。最終的な容量の確認は、それぞれの INSERT のトリガーでも行う */
 export async function canStoreArticles(
-  platform: Pick<Platform, "db" | "retentionConfig">,
+  platform: Pick<Platform, "db" | "configValues">,
 ): Promise<boolean> {
   const usage = await readStorageUsage(platform.db);
-  if (usage.limitBytes !== platform.retentionConfig.maxBytes) {
-    await configureStorage(platform.db, platform.retentionConfig.maxBytes);
+  if (usage.limitBytes !== storageLimitBytes(platform.configValues)) {
+    await configureStorage(platform.db, storageLimitBytes(platform.configValues));
   }
-  if (usage.unmeasured > 0 || usage.bytes >= platform.retentionConfig.maxBytes) {
+  if (usage.unmeasured > 0 || usage.bytes >= storageLimitBytes(platform.configValues)) {
     reportStorageFull(platform, usage);
     return false;
   }
@@ -53,20 +54,20 @@ export async function canStoreArticles(
 }
 
 export function reportStorageFull(
-  platform: Pick<Platform, "retentionConfig">,
+  platform: Pick<Platform, "configValues">,
   usage?: { bytes: number; unmeasured: number },
 ): void {
   console.warn("storage_limit_reached", {
-    limitBytes: platform.retentionConfig.maxBytes,
+    limitBytes: storageLimitBytes(platform.configValues),
     ...(usage && { usedBytes: usage.bytes, unmeasuredContents: usage.unmeasured }),
   });
 }
 
 /** 90% から片付け、80% で止める。1 回で足りなければ次の仕事に回す */
 export async function reclaimStorage(
-  platform: Pick<Platform, "db" | "retentionConfig">,
+  platform: Pick<Platform, "db" | "configValues">,
 ): Promise<{ inbox: number; articles: number }> {
-  await configureStorage(platform.db, platform.retentionConfig.maxBytes);
+  await configureStorage(platform.db, storageLimitBytes(platform.configValues));
   const token = crypto.randomUUID();
   // 不足量を読む前に所有権を取る。先行する回収が終わった後なら、最新の使用量から計画し直す。
   const claimed = await getRow<{ id: number }>(
@@ -91,7 +92,7 @@ export async function reclaimStorage(
       where not exists (select 1 from articles a where a.content_key = n.key)`,
     );
     const desiredBytes =
-      usage.bytes - (pending?.bytes ?? 0) - platform.retentionConfig.maxBytes * 0.8;
+      usage.bytes - (pending?.bytes ?? 0) - storageLimitBytes(platform.configValues) * 0.8;
     if (desiredBytes <= 0) return { inbox: 0, articles: 0 };
     const candidates = await readEvictionCandidates(platform.db, EVICTION_BATCH, desiredBytes);
     if (candidates.length === 0) {

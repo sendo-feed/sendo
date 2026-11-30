@@ -12,6 +12,7 @@ import { articles } from "../db/schema";
 import { configureStorage, readStorageUsage } from "../db/storage";
 import { escapeHtml } from "../lib/html";
 import type { Platform } from "../platform";
+import { storageLimitBytes } from "../platform/resolve-config-values";
 import { LANGUAGE_ARTICLES_PER_JOB } from "./job";
 import { enqueueDecideTranslations } from "./translations";
 
@@ -25,13 +26,13 @@ export const LANGUAGE_BATCH_SIZE = 10;
 export async function detectArticleLanguages(
   platform: Pick<
     Platform,
-    "db" | "content" | "jobs" | "languageDetection" | "retentionConfig" | "translator"
+    "db" | "content" | "jobs" | "languageDetection" | "configValues" | "translator"
   >,
   after?: LanguageCursor,
   articleIds?: readonly string[],
 ): Promise<void> {
   const detector = platform.languageDetection;
-  await configureStorage(platform.db, platform.retentionConfig.maxBytes);
+  await configureStorage(platform.db, storageLimitBytes(platform.configValues));
   const pending = await findPendingArticleLanguages(
     platform.db,
     detector.pipelineRevision,

@@ -14,6 +14,7 @@ import {
   loadNativeModule,
 } from "../../../src/platform/node/native";
 import { createTokenForEmail, normalizeTokenRequest } from "../../../src/platform/node/token";
+import { defaultConfigValues } from "../../../src/platform/resolve-config-values";
 import { NATIVE_MODULE, openTestDatabase } from "../../db";
 import { articlePage } from "../../fixtures/pages";
 import { inThreadHeavyRead, unusedNative, unusedSyncUpdates } from "../../helpers";
@@ -96,6 +97,7 @@ describe("本番の組み立てでアプリを動かす", () => {
         headers: { "content-type": "text/html; charset=utf-8" },
       });
     platform = createNodePlatform({
+      configValues: defaultConfigValues(),
       syncUpdates: unusedSyncUpdates,
       env: { DATA_DIR: path.join(database.directory, "data") },
       db: database.db,
@@ -310,6 +312,7 @@ describe("withPublicOrigin", () => {
     try {
       const reader = "https://reader.example.com";
       const platform = createNodePlatform({
+        configValues: defaultConfigValues(),
         syncUpdates: unusedSyncUpdates,
         env: {
           DATA_DIR: path.join(database.directory, "data"),

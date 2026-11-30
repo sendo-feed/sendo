@@ -7,6 +7,7 @@ import { runCleanUp, SWEEP_BATCH, SWEEP_ROUNDS } from "../../src/jobs/clean-up";
 import type { Job } from "../../src/jobs/job";
 import { CLEAN_UP_HOUR_UTC, enqueueDailyCleanUp } from "../../src/jobs/schedule";
 import { createSqliteJobQueue } from "../../src/platform/node/job-queue";
+import { defaultConfigValues } from "../../src/platform/resolve-config-values";
 import { testDb } from "../db";
 import { addToInbox, createTestPlatform, requestApp, subscribeFeed, TEST_USER } from "../helpers";
 
@@ -231,7 +232,7 @@ describe("仕事の実行の記録の片付け（docs/decisions/system-status.md
   it("残す日数は設定で変えられる", async () => {
     const { platform } = createTestPlatform({
       now: () => NOW,
-      systemStatusConfig: { jobRunRetentionDays: 1, sampleRetentionDays: 30 },
+      configValues: defaultConfigValues({ jobRunRetentionDays: 1, systemSampleRetentionDays: 30 }),
     });
     await runAt(new Date(daysAgo(1).getTime() - 1));
     await runAt(daysAgo(1));

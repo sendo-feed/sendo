@@ -48,6 +48,7 @@ import {
   TranslatorError,
 } from "../platform";
 import type { TranslationEffort } from "../platform/config";
+import { storageLimitBytes } from "../platform/resolve-config-values";
 import { type BodySegmentCounts, type BodySegments, splitBody } from "../translation/segments";
 import { LANGUAGE_ARTICLES_PER_JOB } from "./job";
 
@@ -140,7 +141,7 @@ export async function enqueueDecideTranslations(
 
 type MaintainPlatform = Pick<
   Platform,
-  "db" | "translator" | "syncUpdates" | "retentionConfig" | "content"
+  "db" | "translator" | "syncUpdates" | "configValues" | "content"
 >;
 
 /**
@@ -318,7 +319,7 @@ async function sendBatch(platform: MaintainPlatform, translator: Translator): Pr
 async function checkBatches(platform: MaintainPlatform, translator: Translator): Promise<number> {
   const { db } = platform;
   // 書く文の容量のトリガーが、今の上限で確かめるようにする（docs/decisions/translation.md の 12）
-  await configureStorage(db, platform.retentionConfig.maxBytes);
+  await configureStorage(db, storageLimitBytes(platform.configValues));
   let count = 0;
   const repairBudget = { translator, remaining: MAX_BATCH_REPAIRS };
   for (const batchId of await listBatchesToCheck(db)) {
@@ -662,11 +663,11 @@ function estimateTranslationBytes(
  * 容量が足りるか（docs/decisions/translation.md の 12）。送る前と呼ぶ前に確かめる
  */
 export async function hasRoomForTranslation(
-  platform: Pick<Platform, "db" | "retentionConfig">,
+  platform: Pick<Platform, "db" | "configValues">,
   segments: readonly TranslationSegment[],
   bodyHtmlBytes = 0,
 ): Promise<boolean> {
-  await configureStorage(platform.db, platform.retentionConfig.maxBytes);
+  await configureStorage(platform.db, storageLimitBytes(platform.configValues));
   const usage = await readStorageUsage(platform.db);
   return usage.bytes + estimateTranslationBytes(segments, bodyHtmlBytes) <= usage.limitBytes;
 }
@@ -783,7 +784,7 @@ export function segmentsOf(
  * 読めない応答・要求の形の誤りは、すぐに戻す
  */
 export async function runTranslateArticle(
-  platform: Pick<Platform, "db" | "translator" | "retentionConfig" | "syncUpdates" | "content">,
+  platform: Pick<Platform, "db" | "translator" | "configValues" | "syncUpdates" | "content">,
   articleId: string,
   startedAt: Date,
   options: { retranslation?: boolean } = {},
@@ -807,7 +808,7 @@ export async function runTranslateArticle(
 
 /** @returns 行の状態を変えたら true */
 async function translateArticle(
-  platform: Pick<Platform, "db" | "translator" | "retentionConfig" | "content">,
+  platform: Pick<Platform, "db" | "translator" | "configValues" | "content">,
   articleId: string,
   startedAt: Date,
   retranslation: boolean,

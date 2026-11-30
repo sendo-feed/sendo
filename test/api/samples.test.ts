@@ -5,6 +5,7 @@ import { runJob } from "../../src/jobs";
 import { runCleanUp } from "../../src/jobs/clean-up";
 import { runScheduled } from "../../src/jobs/schedule";
 import type { Platform } from "../../src/platform";
+import { defaultConfigValues } from "../../src/platform/resolve-config-values";
 import { createSystemSampler } from "../../src/system-status/sampler";
 import { testDb } from "../db";
 import { TEST_USER } from "../fixtures/user";
@@ -184,7 +185,7 @@ describe("標本の片付け（docs/decisions/system-status.md の 4）", () => 
 
   it("残す日数は設定で変えられる", async () => {
     const { platform } = admin({
-      systemStatusConfig: { jobRunRetentionDays: 7, sampleRetentionDays: 1 },
+      configValues: defaultConfigValues({ jobRunRetentionDays: 7, systemSampleRetentionDays: 1 }),
     });
     await insertSample(SLOT.getTime() - DAY - 10 * MINUTE);
     await insertSample(SLOT.getTime() - DAY);

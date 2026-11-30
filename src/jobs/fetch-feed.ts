@@ -22,6 +22,7 @@ import { findFeedIcon, ICON_CHECK_INTERVAL_MS } from "../fetcher/find-icon";
 import { htmlToText, type ParsedItem, ParseFeedError, parseFeed } from "../fetcher/parse-feed";
 import { hasMarkupBeyondText, sanitizeHtml } from "../lib/sanitize-html";
 import type { Platform } from "../platform";
+import { fetchIntervalMs, storageLimitBytes } from "../platform/resolve-config-values";
 import { enqueueArticleAnalyses } from "./article-analyses";
 import { enqueueArticleLanguages } from "./article-languages";
 import { notifyBells } from "./bell-notifications";
@@ -38,7 +39,7 @@ import { canStoreArticles, measureExistingContents, reportStorageFull } from "./
 import { enqueueQueuedJudges } from "./tag-judging";
 
 /*
- * 取得の間隔は、フィードごとに記事の出るペースから決める。設定の間隔（platform.fetchConfig）は、
+ * 取得の間隔は、フィードごとに記事の出るペースから決める。設定の間隔（platform.configValues.fetchIntervalMinutes）は、
  * その下限（docs/decisions/jobs.md の 6、7。決め方は fetch-interval.ts）。
  */
 
@@ -73,8 +74,7 @@ export async function runFetchFeed(
     | "content"
     | "fetch"
     | "now"
-    | "fetchConfig"
-    | "retentionConfig"
+    | "configValues"
     | "jobs"
     | "discord"
     | "syncUpdates"
@@ -84,7 +84,7 @@ export async function runFetchFeed(
   jobType?: "fetch-feed" | "fetch-discord",
 ): Promise<FetchFeedOutcome> {
   const { db } = platform;
-  const minIntervalMs = platform.fetchConfig.intervalMs;
+  const minIntervalMs = fetchIntervalMs(platform.configValues);
   const feed = await getFeed(db, feedId);
   if (!feed || (feed.discordCursor !== null && feed.discordConnectionId === null))
     return { status: "missing" };
@@ -239,7 +239,7 @@ export async function runFetchFeed(
       await platform.jobs.enqueue([{ type: "clean-up" }]);
       return { status: "storage-full" };
     }
-    if (usage.bytes >= platform.retentionConfig.maxBytes * 0.9) {
+    if (usage.bytes >= storageLimitBytes(platform.configValues) * 0.9) {
       await platform.jobs.enqueue([{ type: "clean-up" }]);
     }
 

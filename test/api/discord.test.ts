@@ -17,6 +17,7 @@ import type { Platform } from "../../src/platform";
 import { startDiscordIngestion } from "../../src/platform/node/discord-ingestion";
 import { createDiscordBotFetch } from "../../src/platform/node/discord-rest";
 import { createSqliteJobQueue, LEASE_MS } from "../../src/platform/node/job-queue";
+import { fetchIntervalMs } from "../../src/platform/resolve-config-values";
 import { MIGRATIONS_DIR, openTestDatabase } from "../db";
 import { fakeDiscordGateway } from "../fixtures/discord-gateway";
 import { PNG } from "../fixtures/images";
@@ -26,6 +27,7 @@ import {
   createUser,
   fakeFetch,
   requestApp,
+  setStorageLimitBytes,
   statementHook,
   subscribeFeed,
 } from "../helpers";
@@ -447,7 +449,7 @@ describe("Discord の購読", () => {
     const fetched = await getFeed(platform.db, feedId);
     expect(fetched?.discordCursor).toBe(system);
     // 20 時間に 19 件なので、間隔は下限（30 分）になる。記事がないときの 1 日にはならない。
-    expect(fetched?.nextFetchAt.getTime()).toBe(now + platform.fetchConfig.intervalMs);
+    expect(fetched?.nextFetchAt.getTime()).toBe(now + fetchIntervalMs(platform.configValues));
 
     // 記録の前に落ちてやり直しても、同じ投稿を重ねて入れない。
     await platform.db
@@ -484,7 +486,7 @@ describe("Discord の購読", () => {
     // 取った 20 件より前にも購読より後の投稿があるので、取得位置は購読の時刻に置き、すぐ続きを取る。
     expect(BigInt(fetched?.discordCursor ?? "0")).toBeLessThan(BigInt(ids[0] as string));
     expect(fetched?.discordCursor).not.toBe("0");
-    expect(fetched?.nextFetchAt.getTime()).toBe(now + platform.fetchConfig.intervalMs);
+    expect(fetched?.nextFetchAt.getTime()).toBe(now + fetchIntervalMs(platform.configValues));
 
     await platform.db.update(feeds).set({ lastFetchedAt: null }).where(eq(feeds.id, feedId));
     expect(await runFetchFeed(platform, feedId)).toEqual({ status: "fetched", inserted: 5 });
@@ -709,7 +711,7 @@ describe("Discord の購読", () => {
     remote.setMessageIds([newerId, MESSAGE_ID]);
 
     const baseline = (await readStorageUsage(platform.db)).bytes;
-    platform.retentionConfig = { maxBytes: baseline + 4200 };
+    setStorageLimitBytes(platform, baseline + 4200);
     expect(await runFetchFeed(platform, feedId)).toEqual({ status: "storage-full" });
     const stored = () =>
       platform.db
@@ -730,7 +732,7 @@ describe("Discord の購読", () => {
     expect((await getFeed(platform.db, feedId))?.discordCursor).toBe(startCursor);
     expect(enqueued).toContainEqual({ type: "clean-up" });
 
-    platform.retentionConfig = { maxBytes: baseline + 32 * 1024 };
+    setStorageLimitBytes(platform, baseline + 32 * 1024);
     expect(await runFetchFeed(platform, feedId)).toEqual({ status: "fetched", inserted: 1 });
     expect(await stored()).toEqual([{ guid: MESSAGE_ID }, { guid: newerId }]);
     // 容量が足りずに見送った投稿も、取り直すと本文付きで入る

@@ -118,10 +118,10 @@ export async function sweepBellNotifications(
  * @returns 消した行の数
  */
 export async function sweepJobRuns(
-  platform: Pick<Platform, "db" | "jobs" | "now" | "systemStatusConfig">,
+  platform: Pick<Platform, "db" | "jobs" | "now" | "configValues">,
 ): Promise<number> {
   const before = new Date(
-    platform.now().getTime() - platform.systemStatusConfig.jobRunRetentionDays * DAY_MS,
+    platform.now().getTime() - platform.configValues.jobRunRetentionDays * DAY_MS,
   );
   const removed = await repeat(SWEEP_ROUNDS.jobRuns, () =>
     collectOldJobRuns(platform.db, { before, limit: SWEEP_BATCH }),
@@ -166,10 +166,7 @@ async function sweepContents(
 }
 
 export async function runCleanUp(
-  platform: Pick<
-    Platform,
-    "db" | "content" | "jobs" | "now" | "retentionConfig" | "systemStatusConfig"
-  >,
+  platform: Pick<Platform, "db" | "content" | "jobs" | "now" | "configValues">,
 ): Promise<CleanUpOutcome> {
   const { db } = platform;
   const now = platform.now().getTime();
@@ -249,7 +246,7 @@ export async function runCleanUp(
   const jobRuns = await sweepJobRuns(platform);
 
   // 残す日数より古い標本（docs/decisions/system-status.md の 4）。ちょうどその日数のものは残す
-  const sampleRetentionMs = platform.systemStatusConfig.sampleRetentionDays * DAY_MS;
+  const sampleRetentionMs = platform.configValues.systemSampleRetentionDays * DAY_MS;
   const systemSamples = await repeat(SWEEP_ROUNDS.systemSamples, () =>
     collectOldSystemSamples(db, { before: new Date(now - sampleRetentionMs), limit: SWEEP_BATCH }),
   );
