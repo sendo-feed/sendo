@@ -103,7 +103,9 @@ export type TranslationEnvName =
  * 記事の翻訳の設定を読む（docs/decisions/translation.md の 9、15）。API キーがなければ翻訳は動かない。
  * 段階ごとのモデル（系列の名前かモデルの ID）と思考量を読む。知らない系列の名前と知らない思考量は、
  * エラーをログに出して、その項目だけ既定で動く（空の値は書いていないものとする）。長文の閾値は数の値で、
- * 設定できる値の一覧から求めたもの（`configValues.translationLongThresholdChars`）を受け取る
+ * 設定できる値の一覧から求めたもの（`configValues.translationLongThresholdChars`）を受け取る。翻訳は、
+ * 作るとき（起動したとき）に受けた値を持ち続ける。値は起動したときに 1 回だけ決まるので、
+ * `platform.configValues` と食い違わない
  */
 export function readTranslationConfig(
   env: Partial<Record<TranslationEnvName, string>>,

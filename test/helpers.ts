@@ -382,17 +382,15 @@ export function statementHook(
 }
 
 /**
- * 保存容量をバイトで差し替えた Platform を返す。容量の値は MiB で持つが、テストでは境界をバイトで
- * 作りたいので、バイトを MiB にして渡す（2 の累乗で割るので、バイトに戻すと同じ値になる）
+ * 保存容量をバイトで差し替えた Platform を返す。容量の値は MiB の整数で持つが、テストでは境界をバイトで
+ * 作りたいので、バイトを MiB にして渡す。本番では持てない小数の MiB になるが、2 の累乗で割るので、
+ * storageLimitBytes でバイトに戻すと同じ整数になる。本番のコードは、容量を storageLimitBytes でだけ使う
  */
 export function withStorageLimitBytes<P extends Pick<Platform, "configValues">>(
   platform: P,
   bytes: number,
 ): P {
-  return {
-    ...platform,
-    configValues: { ...platform.configValues, storageLimitMib: bytes / (1024 * 1024) },
-  };
+  return { ...platform, configValues: { ...platform.configValues, storageLimitMib: mibOf(bytes) } };
 }
 
 /** 保存容量をバイトで差し替える（同じ Platform を使い続けるテスト向け） */
@@ -400,5 +398,12 @@ export function setStorageLimitBytes(
   platform: Pick<Platform, "configValues">,
   bytes: number,
 ): void {
-  platform.configValues = { ...platform.configValues, storageLimitMib: bytes / (1024 * 1024) };
+  platform.configValues = { ...platform.configValues, storageLimitMib: mibOf(bytes) };
+}
+
+function mibOf(bytes: number): number {
+  if (!Number.isSafeInteger(bytes)) {
+    throw new RangeError(`storage limit must be integer bytes: ${bytes}`);
+  }
+  return bytes / (1024 * 1024);
 }

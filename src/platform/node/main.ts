@@ -218,6 +218,8 @@ async function runTokenCreate(env: NodeEnv, args: string[]): Promise<void> {
     process.exitCode = values.help ? 0 : 1;
     return;
   }
+  // 数の値は使わないが、serve と同じく、誤りがあればマイグレーションを当てる前に止める（決定の 11）
+  readConfigValues(env);
   const database = await prepareDatabase(env);
   try {
     const token = await createTokenForEmail(

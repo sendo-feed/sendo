@@ -2634,6 +2634,7 @@ describe("段階ごとのモデルと思考量（docs/decisions/translation.md �
   it("送る本文がちょうど閾値の記事は長文、1 文字少なければ通常。閾値は TRANSLATION_LONG_THRESHOLD_CHARS で変えられる", async () => {
     for (const [env, chars, model] of [
       [{}, 2999, "claude-sonnet-5-5"],
+      [{}, 3000, "claude-haiku-5-5"],
       [{ TRANSLATION_LONG_THRESHOLD_CHARS: "2999" }, 2999, "claude-haiku-5-5"],
       [{ TRANSLATION_LONG_THRESHOLD_CHARS: "3001" }, 3000, "claude-sonnet-5-5"],
     ] as const) {

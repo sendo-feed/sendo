@@ -40,6 +40,13 @@ describe("設定できる数の値", () => {
     }
   });
 
+  it("先頭の 0 は除いて読み、前後の空白（全角を含む）は除く", () => {
+    expect(readConfigValues({ FETCH_INTERVAL_MINUTES: "010" }).fetchIntervalMinutes).toBe(10);
+    expect(readConfigValues({ FETCH_INTERVAL_MINUTES: "\u3000 60\r" }).fetchIntervalMinutes).toBe(
+      60,
+    );
+  });
+
   it("ないか、空か、空白だけなら既定", () => {
     const blank = Object.fromEntries(
       Object.values(CONFIG_VALUES).map((definition, index) => [
@@ -72,6 +79,8 @@ describe("設定できる数の値", () => {
         "10m",
         "1e3",
         "0x10",
+        "３０",
+        "1_000",
       ];
       for (const value of invalid) {
         expect(resolveConfigValues({ [definition.env]: value }).errors, `${name}=${value}`).toEqual(
