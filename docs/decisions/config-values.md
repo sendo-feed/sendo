@@ -43,6 +43,21 @@
    | `SEARCH_INDEX_PER_JOB_COUNT` | 10 | 1〜100 | 件 | [記事のキーワード検索](article-search.md)の 3 |
    | `SEARCH_INDEX_PER_DAY_COUNT` | 1500 | 1〜30000 | 件 | [記事のキーワード検索](article-search.md)の 3 |
 
+   **積み残しの遅れ**
+
+   | 環境変数 | 既定 | 範囲 | 単位 | もとの決定 |
+   |---|---|---|---|---|
+   | `FEED_FETCH_BACKLOG_DELAY_MINUTES` | 10 | 5〜10080 | 分 | [裏の仕事の実行状況](system-status.md)の 2 |
+   | `DISCORD_FETCH_BACKLOG_DELAY_MINUTES` | 10 | 5〜10080 | 分 | [裏の仕事の実行状況](system-status.md)の 2 |
+   | `ARTICLE_LANGUAGE_BACKLOG_DELAY_MINUTES` | 20 | 5〜10080 | 分 | [裏の仕事の実行状況](system-status.md)の 2 |
+   | `ARTICLE_SEARCH_BACKLOG_DELAY_MINUTES` | 20 | 5〜10080 | 分 | [裏の仕事の実行状況](system-status.md)の 2 |
+   | `ARTICLE_ANALYSIS_BACKLOG_DELAY_MINUTES` | 80 | 5〜10080 | 分 | [裏の仕事の実行状況](system-status.md)の 2 |
+   | `ARTICLE_ANALYSIS_BACKFILL_BACKLOG_DELAY_MINUTES` | 60 | 5〜10080 | 分 | [裏の仕事の実行状況](system-status.md)の 2 |
+   | `TRANSLATION_BACKLOG_DELAY_MINUTES` | 120 | 5〜10080 | 分 | [裏の仕事の実行状況](system-status.md)の 2 |
+   | `TAG_JUDGE_BACKLOG_DELAY_MINUTES` | 20 | 5〜10080 | 分 | [裏の仕事の実行状況](system-status.md)の 2 |
+   | `TAG_REJUDGE_BACKLOG_DELAY_MINUTES` | 30 | 5〜10080 | 分 | [裏の仕事の実行状況](system-status.md)の 2 |
+   | `STORAGE_MEASURE_BACKLOG_DELAY_MINUTES` | 60 | 5〜10080 | 分 | [裏の仕事の実行状況](system-status.md)の 2 |
+
    **タグと通知**
 
    | 環境変数 | 既定 | 範囲 | 単位 | もとの決定 |
@@ -99,6 +114,16 @@
    - `SYSTEM_SAMPLE_RETENTION_DAYS`（裏の仕組みの標本を残す日数）
      - 既定の理由：1 か月あれば、積み残しや容量の傾きを見られる。標本は 10 分に 1 行で、30 日で約 4,300 行
      - 変えるとき：長い傾きを見たいときは延ばす
+   - `*_BACKLOG_DELAY_MINUTES`（積み残しの口ごとの、遅れとみなす長さ。待った長さがこれを超えたら `delayed`。待った長さは、いちばん古い待ちの時刻から測り、`article-analysis-backfill`・`tag-judge`・`storage-measure` は最後に進んだ時刻（なければ起動した時刻）から測る）
+     - 既定の理由：止まらずに動いていれば待ちが超えない長さに、余裕を足した
+       - `FEED_FETCH_BACKLOG_DELAY_MINUTES`・`DISCORD_FETCH_BACKLOG_DELAY_MINUTES`（10 分）：5 分ごとの定期実行で拾うので、区切りの直前に時期の来たものは 5 分近く待つ。その 2 倍
+       - `ARTICLE_LANGUAGE_BACKLOG_DELAY_MINUTES`・`ARTICLE_SEARCH_BACKLOG_DELAY_MINUTES`・`TAG_JUDGE_BACKLOG_DELAY_MINUTES`（20 分）：連鎖で積むか、裏の区切り（既定で 10 分）で拾う。裏の区切りの 2 倍
+       - `ARTICLE_ANALYSIS_BACKLOG_DELAY_MINUTES`（80 分）：解析は本文を抜くのを最長 1 時間待つ。その 1 時間に裏の区切りの 2 倍を足した
+       - `ARTICLE_ANALYSIS_BACKFILL_BACKLOG_DELAY_MINUTES`（60 分）：遡及の仕事は続きの仕事で進み続けるので、待ちがあるのに 1 時間進まなければ止まっている
+       - `TRANSLATION_BACKLOG_DELAY_MINUTES`（120 分）：5 分ごとに送り、バッチはふつう 1 時間以内に終わり、結果を 5 分ごとに見にいく。その合計に余裕を足した
+       - `TAG_REJUDGE_BACKLOG_DELAY_MINUTES`（30 分）：止まった判定し直しは、位置を最後に動かしてから 10 分たってから裏の区切りで拾う。その 10 分に裏の区切りの 2 倍を足した
+       - `STORAGE_MEASURE_BACKLOG_DELAY_MINUTES`（60 分）：本文の大きさは取得の仕事ごとに測るので、数十のフィードを購読していれば、1 時間進まないことはない
+     - 変えるとき：正常に動いているのに `delayed` が出続けるとき（遅いサーバー、バッチが長くかかる時期、購読が少なく取得がまばらで `storage-measure` が進まないときなど）は延ばす。`BACKGROUND_INTERVAL_MINUTES` を延ばしたら、裏の区切りで拾う仕組み（`article-language`、`article-search`、`article-analysis`、`tag-judge`、`tag-rejudge`）も、延ばした分だけ合わせて延ばす。遅れに早く気づきたいときは縮める（拾う間隔より短くすると、正常でも `delayed` が出る）
    - `LANGUAGE_DETECTION_PER_JOB_COUNT`（記事の言語の判定で、1 つの仕事が判定する数。拾う仕事は記事 × 入力元の組で数え、記事を指定した仕事は記事で数える。記事を指定した、訳すかどうかを決める仕事も同じ数で分ける）
      - 既定の理由：判定は Rust で 1 件数 ms〜数十 ms で、10 件なら 1 つの仕事が短く終わる
      - 変えるとき：記事が多く、判定が追いつかないときは増やす
@@ -179,11 +204,11 @@
 
 ## 理由
 
-- **環境変数にする値（1）：** [コンテナ版](container.md)の 11 の「運用で変えたい値」に当たるものを、`src/` の数の定数（2026-11-30 に約 260）から選んだ。1 つの仕事・1 回の定期実行・1 つの文・1 日で扱う量と、間隔、時刻、残す日数、保存容量、長文の閾値。決定に数が書いていないもの（借りる回数、片付けの文の行の数など）も、運用で変えたい値なので載せる。
+- **環境変数にする値（1）：** [コンテナ版](container.md)の 11 の「運用で変えたい値」に当たるものを、`src/` の数の定数（2026-11-30 に約 260）から選んだ。1 つの仕事・1 回の定期実行・1 つの文・1 日で扱う量と、間隔、時刻、残す日数、保存容量、長文の閾値、積み残しを遅れとみなす長さ。決定に数が書いていないもの（借りる回数、片付けの文の行の数など）も、運用で変えたい値なので載せる。
 - **範囲の決め方（1）：**
   - 最小は、仕事が進む最小の値（1 件、1 回）か、決定に書いた下限。0 は受けない。0 にすると、仕事を分ける繰り返しが終わらない（解析、OPML の取り込み、言語の判定）、続きの仕事を限りなく積む（遡及、片付け）、判定しないまま済んだ印を付ける（タグの判定し直し）、取得や片付けが止まる、などが起きる。件数と回数の値は 1 で動く（2026-11-30 のコードで確かめた）。ただし片付けの 1 つの文の行の数は、種類ごとに 1 日に流す文の数が少なく、小さい値では記録が積もるだけなので、100 を最小にする
   - 最大は、決定に書いた上限（取得の間隔の 7 日）か、既定の 10 倍ほどを目安に、次を超えない値にした：1 つの文の変数の数の決まり（100。言語の判定は記事の ID を 2 回並べるので 40 まで）、同時にメモリに持つ本文（本文を置く数と数え直す数は、1 件 256KB で 100 件の 25MB まで）、1 つのバッチの大きさ（翻訳は 1 件 60,000 文字まで送るので 500 件まで）。大きすぎる値は、API の書き込みを長く待たせ、気づきにくい遅れになるので、範囲の外として起動を止める
-  - 目安から外れる主な最大：`FETCH_INTERVAL_MINUTES` は、取得に失敗し続けるフィードの間隔（[仕事の流し方](jobs.md)の 9）と同じ 7 日。`STORAGE_LIMIT_MIB` は、バイトにしても安全な整数に収まり、ふつうのディスクより十分大きい 16 TiB。`TRANSLATION_LONG_THRESHOLD_CHARS` は、送る本文の上限（[記事の翻訳](translation.md)の 3 の 60,000 文字）。`SEARCH_INDEX_PER_DAY_COUNT` は、1 回の区切りの最大（100 件）を 5 分ごとに流したときの 1 日の量（28,800 件）を上回る 30,000。`STORAGE_EVICTION_PER_JOB_COUNT` は、容量を誤って小さくしたときに 1 日に消える量を 5,000 件までにする 500
+  - 目安から外れる主な最大：`FETCH_INTERVAL_MINUTES` は、取得に失敗し続けるフィードの間隔（[仕事の流し方](jobs.md)の 9）と同じ 7 日。`STORAGE_LIMIT_MIB` は、バイトにしても安全な整数に収まり、ふつうのディスクより十分大きい 16 TiB。`TRANSLATION_LONG_THRESHOLD_CHARS` は、送る本文の上限（[記事の翻訳](translation.md)の 3 の 60,000 文字）。`SEARCH_INDEX_PER_DAY_COUNT` は、1 回の区切りの最大（100 件）を 5 分ごとに流したときの 1 日の量（28,800 件）を上回る 30,000。`STORAGE_EVICTION_PER_JOB_COUNT` は、容量を誤って小さくしたときに 1 日に消える量を 5,000 件までにする 500。積み残しを遅れとみなす長さは、最小を定期実行の間隔の 5 分（これより短いと、止まらずに動いていても遅れになる）、最大を 7 日（取得の間隔の上限と同じ。これより長く待つのを正常とする仕組みはない）にし、どの仕組みも同じ範囲にする
 - **同じ記事の仕事の数を 1 つにまとめる（1 の `LANGUAGE_DETECTION_PER_JOB_COUNT`）：** 言語の判定は、拾う仕事も記事を指定した仕事も 10 件で、決定も同じ値（[記事の言語判定](article-language.md)の 5）。別々に変える理由がない。
 - **裏の仕事の区切りと標本を分ける（1 の `BACKGROUND_INTERVAL_MINUTES`）：** 標本は、時間の変化を同じ間隔で比べるためのもので、間隔が変わるとグラフの区切りと欠けの見分けが崩れる（[裏の仕事の実行状況](system-status.md)の 3）。裏の仕事の区切りを変えても、標本は 10 分のまま取る。
 - **容量の片付けの量は変えられ、回数は固定（1、3）：** 1 日に消す量の上限は、誤った容量の設定への守り。量だけを変えられるようにし、1 日 10 回は固定のままにすると、上限は「量 × 10」で読み取れる。
