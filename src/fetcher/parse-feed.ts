@@ -1,6 +1,7 @@
 import { decodeHTML } from "entities";
 import { type AnyFeed, parseFeed as parseAnyFeed } from "feedsmith";
 import { escapeHtml, stripTags } from "../lib/html";
+import { FIXED_VALUES } from "../platform/config-values";
 import { pickThumbnail, toImageUrl } from "./thumbnail";
 
 export { stripTags };
@@ -193,9 +194,9 @@ export function parseFeed(body: string, baseUrl: string): ParsedFeed {
 }
 
 /** 記事ごとに保存するフィードのカテゴリの数（docs/decisions/article-analysis.md の 8） */
-export const MAX_CATEGORIES = 10;
-const MIN_CATEGORY_LENGTH = 2;
-const MAX_CATEGORY_LENGTH = 40;
+export const MAX_CATEGORIES = FIXED_VALUES.feedCategoriesCount.value;
+const MIN_CATEGORY_LENGTH = FIXED_VALUES.candidateLowestChars.value;
+const MAX_CATEGORY_LENGTH = FIXED_VALUES.candidateHighestChars.value;
 /**
  * 整える前に見る、生のカテゴリの長さ（UTF-16 の単位）と、1 つの記事で見るカテゴリの数の上限。NFKC は
  * 1 文字を最大 18 文字に増やす（U+FDFA）ので、長さを確かめずに正規化すると、巨大なカテゴリでメモリと時間を

@@ -3,12 +3,6 @@ import { MAX_FOLDER_NAME_LENGTH } from "../db/folders";
 import { MAX_URL_LENGTH } from "../opml";
 import { CONFIG_VALUES } from "../platform/config-values";
 
-/** 記事を指定した言語の判定の仕事 1 つに入れる記事の数（docs/decisions/jobs.md の 4、13） */
-export const LANGUAGE_ARTICLES_PER_JOB = 10;
-
-/** 記事の解析の仕事 1 つに入れる記事の数（docs/decisions/article-analysis.md の 2） */
-export const ANALYSIS_ARTICLES_PER_JOB = 100;
-
 /**
  * キューに流す仕事。表に積んだ中身は、取り出す側で必ず検証する（壊れた行や古い形の仕事を動かさない）。
  * 種類を足すときは、ここに足して runJob（index.ts）で受ける。
@@ -35,7 +29,11 @@ export const jobSchema = z.discriminatedUnion("type", [
    */
   z.object({
     type: z.literal("detect-article-languages"),
-    articleIds: z.array(z.string().min(1)).min(1).max(LANGUAGE_ARTICLES_PER_JOB).optional(),
+    articleIds: z
+      .array(z.string().min(1))
+      .min(1)
+      .max(CONFIG_VALUES.languageDetectionPerJobCount.max)
+      .optional(),
     after: z
       .object({
         articleId: z.string().min(1),
@@ -54,7 +52,10 @@ export const jobSchema = z.discriminatedUnion("type", [
    */
   z.object({
     type: z.literal("decide-translations"),
-    articleIds: z.array(z.string().min(1)).min(1).max(LANGUAGE_ARTICLES_PER_JOB),
+    articleIds: z
+      .array(z.string().min(1))
+      .min(1)
+      .max(CONFIG_VALUES.languageDetectionPerJobCount.max),
   }),
   /**
    * その場の翻訳と訳し直し（docs/decisions/translation.md の 5、6）。startedAt は行の始めた時刻
@@ -92,7 +93,7 @@ export const jobSchema = z.discriminatedUnion("type", [
    */
   z.object({
     type: z.literal("analyze-articles"),
-    articleIds: z.array(z.string().min(1)).min(1).max(ANALYSIS_ARTICLES_PER_JOB),
+    articleIds: z.array(z.string().min(1)).min(1).max(CONFIG_VALUES.articleAnalysisPerJobCount.max),
     /** 拾い直しの仕事。書いたあとの使用量が 80% を超えるなら書かない（決定の 4） */
     background: z.literal(true).optional(),
   }),

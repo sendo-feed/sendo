@@ -5,10 +5,13 @@ import { insertFeed } from "../../src/db/feeds";
 import { recordExtractedPageContent } from "../../src/db/page-contents";
 import { configureStorage, readEvictionCandidates, readStorageUsage } from "../../src/db/storage";
 import { runJob } from "../../src/jobs";
-import { LANGUAGE_BATCH_SIZE } from "../../src/jobs/article-languages";
+import { enqueueArticleLanguages } from "../../src/jobs/article-languages";
 import { enqueueLanguageDetection, runScheduled } from "../../src/jobs/schedule";
 import type { LanguageDetectionResult } from "../../src/platform";
-import { testDb } from "../db";
+import { CONFIG_VALUES } from "../../src/platform/config-values";
+import { createSqliteJobQueue } from "../../src/platform/node/job-queue";
+import { defaultConfigValues } from "../../src/platform/resolve-config-values";
+import { testDatabase, testDb } from "../db";
 import { createTestPlatform, setStorageLimitBytes, statementHook } from "../helpers";
 
 const result = {
@@ -106,7 +109,10 @@ describe("主言語の背景判定と保存", () => {
     });
     await seed(
       platform,
-      Array.from({ length: LANGUAGE_BATCH_SIZE + 1 }, (_, n) => `a${String(n).padStart(2, "0")}`),
+      Array.from(
+        { length: CONFIG_VALUES.languageDetectionPerJobCount.default + 1 },
+        (_, n) => `a${String(n).padStart(2, "0")}`,
+      ),
     );
     languageDetection.detect.mockRejectedValueOnce(new Error("native failure"));
     resetQueryCount();
@@ -236,5 +242,51 @@ describe("主言語の背景判定と保存", () => {
     await expect(enqueueLanguageDetection(platform)).resolves.toBeUndefined();
     await enqueueLanguageDetection(platform);
     expect(enqueued).toEqual([job]);
+  });
+});
+
+describe("1 つの仕事で判定する数（LANGUAGE_DETECTION_PER_JOB_COUNT。docs/decisions/config-values.md の 1）", () => {
+  const ids = (n: number) => Array.from({ length: n }, (_, i) => `n${String(i).padStart(2, "0")}`);
+
+  it("両端（1 と 40）で、1 つの仕事がその数だけ判定し、残りを続きの仕事に回す", async () => {
+    for (const size of [1, 40]) {
+      await testDb.exec("DELETE FROM feeds");
+      const languageDetection = detector();
+      const { platform, enqueued } = createTestPlatform({
+        languageDetection,
+        configValues: defaultConfigValues({ languageDetectionPerJobCount: size }),
+      });
+      // 記事 1 件につき、入力元は metadata の 1 つ
+      await seed(platform, ids(size + 1));
+      await runJob(platform, job);
+      expect(languageDetection.detect, `${size}`).toHaveBeenCalledTimes(size);
+      expect(enqueued, `${size}`).toHaveLength(1);
+    }
+  });
+
+  it("記事を指定した仕事はその数ずつに分け、値を下げて起動し直しても、前に積んだ大きい仕事の全部を判定する", async () => {
+    await testDb.exec("DELETE FROM job_queue");
+    const queue = createSqliteJobQueue(testDatabase.db);
+    const before = createTestPlatform({
+      jobs: queue,
+      configValues: defaultConfigValues({ languageDetectionPerJobCount: 40 }),
+    });
+    await seed(before.platform, ids(40));
+    await enqueueArticleLanguages(before.platform, ids(40));
+
+    // 本番と同じく表から取り出して検証し、小さい値の sendo で動かす。続きの仕事も表に積む
+    const languageDetection = detector();
+    const after = createTestPlatform({
+      jobs: queue,
+      languageDetection,
+      configValues: defaultConfigValues({ languageDetectionPerJobCount: 10 }),
+    });
+    for (let round = 0; round < 10; round++) {
+      if ((await queue.runDue((job) => runJob(after.platform, job))) === 0) break;
+    }
+    expect(languageDetection.detect).toHaveBeenCalledTimes(40);
+    for (const id of ids(40)) {
+      expect(await getArticleLanguage(after.platform.db, id, "metadata"), id).toBeDefined();
+    }
   });
 });

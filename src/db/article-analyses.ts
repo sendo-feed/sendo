@@ -18,10 +18,16 @@ export interface StorageShare {
  * 新しい記事の連鎖の解析は、書いたあとの使用量が片付けの始まる 90% 以上になるなら書かない
  * （docs/decisions/article-analysis.md の 4）
  */
-export const CHAIN_STORAGE_SHARE: StorageShare = { share: 0.9, inclusive: false };
+export const CHAIN_STORAGE_SHARE: StorageShare = {
+  share: FIXED_VALUES.analysisChainStorageRatio.value,
+  inclusive: false,
+};
 
 /** 拾い直しと遡及は、書いたあとの使用量が 80% を超えるなら後回しにする（決定の 4） */
-export const BACKGROUND_STORAGE_SHARE: StorageShare = { share: 0.8, inclusive: true };
+export const BACKGROUND_STORAGE_SHARE: StorageShare = {
+  share: FIXED_VALUES.analysisBackfillStorageRatio.value,
+  inclusive: true,
+};
 
 /** 書いたあとの使用量が上限の割合に収まるか（読んだ使用量で比べる） */
 export function fitsShare(used: number, limit: number, share: StorageShare): boolean {
@@ -29,7 +35,8 @@ export function fitsShare(used: number, limit: number, share: StorageShare): boo
 }
 
 /** 世代の合わない候補の行を消すまでの時間（docs/decisions/article-analysis.md の 5） */
-export const STALE_CANDIDATE_GRACE_MS = 24 * 60 * 60 * 1000;
+export const STALE_CANDIDATE_GRACE_MS =
+  FIXED_VALUES.staleCandidateGraceDays.value * 24 * 60 * 60 * 1000;
 
 const encoder = new TextEncoder();
 

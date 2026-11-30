@@ -25,8 +25,8 @@ import { dbNow } from "../db/clock";
 import { configureStorage, readStorageUsage } from "../db/storage";
 import { escapeHtml } from "../lib/html";
 import type { ArticleAnalysisResult, Platform } from "../platform";
+import { FIXED_VALUES } from "../platform/config-values";
 import { storageLimitBytes } from "../platform/resolve-config-values";
-import { ANALYSIS_ARTICLES_PER_JOB } from "./job";
 import { enqueueQueuedJudges } from "./tag-judging";
 
 type AnalysisPlatform = Pick<Platform, "db" | "content" | "articleAnalysis" | "configValues">;
@@ -46,7 +46,8 @@ export async function analyzeArticles(
 ): Promise<void> {
   await configureStorage(platform.db, storageLimitBytes(platform.configValues));
   const share = options.background ? BACKGROUND_STORAGE_SHARE : CHAIN_STORAGE_SHARE;
-  for (const articleId of articleIds.slice(0, ANALYSIS_ARTICLES_PER_JOB)) {
+  // 前に積んだ仕事は、今の値で切らずに中身の全部を扱う（検証は範囲の最大。container.md の 11）
+  for (const articleId of articleIds) {
     let outcome: AnalysisOutcome;
     try {
       outcome = await analyzeArticle(platform, articleId, share);
@@ -62,9 +63,7 @@ export async function analyzeArticles(
     }
   }
   // 埋め込みか候補を今の版で保存した記事は、受信箱に持つ人の判定待ちに積まれている（docs/decisions/auto-tagging.md の 5）
-  await enqueueQueuedJudges(platform, {
-    articleIds: articleIds.slice(0, ANALYSIS_ARTICLES_PER_JOB),
-  });
+  await enqueueQueuedJudges(platform, { articleIds });
 }
 
 /** 1 件の記事を解析して保存する */
@@ -225,17 +224,17 @@ function toLittleEndian(vector: Float32Array): Uint8Array {
 /**
  * 記事の解析の仕事を、その記事について積む（ページの本文を抜いた・抜けなかったを記録したとき、
  * ページから抜かない記事を取り込んだとき。docs/decisions/article-analysis.md の 1）。
- * ANALYSIS_ARTICLES_PER_JOB 件ずつの仕事に分ける。積めなくても、呼んだ側の処理は失敗にしない
+ * articleAnalysisPerJobCount 件ずつの仕事に分ける。積めなくても、呼んだ側の処理は失敗にしない
  */
 export async function enqueueArticleAnalyses(
-  platform: Pick<Platform, "jobs">,
+  platform: Pick<Platform, "jobs" | "configValues">,
   articleIds: readonly string[],
 ): Promise<void> {
   const jobs = [];
-  for (let i = 0; i < articleIds.length; i += ANALYSIS_ARTICLES_PER_JOB) {
+  for (let i = 0; i < articleIds.length; i += platform.configValues.articleAnalysisPerJobCount) {
     jobs.push({
       type: "analyze-articles" as const,
-      articleIds: articleIds.slice(i, i + ANALYSIS_ARTICLES_PER_JOB),
+      articleIds: articleIds.slice(i, i + platform.configValues.articleAnalysisPerJobCount),
     });
   }
   if (jobs.length === 0) return;
@@ -246,18 +245,12 @@ export async function enqueueArticleAnalyses(
   }
 }
 
-/** 遡及の 1 つの仕事で解析する記事の数（飛ばした記事は数えない）と、たどる記事の数（決定の 2） */
-export const BACKFILL_ANALYSES_PER_JOB = 100;
-export const BACKFILL_SCAN_PER_JOB = 1_000;
-
-/** 拾い直しで、定期実行の 1 回に拾う記事の数。残りは次の区切りで拾う（docs/decisions/jobs.md の 4） */
-export const REPICK_LIMIT = 1_000;
 /** 拾い直しが見る、取り込んでからの時間（決定の 2） */
-export const REPICK_WINDOW_MS = 24 * 60 * 60 * 1000;
+export const REPICK_WINDOW_MS = FIXED_VALUES.analysisRepickWindowDays.value * 24 * 60 * 60 * 1000;
 
 /**
  * 記事の解析の遡及を進める（docs/decisions/article-analysis.md の 2、4）。位置のあとの記事を、取り込みの
- * 時刻と ID の新しい順に 1,000 件までたどり、解析を待つ記事を 100 件まで解析する（解析済みの記事は飛ばし、
+ * 時刻と ID の新しい順に既定で 1,000 件までたどり、解析を待つ記事を既定で 100 件まで解析する（解析済みの記事は飛ばし、
  * 数えない）。書いたあとの使用量が 80% を超える記事があれば、その記事の手前で位置を止め、続きを積まない
  * （次の定期実行でその記事から続ける）。位置を書く文で、位置が読んだときのままであることを確かめる。
  * 最後までたどれば終わりにし、そうでなければ区切りを待たずに続きの仕事を積む
@@ -277,7 +270,7 @@ export async function runAnalysisBackfill(
   const articles = await findBackfillArticles(db, {
     cursor: state.cursor,
     revisions,
-    limit: BACKFILL_SCAN_PER_JOB,
+    limit: platform.configValues.analysisBackfillScanPerJobCount,
   });
 
   let cursor = state.cursor;
@@ -286,7 +279,7 @@ export async function runAnalysisBackfill(
   const analyzedIds: string[] = [];
   for (const article of articles) {
     if (article.waiting) {
-      if (analyzed === BACKFILL_ANALYSES_PER_JOB) {
+      if (analyzed === platform.configValues.analysisBackfillPerJobCount) {
         stopped = true;
         break;
       }
@@ -316,7 +309,8 @@ export async function runAnalysisBackfill(
   }
   // 埋め込みか候補を今の版で保存した記事は、受信箱に持つ人の判定待ちに積まれている（docs/decisions/auto-tagging.md の 5）
   await enqueueQueuedJudges(platform, { articleIds: analyzedIds });
-  const finished = !stopped && articles.length < BACKFILL_SCAN_PER_JOB;
+  const finished =
+    !stopped && articles.length < platform.configValues.analysisBackfillScanPerJobCount;
   const advanced = await advanceBackfill(db, { read: state, cursor, finished });
   // 位置が読んだあとで変わっていたら（先頭に戻したなど）、続きは定期実行に任せる
   if (!advanced || finished) return;
@@ -330,7 +324,7 @@ export async function runAnalysisBackfill(
  * ほかの定期実行は止めない
  */
 export async function enqueueAnalysisBackground(
-  platform: Pick<Platform, "db" | "jobs" | "articleAnalysis">,
+  platform: Pick<Platform, "db" | "jobs" | "articleAnalysis" | "configValues">,
 ): Promise<void> {
   const { db, articleAnalysis: analyzer } = platform;
   const revisions = {
@@ -350,12 +344,16 @@ export async function enqueueAnalysisBackground(
   }
   try {
     const since = (await dbNow(db)).getTime() - REPICK_WINDOW_MS;
-    const ids = await findRepickArticles(db, { since, revisions, limit: REPICK_LIMIT });
+    const ids = await findRepickArticles(db, {
+      since,
+      revisions,
+      limit: platform.configValues.analysisRepickPerScheduleCount,
+    });
     const jobs = [];
-    for (let i = 0; i < ids.length; i += ANALYSIS_ARTICLES_PER_JOB) {
+    for (let i = 0; i < ids.length; i += platform.configValues.articleAnalysisPerJobCount) {
       jobs.push({
         type: "analyze-articles" as const,
-        articleIds: ids.slice(i, i + ANALYSIS_ARTICLES_PER_JOB),
+        articleIds: ids.slice(i, i + platform.configValues.articleAnalysisPerJobCount),
         background: true as const,
       });
     }

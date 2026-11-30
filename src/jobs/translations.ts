@@ -50,7 +50,6 @@ import {
 import type { TranslationEffort } from "../platform/config";
 import { storageLimitBytes } from "../platform/resolve-config-values";
 import { type BodySegmentCounts, type BodySegments, splitBody } from "../translation/segments";
-import { LANGUAGE_ARTICLES_PER_JOB } from "./job";
 
 /** 本文から送る文の合計の上限（Unicode の文字。docs/decisions/translation.md の 3） */
 export const MAX_TRANSLATED_BODY_CHARS = 60_000;
@@ -117,7 +116,7 @@ export async function runDecideTranslations(
  * 定期実行が拾う）
  */
 export async function enqueueDecideTranslations(
-  platform: Pick<Platform, "db" | "jobs" | "translator">,
+  platform: Pick<Platform, "db" | "jobs" | "translator" | "configValues">,
   articleIds: readonly string[],
 ): Promise<void> {
   if (platform.translator === undefined || articleIds.length === 0) return;
@@ -125,10 +124,10 @@ export async function enqueueDecideTranslations(
     const undecided = await listUndecidedArticles(platform.db, [...new Set(articleIds)]);
     // 1 つの仕事に入れる記事の数には上限がある（jobs.md の 4）。多ければ分けて積む
     const jobs = [];
-    for (let i = 0; i < undecided.length; i += LANGUAGE_ARTICLES_PER_JOB) {
+    for (let i = 0; i < undecided.length; i += platform.configValues.languageDetectionPerJobCount) {
       jobs.push({
         type: "decide-translations" as const,
-        articleIds: undecided.slice(i, i + LANGUAGE_ARTICLES_PER_JOB),
+        articleIds: undecided.slice(i, i + platform.configValues.languageDetectionPerJobCount),
       });
     }
     if (jobs.length > 0) await platform.jobs.enqueue(jobs);

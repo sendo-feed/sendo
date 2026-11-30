@@ -174,6 +174,91 @@ export const CONFIG_VALUES = {
     whenToChange:
       "利用者が多いか、容量の片付けで消す記事を増やして、消す記録が 1 日で消しきれないときは増やす。片付けは種類ごとに 1 日に数回の文しか流さないので、本文の書き留めは 1 日にこの値の 2 倍、削除記録は 3 倍までしか消えない。遅いディスクで、片付けの間に API が遅れるときは減らす",
   },
+  languageDetectionPerJobCount: {
+    env: "LANGUAGE_DETECTION_PER_JOB_COUNT",
+    default: 10,
+    min: 1,
+    max: 40,
+    unit: "count",
+    decision: { file: "article-language.md", item: "5" },
+    summary:
+      "記事の言語の判定で、1 つの仕事が判定する数（拾う仕事は記事 × 入力元の組で、記事を指定した仕事は記事で数える。記事を指定した、訳すかどうかを決める仕事も同じ数で分ける）",
+    reason: "判定は Rust で 1 件数 ms〜数十 ms で、10 件なら 1 つの仕事が短く終わる",
+    whenToChange: "記事が多く、判定が追いつかないときは増やす",
+  },
+  articleAnalysisPerJobCount: {
+    env: "ARTICLE_ANALYSIS_PER_JOB_COUNT",
+    default: 100,
+    min: 1,
+    max: 500,
+    unit: "count",
+    decision: { file: "article-analysis.md", item: "1、2" },
+    summary: "新しい記事の解析と、拾い直しで、1 つの仕事に入れる記事の数",
+    reason: "遡及と同じく 100 件で、埋め込みの計算と書き込みが 1 秒ほどで終わる",
+    whenToChange: "遅いサーバーで 1 つの仕事が長いときは減らす",
+  },
+  analysisBackfillPerJobCount: {
+    env: "ANALYSIS_BACKFILL_PER_JOB_COUNT",
+    default: 100,
+    min: 1,
+    max: 1000,
+    unit: "count",
+    decision: { file: "article-analysis.md", item: "2" },
+    summary: "記事の解析の遡及で、1 つの仕事が解析する記事の数（解析済みの記事は数えない）",
+    reason:
+      "1 つの仕事が 1 秒ほどで終わり、仕事のあいだに API の書き込みが入れる。たどる数は、解析済みの記事が続いても 1 つの仕事が長くならないための上限",
+    whenToChange:
+      "記事が多く、遡及を早く終えたいときは増やす。遅いサーバーで、遡及の間に API が遅れるときは減らす",
+  },
+  analysisBackfillScanPerJobCount: {
+    env: "ANALYSIS_BACKFILL_SCAN_PER_JOB_COUNT",
+    default: 1000,
+    min: 1,
+    max: 10000,
+    unit: "count",
+    decision: { file: "article-analysis.md", item: "2" },
+    summary: "記事の解析の遡及で、1 つの仕事がたどる記事の数",
+    reason:
+      "1 つの仕事が 1 秒ほどで終わり、仕事のあいだに API の書き込みが入れる。たどる数は、解析済みの記事が続いても 1 つの仕事が長くならないための上限",
+    whenToChange:
+      "記事が多く、遡及を早く終えたいときは増やす。遅いサーバーで、遡及の間に API が遅れるときは減らす",
+  },
+  analysisRepickPerScheduleCount: {
+    env: "ANALYSIS_REPICK_PER_SCHEDULE_COUNT",
+    default: 1000,
+    min: 1,
+    max: 10000,
+    unit: "count",
+    decision: { file: "article-analysis.md", item: "2" },
+    summary: "記事の解析の拾い直しで、1 回の区切りに拾う記事の数",
+    reason:
+      "取り込んで 1 日以内に解析を待つ記事は、ふつう数十件で、1,000 件なら区切り 1 回で拾い終わる",
+    whenToChange: "1 日に取り込む記事が数万件で、拾い直しが追いつかないときは増やす",
+  },
+  searchIndexPerJobCount: {
+    env: "SEARCH_INDEX_PER_JOB_COUNT",
+    default: 10,
+    min: 1,
+    max: 100,
+    unit: "count",
+    decision: { file: "article-search.md", item: "3" },
+    summary: "検索の索引で、1 回の区切りに索引する記事の数",
+    reason: "索引の書き込みは重いので、少しずつ進め、1 日の量も抑えて容量の伸びを見えるようにする",
+    whenToChange:
+      "記事が多く、索引が追いつかないときは増やす。1 回の区切りの数 × 1 日の区切りの数（既定で 144）が 1 日の上限に届くかを見て、両方をそろえる",
+  },
+  searchIndexPerDayCount: {
+    env: "SEARCH_INDEX_PER_DAY_COUNT",
+    default: 1500,
+    min: 1,
+    max: 30000,
+    unit: "count",
+    decision: { file: "article-search.md", item: "3" },
+    summary: "検索の索引で、UTC の 1 日に索引する記事の数の上限（再送を含む）",
+    reason: "索引の書き込みは重いので、少しずつ進め、1 日の量も抑えて容量の伸びを見えるようにする",
+    whenToChange:
+      "記事が多く、索引が追いつかないときは増やす。1 回の区切りの数 × 1 日の区切りの数（既定で 144）が 1 日の上限に届くかを見て、両方をそろえる",
+  },
   jobRunRetentionDays: {
     env: "JOB_RUN_RETENTION_DAYS",
     default: 7,
@@ -315,6 +400,93 @@ export const FIXED_VALUES = {
   },
   /** 受信箱の削除記録を残す日数（差分同期の 3 も同じ） */
   removalRetentionDays: { value: 30, unit: "days", decision: { file: "retention.md", item: "5" } },
+  // 記事の解析（docs/decisions/article-analysis.md）。Rust（crates/analysis）が持つ値は、同じかを
+  // テストで確かめる（test/platform/fixed-values-rust.test.ts）
+  analysisWaitMinutes: {
+    value: 60,
+    unit: "minutes",
+    decision: { file: "article-analysis.md", item: "2" },
+  },
+  analysisRepickWindowDays: {
+    value: 1,
+    unit: "days",
+    decision: { file: "article-analysis.md", item: "2" },
+  },
+  /** 新しい記事の連鎖の解析は、書いたあとの使用量がこの割合以上なら書かない */
+  analysisChainStorageRatio: {
+    value: 0.9,
+    unit: "ratio",
+    decision: { file: "article-analysis.md", item: "4" },
+  },
+  /** 拾い直しと遡及は、書いたあとの使用量がこの割合を超えるなら後回しにする */
+  analysisBackfillStorageRatio: {
+    value: 0.8,
+    unit: "ratio",
+    decision: { file: "article-analysis.md", item: "4" },
+  },
+  staleCandidateGraceDays: {
+    value: 1,
+    unit: "days",
+    decision: { file: "article-analysis.md", item: "5" },
+  },
+  embeddingInputChars: {
+    value: 2000,
+    unit: "chars",
+    decision: { file: "article-analysis.md", item: "7" },
+  },
+  embeddingInputTokensCount: {
+    value: 512,
+    unit: "count",
+    decision: { file: "article-analysis.md", item: "7" },
+  },
+  feedCategoriesCount: {
+    value: 10,
+    unit: "count",
+    decision: { file: "article-analysis.md", item: "8" },
+  },
+  candidateLowestChars: {
+    value: 2,
+    unit: "chars",
+    decision: { file: "article-analysis.md", item: "9" },
+  },
+  candidateHighestChars: {
+    value: 40,
+    unit: "chars",
+    decision: { file: "article-analysis.md", item: "9" },
+  },
+  candidatesPerArticleCount: {
+    value: 50,
+    unit: "count",
+    decision: { file: "article-analysis.md", item: "10" },
+  },
+  // 記事のキーワード検索（docs/decisions/article-search.md）
+  searchTermLowestChars: {
+    value: 3,
+    unit: "chars",
+    decision: { file: "article-search.md", item: "1" },
+  },
+  searchTextChars: {
+    value: 20000,
+    unit: "chars",
+    decision: { file: "article-search.md", item: "2" },
+  },
+  /** 索引の見積もりは、格納するテキストの UTF-8 のバイト数のこの倍に、1 行の分を足す */
+  searchIndexBytesFactor: {
+    value: 8,
+    unit: "ratio",
+    decision: { file: "article-search.md", item: "3" },
+  },
+  searchIndexRowBytes: {
+    value: 512,
+    unit: "bytes",
+    decision: { file: "article-search.md", item: "3" },
+  },
+  /** 書き込み後の使用量がこの割合を超えるなら、索引の書き込みを後回しにする */
+  searchIndexStorageRatio: {
+    value: 0.8,
+    unit: "ratio",
+    decision: { file: "article-search.md", item: "3" },
+  },
   // 裏の仕事の実行状況（docs/decisions/system-status.md）
   /** 標本の区切り。裏の仕事の区切り（backgroundIntervalMinutes）によらない */
   systemSampleIntervalMinutes: {

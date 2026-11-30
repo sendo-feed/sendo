@@ -8,6 +8,7 @@ import { enqueueArticleAnalyses, hashSummary } from "../../src/jobs/article-anal
 import { runCleanUp } from "../../src/jobs/clean-up";
 import { jobSchema } from "../../src/jobs/job";
 import type { Platform } from "../../src/platform";
+import { defaultConfigValues } from "../../src/platform/resolve-config-values";
 import { testDb } from "../db";
 import {
   createTestPlatform,
@@ -515,14 +516,8 @@ describe("片付けと仕事の大きさ", () => {
     expect(await candidateRows("c")).toHaveLength(1);
   });
 
-  it("1 つの仕事は 100 件までで、積むときに 100 件ずつに分ける", async () => {
+  it("積むときは、1 つの仕事に入れる数（ARTICLE_ANALYSIS_PER_JOB_COUNT。既定 100）ずつに分ける", async () => {
     const ids = Array.from({ length: 150 }, (_, i) => `a${i}`);
-    expect(
-      jobSchema.safeParse({ type: "analyze-articles", articleIds: ids.slice(0, 100) }).success,
-    ).toBe(true);
-    expect(
-      jobSchema.safeParse({ type: "analyze-articles", articleIds: ids.slice(0, 101) }).success,
-    ).toBe(false);
     const { platform, enqueued } = createTestPlatform();
     await enqueueArticleAnalyses(platform, ids);
     expect(enqueued).toEqual([
@@ -531,6 +526,45 @@ describe("片付けと仕事の大きさ", () => {
     ]);
     await enqueueArticleAnalyses(platform, []);
     expect(enqueued).toHaveLength(2);
+
+    // 範囲の両端
+    for (const [size, lengths] of [
+      [1, Array(150).fill(1)],
+      [500, [150]],
+    ] as const) {
+      const other = createTestPlatform({
+        configValues: defaultConfigValues({ articleAnalysisPerJobCount: size }),
+      });
+      await enqueueArticleAnalyses(other.platform, ids);
+      expect(
+        other.enqueued.map((job) => (job.type === "analyze-articles" ? job.articleIds.length : 0)),
+        `${size}`,
+      ).toEqual(lengths);
+    }
+  });
+
+  it("仕事の中身は範囲の最大（500 件）まで受け、値を下げて起動し直しても、前に積んだ仕事の全部を解析する", async () => {
+    const ids = Array.from({ length: 500 }, (_, i) => `a${i}`);
+    expect(jobSchema.safeParse({ type: "analyze-articles", articleIds: ids }).success).toBe(true);
+    expect(
+      jobSchema.safeParse({ type: "analyze-articles", articleIds: [...ids, "a500"] }).success,
+    ).toBe(false);
+
+    const few = ids.slice(0, 3);
+    await seed(
+      createTestPlatform().platform,
+      few.map((id) => ({ id })),
+    );
+    const articleAnalysis = fakeArticleAnalysis();
+    const { platform } = createTestPlatform({
+      articleAnalysis,
+      configValues: defaultConfigValues({ articleAnalysisPerJobCount: 1 }),
+    });
+    await analyze(platform, few);
+    expect(articleAnalysis.analyze).toHaveBeenCalledTimes(3);
+    for (const id of few) {
+      expect(await analysisOf(id), id).toMatchObject({ candidate_status: "done" });
+    }
   });
 
   it("1 件の解析の例外で、ほかの記事は止まらない", async () => {

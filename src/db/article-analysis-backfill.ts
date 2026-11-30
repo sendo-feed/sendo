@@ -1,4 +1,5 @@
 import { type SQL, sql } from "drizzle-orm";
+import { FIXED_VALUES } from "../platform/config-values";
 import { type Database, getRow } from ".";
 import { DB_NOW_MS } from "./clock";
 
@@ -24,7 +25,7 @@ export interface BackfillState extends AnalysisRevisions {
 }
 
 /** 取り込んでから、本文の記録がなくても解析を待つ記事にするまでの時間（決定の 2） */
-export const ANALYSIS_WAIT_MS = 60 * 60 * 1000;
+export const ANALYSIS_WAIT_MS = FIXED_VALUES.analysisWaitMinutes.value * 60 * 1000;
 
 /**
  * 解析を待つ記事の条件（docs/decisions/article-analysis.md の 2）。今の版の解析がなく、本文を抜いた・抜けな

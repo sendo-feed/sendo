@@ -2,10 +2,9 @@ import { recordBacklogProgress } from "../db/backlogs";
 import { configureStorage } from "../db/storage";
 import { htmlToText } from "../fetcher/parse-feed";
 import type { Platform } from "../platform";
+import { FIXED_VALUES } from "../platform/config-values";
 import { storageLimitBytes } from "../platform/resolve-config-values";
 
-export const SEARCH_INDEX_BATCH_SIZE = 10;
-const MAX_SEARCH_TEXT_LENGTH = 20_000;
 const encoder = new TextEncoder();
 
 export async function indexArticleSearch(
@@ -15,7 +14,7 @@ export async function indexArticleSearch(
   await configureStorage(db, storageLimitBytes(platform.configValues));
   let stored = 0;
   try {
-    for (const row of await articleSearch.pending(SEARCH_INDEX_BATCH_SIZE)) {
+    for (const row of await articleSearch.pending(platform.configValues.searchIndexPerJobCount)) {
       let body = row.pageHtml;
       if (body === null && row.contentKey !== null) {
         try {
@@ -31,12 +30,14 @@ export async function indexArticleSearch(
       const content = [
         row.title,
         row.summary,
-        htmlToText(body ?? undefined, MAX_SEARCH_TEXT_LENGTH),
+        htmlToText(body ?? undefined, FIXED_VALUES.searchTextChars.value),
       ]
         .filter(Boolean)
         .join("\n");
       // 文字列と trigram 索引、行の大きさの見積もり。
-      const bytes = 512 + encoder.encode(content).length * 8;
+      const bytes =
+        FIXED_VALUES.searchIndexRowBytes.value +
+        encoder.encode(content).length * FIXED_VALUES.searchIndexBytesFactor.value;
       if (
         await articleSearch.store({
           articleId: row.articleId,
