@@ -22,6 +22,7 @@ import { discardRefusedVapidToken, vapidAuthorization } from "../notify/vapid";
 import { encryptPushMessage } from "../notify/web-push";
 import { matchesBellWords, toMatchText } from "../notify/words";
 import type { Platform } from "../platform";
+import { FIXED_VALUES } from "../platform/config-values";
 
 /*
  * ベルの通知（docs/decisions/notifications.md の 8〜13、web-push.md の 5、6）。取得の仕事が、
@@ -30,20 +31,17 @@ import type { Platform } from "../platform";
  * 送るときに中身を組み立てて、Web Push で送る。
  */
 
-/** 1 回の取得の仕事で判定する記事の数。公開日時の新しい順に選ぶ */
-const MAX_JUDGED_ARTICLES = 50;
-
 /** 判定に使うフィードの本文の長さ（プレーンテキストの先頭のコードポイントの数） */
-const MAX_JUDGED_BODY_LENGTH = 20_000;
+const MAX_JUDGED_BODY_LENGTH = FIXED_VALUES.bellJudgedBodyChars.value;
 
 /** 送るときの時間切れ（応答を受け終えるまで。docs/decisions/images.md の 3 と同じ） */
-const PUSH_TIMEOUT_MS = 15_000;
+const PUSH_TIMEOUT_MS = FIXED_VALUES.pushSendSeconds.value * 1000;
 
 /** プッシュサービスが、届けられない通知を持っておく長さ（秒） */
-const PUSH_TTL_SECONDS = 12 * 60 * 60;
+const PUSH_TTL_SECONDS = FIXED_VALUES.pushTtlHours.value * 60 * 60;
 
 /** 429 ／ 503 の Retry-After がこれより先なら、やり直さずに諦める（やり直しは 1 分おき） */
-const MAX_RETRY_AFTER_MS = 60 * 1000;
+const MAX_RETRY_AFTER_MS = FIXED_VALUES.pushRetryAfterSeconds.value * 1000;
 
 /** 取得の仕事が行を入れた記事 */
 export type IngestedArticle = {
@@ -68,7 +66,7 @@ export type IngestedArticle = {
  * 配ったあとに呼ぶ。
  *
  * - Web Push が使えない設定なら、何もしない
- * - 判定する記事は、公開日時の新しい順に 50 件まで。行は、公開日時の古い順に 1 件ずつ作る
+ * - 判定する記事は、公開日時の新しい順に 既定で 50 件（BELL_JUDGE_PER_JOB_COUNT）まで。行は、公開日時の古い順に 1 件ずつ作る
  * - 言葉のあるベルは、言葉ごとに、タイトル、要約、フィードの本文（プレーンテキストにした先頭
  *   20,000 文字）のどれかにあれば当たる（docs/decisions/notifications.md の 6、8）
  * - 窓の最初の bundled の行を作ったら、窓が閉じる時刻に、その窓のまとめの仕事を積む
@@ -79,14 +77,15 @@ export type IngestedArticle = {
  * @param previousSuccessAt 今回より前に、このフィードの取得に最後に成功した時刻
  */
 export async function notifyBells(
-  platform: Pick<Platform, "db" | "jobs" | "push">,
+  platform: Pick<Platform, "db" | "jobs" | "push" | "configValues">,
   input: { previousSuccessAt: Date | null; articles: readonly IngestedArticle[] },
 ): Promise<void> {
   const { previousSuccessAt } = input;
   if (!platform.push || previousSuccessAt === null || input.articles.length === 0) return;
   const judged = [...input.articles]
     .sort((a, b) => b.publishedAt.getTime() - a.publishedAt.getTime())
-    .slice(0, MAX_JUDGED_ARTICLES)
+    // 1 回の取得の仕事で判定する記事の数。公開日時の新しい順に選ぶ
+    .slice(0, platform.configValues.bellJudgePerJobCount)
     .reverse();
   let candidates: BellCandidate[];
   try {

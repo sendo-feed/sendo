@@ -1,4 +1,5 @@
 import type { BellTarget, BellWords } from "../db/bells";
+import { FIXED_VALUES } from "../platform/config-values";
 
 /*
  * ベルの言葉（docs/decisions/notifications.md の 6、7）。受けた文字列を NFKC にしてから空白で区切り、
@@ -7,10 +8,10 @@ import type { BellTarget, BellWords } from "../db/bells";
  */
 
 /** 1 つのベルの言葉の数の上限 */
-export const MAX_BELL_WORDS = 8;
+export const MAX_BELL_WORDS = FIXED_VALUES.bellWordsCount.value;
 
 /** 言葉の全体の長さの上限（保存する形の、区切りの空白を含むコードポイントの数） */
-export const MAX_BELL_WORDS_LENGTH = 64;
+export const MAX_BELL_WORDS_LENGTH = FIXED_VALUES.bellWordsChars.value;
 
 /** 言葉を受けられない理由 */
 export type BellWordsProblem = "empty" | "too_many_words" | "too_long" | "invalid_character";

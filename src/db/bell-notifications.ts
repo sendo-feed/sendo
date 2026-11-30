@@ -1,4 +1,5 @@
 import { type SQL, sql } from "drizzle-orm";
+import { FIXED_VALUES } from "../platform/config-values";
 import { type Database, getRow } from ".";
 import { DB_NOW_MS } from "./clock";
 import {
@@ -22,26 +23,27 @@ import {
  */
 
 /** 同じベルの記事をまとめて数える窓の長さ */
-export const BELL_WINDOW_MS = 10 * 60 * 1000;
+export const BELL_WINDOW_MS = FIXED_VALUES.bellWindowMinutes.value * 60 * 1000;
 
 /** 1 つの窓で 1 件ずつ送る記事の数。次の記事からはまとめる */
-export const BELL_WINDOW_SINGLES = 3;
+export const BELL_WINDOW_SINGLES = FIXED_VALUES.bellWindowSinglesCount.value;
 
 /** 1 人に送る通知の数の上限と、数える長さ（直近 1 時間） */
-export const BELL_HOURLY_LIMIT = 20;
-export const BELL_LIMIT_PERIOD_MS = 60 * 60 * 1000;
+export const BELL_HOURLY_LIMIT = FIXED_VALUES.bellHourlyLimitCount.value;
+export const BELL_LIMIT_PERIOD_MS = FIXED_VALUES.bellLimitPeriodMinutes.value * 60 * 1000;
 
 /**
  * 窓が閉じてから、まとめてよい長さ。まとめの仕事がこれより遅れて動いたら（プロセスが止まっていた
  * 間に時刻の来た仕事など）、古い話になるのでまとめない
  */
-export const BELL_BUNDLE_DEADLINE_MS = 60 * 60 * 1000;
+export const BELL_BUNDLE_DEADLINE_MS = FIXED_VALUES.bellBundleDeadlineMinutes.value * 60 * 1000;
 
 /** 公開日時が、当たった時刻からこれだけ前の記事には送らない */
-export const STALE_ARTICLE_MS = 24 * 60 * 60 * 1000;
+export const STALE_ARTICLE_MS = FIXED_VALUES.bellStaleArticleDays.value * 24 * 60 * 60 * 1000;
 
 /** 通知の行を残す長さ。窓と上限は、これより前の行を見ない */
-export const BELL_NOTIFICATION_RETENTION_MS = 24 * 60 * 60 * 1000;
+export const BELL_NOTIFICATION_RETENTION_MS =
+  FIXED_VALUES.bellNotificationRetentionDays.value * 24 * 60 * 60 * 1000;
 
 export type BellNotificationState = (typeof BELL_NOTIFICATION_STATES)[number];
 

@@ -1,3 +1,4 @@
+import { FIXED_VALUES } from "../platform/config-values";
 import { MAX_PUSH_PAYLOAD_BYTES } from "./web-push";
 
 /*
@@ -7,13 +8,13 @@ import { MAX_PUSH_PAYLOAD_BYTES } from "./web-push";
  */
 
 /** フィード名を切る長さ（コードポイント） */
-export const MAX_FEED_NAME_LENGTH = 80;
+export const MAX_FEED_NAME_LENGTH: number = FIXED_VALUES.pushFeedNameChars.value;
 
 /** 記事のタイトル（なければ要約の先頭）を 1 件ごとに切る長さ（コードポイント） */
-export const MAX_ARTICLE_TITLE_LENGTH = 200;
+export const MAX_ARTICLE_TITLE_LENGTH: number = FIXED_VALUES.pushArticleTitleChars.value;
 
 /** まとめの本文に並べるタイトルの数 */
-export const BUNDLE_LINES = 3;
+export const BUNDLE_LINES = FIXED_VALUES.bellBundleLinesCount.value;
 
 /** タイトルや名前を切ったときに付ける印 */
 const ELLIPSIS = "…";

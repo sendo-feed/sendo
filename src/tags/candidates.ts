@@ -5,13 +5,14 @@ import {
   type TagCandidate,
 } from "../db/tag-candidates";
 import type { Platform } from "../platform";
+import { FIXED_VALUES } from "../platform/config-values";
 
 /*
  * タグの候補の一覧（docs/decisions/tags.md の 1、2）。REST API と MCP で同じものを使う。
  */
 
 /** 集計の結果（失敗も）を使い回す長さ */
-export const CANDIDATE_REUSE_MS = 60 * 1000;
+export const CANDIDATE_REUSE_MS = FIXED_VALUES.tagCandidateReuseSeconds.value * 1000;
 
 type Aggregate = { items: TagCandidate[]; pending: number };
 

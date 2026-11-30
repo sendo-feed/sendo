@@ -1,5 +1,6 @@
 import { sql } from "drizzle-orm";
 import type { HeavyRead } from "../platform";
+import { FIXED_VALUES } from "../platform/config-values";
 import { type Database, getRow } from ".";
 import { DB_NOW_MS } from "./clock";
 import { tagMatchKey } from "./tags";
@@ -9,23 +10,23 @@ import { tagMatchKey } from "./tags";
  */
 
 /** 候補の一覧で数える範囲（受信箱に入った時刻と公開日時のどちらも、DB の時計でこの長さ以内） */
-export const CANDIDATE_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
+export const CANDIDATE_WINDOW_MS = FIXED_VALUES.tagCandidateWindowDays.value * 24 * 60 * 60 * 1000;
 /** 候補の一覧に返す数 */
-export const MAX_CANDIDATE_ITEMS = 100;
+export const MAX_CANDIDATE_ITEMS = FIXED_VALUES.tagCandidateItemsCount.value;
 /**
  * 集計で持つ数。集計の結果を使い回す間に、却下や作ったタグで外れた枠を埋めるため、返す数より多めに持つ
  * （docs/decisions/tags.md の 1）
  */
-export const CANDIDATE_POOL_SIZE = 200;
+export const CANDIDATE_POOL_SIZE = FIXED_VALUES.tagCandidatePoolCount.value;
 /** フィードの定型の語を見分けるのは、そのフィードの範囲の解析済みの記事がこの数以上のときだけ */
-export const BOILERPLATE_MIN_ARTICLES = 10;
+export const BOILERPLATE_MIN_ARTICLES = FIXED_VALUES.boilerplateLowestArticlesCount.value;
 /** 1 人が却下できる語の数 */
-export const MAX_TAG_REJECTIONS = 1_000;
+export const MAX_TAG_REJECTIONS = FIXED_VALUES.tagRejectionsCount.value;
 /** 却下するときの鍵の長さ（正規化したあとのコードポイント。候補の長さと同じ） */
-const MIN_REJECT_KEY_LENGTH = 2;
-const MAX_REJECT_KEY_LENGTH = 40;
+const MIN_REJECT_KEY_LENGTH = FIXED_VALUES.rejectKeyLowestChars.value;
+const MAX_REJECT_KEY_LENGTH = FIXED_VALUES.rejectKeyHighestChars.value;
 /** 戻すときの鍵の長さ（受けたままの形のコードポイント） */
-const MAX_RESTORE_KEY_LENGTH = 200;
+const MAX_RESTORE_KEY_LENGTH = FIXED_VALUES.restoreKeyChars.value;
 
 export type TagCandidate = { key: string; label: string; count: number };
 
@@ -68,7 +69,7 @@ export async function aggregateTagCandidates(
     -- （ちょうどを含む）に出る鍵。そのフィードの記事からは数えない
     kept as materialized (
       select p.key, p.n from per_feed p join feed_sizes s on s.feed_id = p.feed_id
-      where not (p.source = 'text' and s.n >= ${BOILERPLATE_MIN_ARTICLES} and p.n * 2 >= s.n)
+      where not (p.source = 'text' and s.n >= ${BOILERPLATE_MIN_ARTICLES} and p.n >= s.n * ${FIXED_VALUES.boilerplateRatio.value})
     ),
     top as materialized (
       select key, sum(n) as n from kept
@@ -91,7 +92,7 @@ export async function aggregateTagCandidates(
       where not (r.source = 'text' and s.n >= ${BOILERPLATE_MIN_ARTICLES} and (
         select p.n from per_feed p
         where p.feed_id = r.feed_id and p.key = r.key and p.source = 'text'
-      ) * 2 >= s.n)
+      ) >= s.n * ${FIXED_VALUES.boilerplateRatio.value})
       group by r.key, r.surface
     )
     select t.key, t.n as count, l.surface as label

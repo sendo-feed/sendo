@@ -1,6 +1,7 @@
 import type { Database } from "../db";
 import { getOrCreateSecret, VAPID_KEY } from "../db/secrets";
 import { base64UrlEncode, type WebCryptoKey } from "../lib/crypto";
+import { FIXED_VALUES } from "../platform/config-values";
 
 /*
  * VAPID（RFC 8292。docs/decisions/web-push.md の 1、2）。
@@ -16,16 +17,16 @@ import { base64UrlEncode, type WebCryptoKey } from "../lib/crypto";
 const ES256 = { name: "ECDSA", namedCurve: "P-256" } as const;
 
 /** 同じ aud に JWT を使い回す長さ（Apple に合わせて 1 時間以上） */
-export const VAPID_TOKEN_REUSE_MS = 6 * 60 * 60 * 1000;
+export const VAPID_TOKEN_REUSE_MS = FIXED_VALUES.vapidTokenReuseHours.value * 60 * 60 * 1000;
 
 /** JWT の exp を、作った時刻からどれだけ先にするか（RFC 8292 は 24 時間未満を求める） */
-export const VAPID_TOKEN_LIFETIME_MS = 12 * 60 * 60 * 1000;
+export const VAPID_TOKEN_LIFETIME_MS = FIXED_VALUES.vapidTokenLifetimeHours.value * 60 * 60 * 1000;
 
 /**
  * 断られた JWT を捨てるのは、作ってからこれだけたったものだけ。Apple は、JWT を 1 時間に 1 回より
  * 多く作り直さないよう求める
  */
-export const VAPID_MIN_RENEW_INTERVAL_MS = 60 * 60 * 1000;
+export const VAPID_MIN_RENEW_INTERVAL_MS = FIXED_VALUES.vapidRenewIntervalMinutes.value * 60 * 1000;
 
 /** メモリに持つ JWT の数の上限。超えたら捨てて作り直す（送り先のオリジンは、ふつう数個） */
 const MAX_CACHED_TOKENS = 1000;

@@ -4,9 +4,11 @@ import { runJob } from "../../src/jobs";
 import { runCleanUp } from "../../src/jobs/clean-up";
 import { MAX_CONTENT_BYTES } from "../../src/jobs/fetch-feed";
 import type { Job } from "../../src/jobs/job";
+import type { ConfigValues } from "../../src/platform/config-values";
 import { CONFIG_VALUES } from "../../src/platform/config-values";
 import { createSqliteJobQueue } from "../../src/platform/node/job-queue";
 import { createSafeFetch, type Resolver } from "../../src/platform/node/safe-fetch";
+import { defaultConfigValues } from "../../src/platform/resolve-config-values";
 import { testDb } from "../db";
 import { clockedDatabase, createTestPlatform, createUser, fakeFetch, requestApp } from "../helpers";
 import { createDevice, createPushService, type Device, type PushService } from "../push-service";
@@ -78,7 +80,9 @@ afterEach(() => {
  *   緩衝層の fetch（platform/node/safe-fetch.ts）を通す
  * @param options.processLagMs プロセスの時計を、DB の時計からこれだけ遅らせる
  */
-function createWorld(options: { resolve?: Resolver; processLagMs?: number } = {}) {
+function createWorld(
+  options: { resolve?: Resolver; processLagMs?: number; configValues?: ConfigValues } = {},
+) {
   // 秒の区切りに合わせる（RSS の日付は秒まで）
   const clock = { ms: Math.floor(Date.now() / SECOND) * SECOND };
   let hook: { match: RegExp; run: () => Promise<void> } | undefined;
@@ -108,6 +112,7 @@ function createWorld(options: { resolve?: Resolver; processLagMs?: number } = {}
     fetch,
     now,
     push: { subject: SUBJECT, readerOrigin: READER },
+    ...(options.configValues && { configValues: options.configValues }),
   });
   const run = (job: Job) =>
     NOTIFICATION_JOBS.has(job.type) ? runJob(platform, job) : Promise.resolve();
@@ -481,6 +486,17 @@ describe("ベルの記事を送る", () => {
         data: expect.objectContaining({ count: 47 }),
       }),
     ]);
+  });
+
+  it("判定する数（BELL_JUDGE_PER_JOB_COUNT）を 1 にすると、判定するのは公開日時がいちばん新しい 1 件だけ", async () => {
+    const world = createWorld({ configValues: defaultConfigValues({ bellJudgePerJobCount: 1 }) });
+    const { source, feedId, endpoint } = await belledReader(world);
+    for (let i = 0; i < 3; i++) source.items.push(world.item(`記事 ${i}`, (i + 1) * MINUTE));
+
+    await world.fetchFeed(feedId);
+    await world.drain();
+
+    expect(titles(world.service, endpoint)).toEqual(["記事 0"]);
   });
 });
 

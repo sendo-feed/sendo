@@ -22,6 +22,8 @@ export type ConfigValueUnit =
   | "count"
   /** 行数 */
   | "rows"
+  /** 人数 */
+  | "users"
   /** 回数 */
   | "times"
   /** UTC の時刻の時（0〜23） */
@@ -259,6 +261,54 @@ export const CONFIG_VALUES = {
     whenToChange:
       "記事が多く、索引が追いつかないときは増やす。1 回の区切りの数 × 1 日の区切りの数（既定で 144）が 1 日の上限に届くかを見て、両方をそろえる",
   },
+  tagJudgePerJobCount: {
+    env: "TAG_JUDGE_PER_JOB_COUNT",
+    default: 500,
+    min: 1,
+    max: 5000,
+    unit: "rows",
+    decision: { file: "auto-tagging.md", item: "5" },
+    summary: "自動のタグ付けの判定の仕事が、1 つで処理する判定待ちの行の数",
+    reason: "1 人のタグ 100 個 × 記事数件の判定待ちを、1 つの仕事で数百 ms に収める",
+    whenToChange: "記事とタグが多く、判定待ちが減らないときは増やす",
+  },
+  tagRejudgePerJobCount: {
+    env: "TAG_REJUDGE_PER_JOB_COUNT",
+    default: 500,
+    min: 1,
+    max: 5000,
+    unit: "count",
+    decision: { file: "auto-tagging.md", item: "6" },
+    summary: "判定し直しの仕事が、1 つで判定する受信箱の記事の数",
+    reason: "判定待ちの仕事と同じ量で、1 つの仕事を短くし、受信箱の全部は続きの仕事で進める",
+    whenToChange: "受信箱が大きく、判定し直しが長くかかるときは増やす",
+  },
+  tagRejudgeStalledPerScheduleCount: {
+    env: "TAG_REJUDGE_STALLED_PER_SCHEDULE_COUNT",
+    default: 100,
+    min: 1,
+    max: 1000,
+    unit: "users",
+    decision: { file: "auto-tagging.md", item: "4〜6" },
+    summary:
+      "1 回の区切りで拾う人の数（判定し直しの止まった人、統計の求め直しで版を上げる人、判定待ちの行が残った人のそれぞれに当てる）",
+    reason: "数人で使う規模では、どの用途でも、当てはまる人を区切り 1 回で拾い終わる",
+    whenToChange: "利用者が数百人を超えるときは増やす",
+  },
+  bellJudgePerJobCount: {
+    env: "BELL_JUDGE_PER_JOB_COUNT",
+    default: 50,
+    min: 1,
+    max: 200,
+    unit: "count",
+    decision: { file: "notifications.md", item: "8" },
+    summary:
+      "ベルの判定で、1 回の取得の仕事が判定する記事の数（公開日時の新しい順で、残りは判定しない）",
+    reason:
+      "ベル 100 個 × 8 語の文字列の検索を、1 回の取得の仕事の中で短く終える。1 回の取得で 50 件を超える新しい記事は少ない",
+    whenToChange:
+      "一度に多くの記事を出すフィードで、通知が届かない記事が出るときは増やす。取得の仕事が遅れるときは減らす",
+  },
   jobRunRetentionDays: {
     env: "JOB_RUN_RETENTION_DAYS",
     default: 7,
@@ -486,6 +536,181 @@ export const FIXED_VALUES = {
     value: 0.8,
     unit: "ratio",
     decision: { file: "article-search.md", item: "3" },
+  },
+  // 記事のタグ（docs/decisions/tags.md）
+  tagCandidateWindowDays: { value: 30, unit: "days", decision: { file: "tags.md", item: "1" } },
+  tagCandidateItemsCount: { value: 100, unit: "count", decision: { file: "tags.md", item: "1" } },
+  tagCandidatePoolCount: { value: 200, unit: "count", decision: { file: "tags.md", item: "1" } },
+  boilerplateLowestArticlesCount: {
+    value: 10,
+    unit: "count",
+    decision: { file: "tags.md", item: "1" },
+  },
+  /** フィードの範囲の解析済みの記事のこの割合以上にある語を、定型の語とする */
+  boilerplateRatio: { value: 0.5, unit: "ratio", decision: { file: "tags.md", item: "1" } },
+  tagCandidateReuseSeconds: {
+    value: 60,
+    unit: "seconds",
+    decision: { file: "tags.md", item: "1" },
+  },
+  tagRejectionsCount: { value: 1000, unit: "count", decision: { file: "tags.md", item: "3" } },
+  rejectKeyLowestChars: { value: 2, unit: "chars", decision: { file: "tags.md", item: "3" } },
+  rejectKeyHighestChars: { value: 40, unit: "chars", decision: { file: "tags.md", item: "3" } },
+  restoreKeyChars: { value: 200, unit: "chars", decision: { file: "tags.md", item: "3" } },
+  tagsCount: { value: 100, unit: "count", decision: { file: "tags.md", item: "4" } },
+  tagNameChars: { value: 64, unit: "chars", decision: { file: "tags.md", item: "4" } },
+  tagDescriptionChars: { value: 140, unit: "chars", decision: { file: "tags.md", item: "4" } },
+  tagRemovalRetentionDays: { value: 30, unit: "days", decision: { file: "tags.md", item: "7" } },
+  articleTagRemovalRetentionDays: {
+    value: 30,
+    unit: "days",
+    decision: { file: "tags.md", item: "7" },
+  },
+  // 自動のタグ付け（docs/decisions/auto-tagging.md）。係数を変えたら判定の版（JUDGE_REVISION）も上げる。
+  // 7 の自動で書く行の 90% は analysisChainStorageRatio と同じ
+  /** 手で付けた記事の平均を足す重み（名前と説明の埋め込み 1 に対して） */
+  tagPositiveWeight: {
+    value: 0.5,
+    unit: "ratio",
+    decision: { file: "auto-tagging.md", item: "1" },
+  },
+  /** 正規化した類似度に語の加点を足した合計が、この値以上なら付ける */
+  tagScoreThreshold: {
+    value: 4.5,
+    unit: "ratio",
+    decision: { file: "auto-tagging.md", item: "2" },
+  },
+  /** 記事にタグの語があれば足す値 */
+  tagWordBonus: { value: 3, unit: "ratio", decision: { file: "auto-tagging.md", item: "2" } },
+  tagStatsSampleCount: {
+    value: 2000,
+    unit: "count",
+    decision: { file: "auto-tagging.md", item: "2" },
+  },
+  tagStatsLowestCount: {
+    value: 100,
+    unit: "count",
+    decision: { file: "auto-tagging.md", item: "2" },
+  },
+  /** 記事の数が、統計を求めたときのこの倍以上になったら求め直す */
+  tagStatsGrowthFactor: {
+    value: 2,
+    unit: "ratio",
+    decision: { file: "auto-tagging.md", item: "2" },
+  },
+  tagStatsLowestStdDev: {
+    value: 0.001,
+    unit: "ratio",
+    decision: { file: "auto-tagging.md", item: "2" },
+  },
+  /** 組の合計がこの値以上の類似度を保存する */
+  similaritySaveThreshold: {
+    value: 1.0,
+    unit: "ratio",
+    decision: { file: "auto-tagging.md", item: "3" },
+  },
+  rejudgeDelaySeconds: {
+    value: 60,
+    unit: "seconds",
+    decision: { file: "auto-tagging.md", item: "6" },
+  },
+  /** 位置を最後に動かしてから、止まったとみなすまで */
+  rejudgeStallMinutes: {
+    value: 10,
+    unit: "minutes",
+    decision: { file: "auto-tagging.md", item: "6" },
+  },
+  // 通知（docs/decisions/notifications.md）。ベルの言葉の上限は、sendo-reader の src/bell-words.ts と同じ値
+  bellsCount: { value: 100, unit: "count", decision: { file: "notifications.md", item: "3" } },
+  bellRemovalRetentionDays: {
+    value: 30,
+    unit: "days",
+    decision: { file: "notifications.md", item: "3" },
+  },
+  bellWordsCount: { value: 8, unit: "count", decision: { file: "notifications.md", item: "7" } },
+  bellWordsChars: { value: 64, unit: "chars", decision: { file: "notifications.md", item: "7" } },
+  bellStaleArticleDays: {
+    value: 1,
+    unit: "days",
+    decision: { file: "notifications.md", item: "8" },
+  },
+  bellJudgedBodyChars: {
+    value: 20000,
+    unit: "chars",
+    decision: { file: "notifications.md", item: "8" },
+  },
+  bellNotificationRetentionDays: {
+    value: 1,
+    unit: "days",
+    decision: { file: "notifications.md", item: "10" },
+  },
+  bellWindowMinutes: {
+    value: 10,
+    unit: "minutes",
+    decision: { file: "notifications.md", item: "11" },
+  },
+  bellWindowSinglesCount: {
+    value: 3,
+    unit: "count",
+    decision: { file: "notifications.md", item: "11" },
+  },
+  bellHourlyLimitCount: {
+    value: 20,
+    unit: "count",
+    decision: { file: "notifications.md", item: "12" },
+  },
+  bellLimitPeriodMinutes: {
+    value: 60,
+    unit: "minutes",
+    decision: { file: "notifications.md", item: "12" },
+  },
+  bellBundleDeadlineMinutes: {
+    value: 60,
+    unit: "minutes",
+    decision: { file: "notifications.md", item: "13" },
+  },
+  bellBundleLinesCount: {
+    value: 3,
+    unit: "count",
+    decision: { file: "notifications.md", item: "14" },
+  },
+  pushFeedNameChars: {
+    value: 80,
+    unit: "chars",
+    decision: { file: "notifications.md", item: "16" },
+  },
+  pushArticleTitleChars: {
+    value: 200,
+    unit: "chars",
+    decision: { file: "notifications.md", item: "16" },
+  },
+  pushEncryptedBytes: {
+    value: 4096,
+    unit: "bytes",
+    decision: { file: "notifications.md", item: "16" },
+  },
+  pushHeaderBytes: { value: 86, unit: "bytes", decision: { file: "notifications.md", item: "16" } },
+  // Web Push（docs/decisions/web-push.md）
+  vapidTokenReuseHours: { value: 6, unit: "hours", decision: { file: "web-push.md", item: "2" } },
+  vapidTokenLifetimeHours: {
+    value: 12,
+    unit: "hours",
+    decision: { file: "web-push.md", item: "2" },
+  },
+  vapidRenewIntervalMinutes: {
+    value: 60,
+    unit: "minutes",
+    decision: { file: "web-push.md", item: "2" },
+  },
+  pushEndpointChars: { value: 2048, unit: "chars", decision: { file: "web-push.md", item: "4" } },
+  pushPublicKeyBytes: { value: 65, unit: "bytes", decision: { file: "web-push.md", item: "4" } },
+  pushAuthSecretBytes: { value: 16, unit: "bytes", decision: { file: "web-push.md", item: "4" } },
+  pushSendSeconds: { value: 15, unit: "seconds", decision: { file: "web-push.md", item: "5" } },
+  pushTtlHours: { value: 12, unit: "hours", decision: { file: "web-push.md", item: "5" } },
+  pushRetryAfterSeconds: {
+    value: 60,
+    unit: "seconds",
+    decision: { file: "web-push.md", item: "5" },
   },
   // 裏の仕事の実行状況（docs/decisions/system-status.md）
   /** 標本の区切り。裏の仕事の区切り（backgroundIntervalMinutes）によらない */

@@ -1,4 +1,5 @@
 import { sql } from "drizzle-orm";
+import { FIXED_VALUES } from "../platform/config-values";
 import { type Database, getRow } from ".";
 import { DB_NOW_MS } from "./clock";
 import { articleTagHorizons, articleTags } from "./schema";
@@ -10,7 +11,8 @@ import { nextSeq } from "./seq";
  */
 
 /** 消した記事のタグの行を、同期のために残しておく長さ */
-export const ARTICLE_TAG_REMOVAL_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+export const ARTICLE_TAG_REMOVAL_RETENTION_MS =
+  FIXED_VALUES.articleTagRemovalRetentionDays.value * 24 * 60 * 60 * 1000;
 
 /** 記事のタグ。REST API、差分同期で返す形の元 */
 export type ArticleTag = {

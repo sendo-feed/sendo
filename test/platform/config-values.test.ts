@@ -34,6 +34,10 @@ const DEFAULTS = {
   analysisRepickPerScheduleCount: 1000,
   searchIndexPerJobCount: 10,
   searchIndexPerDayCount: 1500,
+  tagJudgePerJobCount: 500,
+  tagRejudgePerJobCount: 500,
+  tagRejudgeStalledPerScheduleCount: 100,
+  bellJudgePerJobCount: 50,
 };
 
 describe("設定できる数の値", () => {
