@@ -74,7 +74,12 @@ REST API と MCP（`https://reader.example.com/mcp`）には、sendo-reader の�
 docker compose pull && docker compose up -d
 ```
 
-数の値（[設定の一覧](#数の値)）の書き方が正しくないと、新しい版は起動しません。前の版では、`FETCH_INTERVAL_MINUTES`、`JOB_RUN_RETENTION_DAYS`、`SYSTEM_SAMPLE_RETENTION_DAYS`、`TRANSLATION_LONG_THRESHOLD_CHARS` の誤りは、ログに出して既定で動いていました。更新したあとに sendo が起動しないときは、ログ（`docker compose logs sendo`）に出た名前と範囲のとおりに `.env` を直し、もう一度 `docker compose up -d` を実行します。
+[数の値](#数の値)の書き方が正しくないか範囲の外だと、新しい版は起動しません。前の版で動いていても、次の値では起動しなくなります。
+
+- `FETCH_INTERVAL_MINUTES`、`JOB_RUN_RETENTION_DAYS`、`SYSTEM_SAMPLE_RETENTION_DAYS`、`TRANSLATION_LONG_THRESHOLD_CHARS` の誤り（前の版では、ログに出して既定で動いていました）
+- `FETCH_INTERVAL_MINUTES` が 10080（7 日）を超える値、`STORAGE_LIMIT_MIB` が 16777216（16 TiB）を超える値（前の版には、この最大がありませんでした）
+
+更新したあとに sendo が起動しないときは、ログ（`docker compose logs sendo`）に出た名前と範囲のとおりに `.env` を直し、もう一度 `docker compose up -d` を実行します。自動の更新の例を使っていて「戻した」と知らせが来たときも、同じくログを見て直します（直すまで、新しい版には上がりません）。
 
 自動で追いつかせたいときは、更新のスクリプトの例（[examples/auto-update](../examples/auto-update/README.md)）を cron などで動かします。上流の `main` の最新のコミットで CI が通っているときだけ、sendo を上げる前にデータのバックアップを取り、sendo のあとに sendo-reader を上げます。新しい sendo が healthy にならなければ、前のイメージとバックアップに戻します（[決定](decisions/container.md)の 13）。使うときは、手で `docker compose pull` しないでください。
 
@@ -83,6 +88,8 @@ docker compose pull && docker compose up -d
 設定（`.env`）を変えたら、`docker compose up -d` でコンテナを作り直すと効きます。入れなければ、既定で動きます。
 
 ### Sendo のコンテナ
+
+数の値（間隔、保存容量、残す日数など）は、この表の下の[数の値](#数の値)の表にあります。
 
 | 名前 | 既定 | 中身 |
 |---|---|---|
@@ -106,11 +113,11 @@ docker compose pull && docker compose up -d
 <!-- 数の値の表（ここから）。src/platform/config-values.ts から `node scripts/config-docs.mjs` で作る。手で直さない -->
 | 名前 | 既定 | 範囲 | 中身 | 既定の理由と変えるとき |
 |---|---|---|---|---|
-| `FETCH_INTERVAL_MINUTES` | 30 | 10〜10080（分） | フィードを定期取得する間隔の下限。[決定](decisions/jobs.md)の 6 | 記事の多いフィードでも、新しい記事に気づくまで平均 15 分で済み、相手への取得は 1 フィード 1 日 48 回まで。静かなフィードは、記事の出るペースに合わせて自動で 1 日まで延びる。相手への取得を減らしたい、または速く気づかなくてよいときは延ばす。新しい記事に早く気づきたいときは縮める（10 分より短くはできない）。最大の 7 日は、取得に失敗し続けるフィードの間隔と同じ |
-| `STORAGE_LIMIT_MIB` | 10240 | 16〜16777216（MiB） | 記事と本文の保存容量。[決定](decisions/retention.md)の 1 | 数人で使い、数年分の記事を残せる大きさで、数十 GB のディスクの VPS でも、WAL と更新のときのバックアップ 1 組を合わせて収まる。ディスクに余裕があり、古い記事を長く残したいときは増やす。ディスクが小さいときは減らし、WAL とバックアップの分の空きを残す。誤った値では起動しない |
-| `JOB_RUN_RETENTION_DAYS` | 7 | 1〜30（日） | 仕事の実行の記録を残す日数。[決定](decisions/system-status.md)の 4 | 1 週間あれば、曜日ごとの偏りと、週の初めの失敗を見返せる。記録は 1 日数千行増えるので、長く残すと DB が育つ。失敗を長く見返したいときは延ばす。ディスクが小さいときは縮める |
-| `SYSTEM_SAMPLE_RETENTION_DAYS` | 30 | 1〜90（日） | 裏の仕組みの標本（10 分ごと）を残す日数。[決定](decisions/system-status.md)の 4 | 1 か月あれば、積み残しや容量の傾きを見られる。標本は 10 分に 1 行で、30 日で約 4,300 行。長い傾きを見たいときは延ばす |
-| `TRANSLATION_LONG_THRESHOLD_CHARS` | 3000 | 1〜60000（文字） | 自動の翻訳で、長文の段階にする、送る本文の文字数（これ以上が長文）。[決定](decisions/translation.md)の 9 | 3,000 文字を超える本文は、送るトークンの大半を占める。長文だけを安いモデルにすれば、費用の多くを抑え、短い記事の訳の質は保てる。費用を抑えたいときは下げ、質を上げたいときは上げる。API キー（ANTHROPIC_API_KEY）がなくても確かめる |
+| `FETCH_INTERVAL_MINUTES` | 30 | 10〜10080 分 | フィードを定期取得する間隔の下限。[決定](decisions/jobs.md)の 6 | 理由：記事の多いフィードでも、新しい記事に気づくまで平均 15 分で済み、相手への取得は 1 フィード 1 日 48 回まで。静かなフィードは、記事の出るペースに合わせて自動で 1 日まで延びる。変えるとき：相手への取得を減らしたい、または速く気づかなくてよいときは延ばす。新しい記事に早く気づきたいときは縮める（10 分より短くはできない）。最大の 7 日は、取得に失敗し続けるフィードの間隔と同じ |
+| `STORAGE_LIMIT_MIB` | 10240 | 16〜16777216 MiB | 記事と本文の保存容量。[決定](decisions/retention.md)の 1 | 理由：数人で使い、数年分の記事を残せる大きさで、数十 GB のディスクの VPS でも、WAL と更新のときのバックアップ 1 組を合わせて収まる。変えるとき：ディスクに余裕があり、古い記事を長く残したいときは増やす。ディスクが小さいときは減らし、WAL とバックアップの分の空きを残す。誤った値では起動しない |
+| `JOB_RUN_RETENTION_DAYS` | 7 | 1〜30 日 | 仕事の実行の記録を残す日数。[決定](decisions/system-status.md)の 4 | 理由：1 週間あれば、曜日ごとの偏りと、週の初めの失敗を見返せる。記録は 1 日数千行増えるので、長く残すと DB が育つ。変えるとき：失敗を長く見返したいときは延ばす。ディスクが小さいときは縮める |
+| `SYSTEM_SAMPLE_RETENTION_DAYS` | 30 | 1〜90 日 | 裏の仕組みの標本（10 分ごと）を残す日数。[決定](decisions/system-status.md)の 4 | 理由：1 か月あれば、積み残しや容量の傾きを見られる。標本は 10 分に 1 行で、30 日で約 4,300 行。変えるとき：長い傾きを見たいときは延ばす |
+| `TRANSLATION_LONG_THRESHOLD_CHARS` | 3000 | 1〜60000 文字 | 自動の翻訳で、長文の段階にする、送る本文の文字数（これ以上が長文）。[決定](decisions/translation.md)の 9 | 理由：3,000 文字を超える本文は、送るトークンの大半を占める。長文だけを安いモデルにすれば、費用の多くを抑え、短い記事の訳の質は保てる。変えるとき：費用を抑えたいときは下げ、質を上げたいときは上げる |
 <!-- 数の値の表（ここまで） -->
 
 ### sendo-reader のコンテナ
@@ -158,7 +165,7 @@ Sendo は設定済みの Bot で Discord Gateway（`wss://gateway.discord.gg`）
 | 長文 | 送る本文が閾値（既定 3,000 文字）以上の自動の翻訳 | 最新の Haiku | `TRANSLATION_LONG_MODEL` ／ `TRANSLATION_LONG_EFFORT` ／ `TRANSLATION_LONG_THRESHOLD_CHARS` |
 | 品質優先 | 訳し直し | 最新の Opus | `RETRANSLATION_MODEL` ／ `RETRANSLATION_EFFORT` |
 
-- モデルは系列の名前（`sonnet` ／ `haiku` ／ `opus`）で書くと、その段階の思考量を受け付ける最新のものを Models API で選びます（1 日 1 回選び直す）。`claude-` で始まるモデルの ID で書くと、そのモデルに固定します。知らない系列の名前、知らない思考量、範囲の外の閾値は、エラーをログに出して、その項目だけ既定で動きます
+- モデルは系列の名前（`sonnet` ／ `haiku` ／ `opus`）で書くと、その段階の思考量を受け付ける最新のものを Models API で選びます（1 日 1 回選び直す）。`claude-` で始まるモデルの ID で書くと、そのモデルに固定します。知らない系列の名前と知らない思考量は、エラーをログに出して、その項目だけ既定で動きます。閾値（`TRANSLATION_LONG_THRESHOLD_CHARS`）は数の値なので、形が正しくないか範囲の外なら、API キーの有無によらず起動しません（[数の値](#数の値)）
 - 送る本文の文字数には、タイトルと要約、同じ元記事から写す本文を数えません
 - Haiku には、拒否されたときの代わりのモデルがありません。その場の翻訳や訳し直しを Haiku にすると、拒否された記事はその回で訳せなかったものになります
 

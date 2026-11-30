@@ -97,8 +97,7 @@ export const CONFIG_VALUES = {
     summary: "自動の翻訳で、長文の段階にする、送る本文の文字数（これ以上が長文）",
     reason:
       "3,000 文字を超える本文は、送るトークンの大半を占める。長文だけを安いモデルにすれば、費用の多くを抑え、短い記事の訳の質は保てる",
-    whenToChange:
-      "費用を抑えたいときは下げ、質を上げたいときは上げる。API キー（ANTHROPIC_API_KEY）がなくても確かめる",
+    whenToChange: "費用を抑えたいときは下げ、質を上げたいときは上げる",
   },
 } as const satisfies Record<string, ConfigValueDefinition>;
 
