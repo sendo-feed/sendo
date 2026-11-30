@@ -127,7 +127,7 @@ export async function detectArticleLanguages(
 /**
  * 記事の言語の判定を、その記事について積む（取り込んだとき、ページを抜き終えたとき。
  * docs/decisions/jobs.md の 13）。LANGUAGE_ARTICLES_PER_JOB 件ずつの仕事に分ける。積めなくても
- * 呼んだ側の処理は失敗にしない（10 分ごとの定期実行が拾う）
+ * 呼んだ側の処理は失敗にしない（裏の仕事の区切りの定期実行が拾う）
  */
 export async function enqueueArticleLanguages(
   platform: Pick<Platform, "jobs">,

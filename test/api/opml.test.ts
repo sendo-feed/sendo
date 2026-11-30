@@ -1,9 +1,9 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { runJob } from "../../src/jobs";
-import { jobSchema } from "../../src/jobs/job";
 import { readOpml } from "../../src/opml";
+import { createSqliteJobQueue } from "../../src/platform/node/job-queue";
 import { defaultConfigValues } from "../../src/platform/resolve-config-values";
-import { testDb } from "../db";
+import { testDatabase, testDb } from "../db";
 import { FEEDLY_OPML } from "../fixtures/opml";
 import { createTestPlatform, requestApp, statementHook } from "../helpers";
 
@@ -178,18 +178,24 @@ describe("OPML の API", () => {
       { length: 50 },
       (_, i) => `<outline text="f" xmlUrl="https://big${i}.example/feed"/>`,
     ).join("");
+    // 本番と同じく、ジョブの表に積み、表から取り出して検証してから動かす
+    const queue = createSqliteJobQueue(testDatabase.db);
+    await testDb.exec("DELETE FROM job_queue");
     const before = createTestPlatform({
+      jobs: queue,
       configValues: defaultConfigValues({ opmlImportPerJobCount: 50 }),
     });
     await postOpml(before.platform, `<opml version="2.0"><body>${outlines}</body></opml>`);
-    expect(before.enqueued).toHaveLength(1);
 
-    // 表に積んだ中身を、取り出す側と同じく検証してから、小さい値の sendo で動かす
-    const job = jobSchema.parse(JSON.parse(JSON.stringify(before.enqueued[0])));
     const after = createTestPlatform({
       configValues: defaultConfigValues({ opmlImportPerJobCount: 1 }),
     });
-    await runJob(after.platform, job);
+    const ran: string[] = [];
+    await queue.runDue(async (job) => {
+      ran.push(job.type);
+      await runJob(after.platform, job);
+    });
+    expect(ran).toEqual(["import-feeds"]);
 
     const res = await requestApp(after.platform, "/api/v1/opml");
     const exported = readOpml(await res.text()).entries.map((entry) => entry.url);

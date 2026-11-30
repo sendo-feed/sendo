@@ -29,10 +29,21 @@ export interface ResolvedConfigValues<Name extends string> {
 /** ログに出す、受けた値の長さの上限 */
 const MAX_ECHOED_LENGTH = 40;
 
+/** ログに出す単位の書き方 */
+const UNIT_LABELS: Record<ConfigValueDefinition["unit"], string> = {
+  minutes: "minutes",
+  days: "days",
+  mib: "MiB",
+  chars: "characters",
+  count: "items",
+  times: "times",
+  utcHour: "hour of the day in UTC",
+};
+
 /** 受ける形（ログに出す） */
 export function describeExpected(definition: ConfigValueDefinition): string {
   const step = definition.step === undefined ? "" : ` in steps of ${definition.step}`;
-  return `an integer from ${definition.min} to ${definition.max}${step} (${definition.unit})`;
+  return `an integer from ${definition.min} to ${definition.max}${step} (${UNIT_LABELS[definition.unit]})`;
 }
 
 /**

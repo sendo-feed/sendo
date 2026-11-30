@@ -117,12 +117,19 @@ describe("runScheduled（docs/decisions/jobs.md の 12）", () => {
     });
     const taken: string[] = [];
     const sampler = { take: (time: Date) => void taken.push(time.toISOString().slice(11, 16)) };
-    const background = new Set(["detect-article-languages", "index-article-search"]);
+    // 言語の判定、検索の索引、解析の遡及（拾い直しと同じ関門の後ろで積む）
+    const background = new Set([
+      "detect-article-languages",
+      "index-article-search",
+      "backfill-article-analyses",
+    ]);
     const slots: Record<string, boolean> = {};
     for (const time of ["12:00", "12:05", "12:10", "12:15", "12:20", "12:30", "12:45"]) {
       enqueued.length = 0;
       await runScheduled(platform, at(time), { sampler });
       slots[time] = enqueued.some((job) => background.has(job.type));
+      // 遡及の仕事は枠で 1 本だけなので、毎回の区切りで積み直せるよう消しておく
+      await testDb.exec("DELETE FROM job_queue");
     }
 
     expect(slots).toEqual({

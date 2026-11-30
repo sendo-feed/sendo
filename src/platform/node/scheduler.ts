@@ -1,6 +1,6 @@
 /**
  * 定期実行（docs/decisions/container.md の 6、jobs.md の 12）。時計の 5 分の区切りごとに動かし、
- * 予定した区切りの時刻を渡す（片付けや、10 分の区切りでだけ積む仕事は、その時刻で決める。jobs/schedule.ts）。
+ * 予定した区切りの時刻を渡す（片付けや、裏の仕事の区切り・標本の区切りでだけ積む仕事は、その時刻で決める。jobs/schedule.ts）。
  */
 import { loggableError } from "../../lib/log-error";
 import { FIXED_VALUES } from "../config-values";
