@@ -19,6 +19,7 @@ import {
   summarizeJobRuns,
 } from "../db/system-status";
 import type { AuthConfig, Platform } from "../platform";
+import { FIXED_VALUES } from "../platform/config-values";
 import { collectHeavyStatus, type HeavyStatus } from "../system-status/collect";
 import type { AuthVariables } from "./auth";
 import { defaultHook } from "./hook";
@@ -52,7 +53,7 @@ const BUCKETS = { "10m": 10 * 60 * 1000, "1h": 60 * 60 * 1000, "1d": 24 * 60 * 6
 type Bucket = keyof typeof BUCKETS;
 
 /** 標本の間隔（10 分）と、1 回に返す標本の数の上限 */
-const SAMPLE_INTERVAL_MS = 10 * 60 * 1000;
+const SAMPLE_INTERVAL_MS = FIXED_VALUES.systemSampleIntervalMinutes.value * 60 * 1000;
 export const MAX_SAMPLES_PER_RESPONSE = 1000;
 
 /** 集計で返す区切りの数の上限（10 分の区切りで 2 週間ほど） */

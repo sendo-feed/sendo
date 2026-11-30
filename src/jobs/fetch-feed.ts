@@ -22,6 +22,7 @@ import { findFeedIcon, ICON_CHECK_INTERVAL_MS } from "../fetcher/find-icon";
 import { htmlToText, type ParsedItem, ParseFeedError, parseFeed } from "../fetcher/parse-feed";
 import { hasMarkupBeyondText, sanitizeHtml } from "../lib/sanitize-html";
 import type { Platform } from "../platform";
+import { FIXED_VALUES } from "../platform/config-values";
 import { fetchIntervalMs, storageLimitBytes } from "../platform/resolve-config-values";
 import { enqueueArticleAnalyses } from "./article-analyses";
 import { enqueueArticleLanguages } from "./article-languages";
@@ -43,13 +44,9 @@ import { enqueueQueuedJudges } from "./tag-judging";
  * その下限（docs/decisions/jobs.md の 6、7。決め方は fetch-interval.ts）。
  */
 
-export { ICON_CHECK_INTERVAL_MS };
-
-/** 1 回の取得で本文を置く、新しい記事の数の上限（docs/decisions/content.md の 4） */
-export const MAX_CONTENTS_PER_FETCH = 30;
-
 /** 置く本文の大きさの上限。ページから抜いた本文と同じ（db/content.ts） */
 export { MAX_CONTENT_BYTES } from "../db/content";
+export { ICON_CHECK_INTERVAL_MS };
 
 export type FetchFeedOutcome =
   | { status: "fetched"; inserted: number }
@@ -290,7 +287,10 @@ export async function runFetchFeed(
       error instanceof FetchFeedError &&
       error.status === 429 &&
       error.retryAfterMs !== undefined
-        ? new Date(failedAt + Math.max(1000, error.retryAfterMs))
+        ? new Date(
+            failedAt +
+              Math.max(FIXED_VALUES.discordRateLimitLowestSeconds.value * 1000, error.retryAfterMs),
+          )
         : undefined;
     const message = `${error.name}: ${error.message}`;
     const page = error instanceof FetchFeedError ? error.notFoundPage : fetchedPage;
@@ -419,7 +419,7 @@ async function refreshIcon(
  * @returns 置いた本文の名前と、容量不足で記事ごと再試行する ID
  */
 async function storeContents(
-  platform: Pick<Platform, "db" | "content">,
+  platform: Pick<Platform, "db" | "content" | "configValues">,
   input: { feedId: string; feedUrl: string; items: ParsedItem[]; rows: ArticleInput[] },
 ): Promise<{ keys: string[]; deferredIds: Set<string> }> {
   const { db } = platform;
@@ -438,7 +438,7 @@ async function storeContents(
   // サニタイズは CPU を使うので、見るのも上限の数までにする
   for (const { row, html } of withContent
     .filter(({ row }) => !existing.has(row.guid))
-    .slice(0, MAX_CONTENTS_PER_FETCH)) {
+    .slice(0, platform.configValues.feedContentPerJobCount)) {
     const sanitized = sanitizeHtml(html, row.url ?? input.feedUrl);
     // 要約と同じ中身なら置かない。保存する要約そのものと比べる。要約は別の欄（RSS の description
     // など）から採ることがあるので、短い本文でも、要約と違えば置く。要約に収まらなかった本文は、

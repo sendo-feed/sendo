@@ -3,9 +3,9 @@
  * 予定した区切りの時刻を渡す（片付けや、10 分の区切りでだけ積む仕事は、その時刻で決める。jobs/schedule.ts）。
  */
 import { loggableError } from "../../lib/log-error";
-import { SCHEDULE_INTERVAL_MINUTES } from "..";
+import { FIXED_VALUES } from "../config-values";
 
-export const SCHEDULE_INTERVAL_MS = SCHEDULE_INTERVAL_MINUTES * 60 * 1000;
+export const SCHEDULE_INTERVAL_MS = FIXED_VALUES.scheduleIntervalMinutes.value * 60 * 1000;
 
 /** at より後の、最初の区切りの時刻 */
 export function nextScheduledTime(at: Date, intervalMs = SCHEDULE_INTERVAL_MS): Date {

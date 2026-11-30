@@ -3,8 +3,10 @@ import { describe, expect, it } from "vitest";
 import { CONTENT_NOTE_GRACE_MS, noteContentKeys } from "../../src/db/content";
 import { articles, contentNotes } from "../../src/db/schema";
 import { runCleanUp } from "../../src/jobs/clean-up";
-import { MAX_CONTENT_BYTES, MAX_CONTENTS_PER_FETCH, runFetchFeed } from "../../src/jobs/fetch-feed";
+import { MAX_CONTENT_BYTES, runFetchFeed } from "../../src/jobs/fetch-feed";
 import type { ObjectStore } from "../../src/platform";
+import { CONFIG_VALUES } from "../../src/platform/config-values";
+import { defaultConfigValues } from "../../src/platform/resolve-config-values";
 import { createTestPlatform, createUser, fakeFetch, requestApp, subscribeFeed } from "../helpers";
 
 /*
@@ -43,12 +45,16 @@ function countingStore(store: ObjectStore) {
   return { store: wrapped, puts, deletes };
 }
 
-async function setUp(feedBody: () => string) {
+async function setUp(
+  feedBody: () => string,
+  overrides: Parameters<typeof createTestPlatform>[0] = {},
+) {
   const user = await createUser();
   let now = new Date();
   const base = createTestPlatform();
   const counting = countingStore(base.platform.content);
   const { platform } = createTestPlatform({
+    ...overrides,
     fetch: fakeFetch((url) =>
       url.hostname === "blog.example"
         ? new Response(null, { status: 404 })
@@ -166,16 +172,34 @@ describe("本文を取り込む", () => {
     expect((await t.byGuid("full")).contentKey).toBe(before.contentKey);
   });
 
+  it("置く数（FEED_CONTENT_PER_JOB_COUNT）を 1 にすると、1 回の取得で本文を置くのは 1 件だけ", async () => {
+    const t = await setUp(() => rss(item("a", FULL), item("b", FULL), item("c", FULL)), {
+      configValues: defaultConfigValues({ feedContentPerJobCount: 1 }),
+    });
+
+    await runFetchFeed(t.platform, t.feed.id);
+
+    const rows = await t.rows();
+    expect(rows).toHaveLength(3);
+    expect(rows.filter((row) => row.contentKey !== null)).toHaveLength(1);
+    expect(t.puts).toHaveLength(1);
+  });
+
   it("1 回の取得で置くのは上限の数まで。超えた分は、本文なしで取り込む", async () => {
-    const guids = Array.from({ length: MAX_CONTENTS_PER_FETCH + 5 }, (_, i) => `g${i}`);
+    const guids = Array.from(
+      { length: CONFIG_VALUES.feedContentPerJobCount.default + 5 },
+      (_, i) => `g${i}`,
+    );
     const t = await setUp(() => rss(...guids.map((guid) => item(guid, FULL))));
 
     await runFetchFeed(t.platform, t.feed.id);
 
     const rows = await t.rows();
     expect(rows).toHaveLength(guids.length);
-    expect(rows.filter((row) => row.contentKey !== null)).toHaveLength(MAX_CONTENTS_PER_FETCH);
-    expect(t.puts).toHaveLength(MAX_CONTENTS_PER_FETCH);
+    expect(rows.filter((row) => row.contentKey !== null)).toHaveLength(
+      CONFIG_VALUES.feedContentPerJobCount.default,
+    );
+    expect(t.puts).toHaveLength(CONFIG_VALUES.feedContentPerJobCount.default);
   });
 
   it("大きすぎる本文は置かない", async () => {

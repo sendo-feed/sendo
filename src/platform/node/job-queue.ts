@@ -42,24 +42,25 @@ import { type Job, jobSchema } from "../../jobs/job";
 import { errorKind } from "../../lib/error-kind";
 import { loggableError } from "../../lib/log-error";
 import type { JobQueue, RunningJob } from "..";
+import { FIXED_VALUES } from "../config-values";
 
 /** 1 つの仕事を試す回数の上限（docs/decisions/jobs.md の 5） */
-export const MAX_ATTEMPTS = 3;
+export const MAX_ATTEMPTS = FIXED_VALUES.jobMaxAttemptsCount.value;
 
 /** 失敗した仕事を、やり直すまで置く時間 */
-export const RETRY_DELAY_MS = 60 * 1000;
+export const RETRY_DELAY_MS = FIXED_VALUES.jobRetryDelayMinutes.value * 60 * 1000;
 
 /**
  * 取り出してから、終わるまでの猶予。これを過ぎても終わらなければ（プロセスが落ちたなど）、
  * また取り出される。フィードの取得の借り（jobs/schedule.ts）と同じ長さにする
  */
-export const LEASE_MS = 15 * 60 * 1000;
+export const LEASE_MS = FIXED_VALUES.jobLeaseMinutes.value * 60 * 1000;
 
 /** 同時に動かす仕事の数。取得の仕事はほとんど相手の応答を待っているので、少し重ねる */
-export const DEFAULT_CONCURRENCY = 4;
+export const DEFAULT_CONCURRENCY = FIXED_VALUES.jobConcurrencyCount.value;
 
 /** 積まれた知らせがなくても、表を見に行く間隔（やり直しの時期や、指定した時刻が来た仕事を拾う） */
-const POLL_INTERVAL_MS = 5 * 1000;
+const POLL_INTERVAL_MS = FIXED_VALUES.jobPollIntervalSeconds.value * 1000;
 
 /** 1 つの文で積む仕事の数 */
 const ENQUEUE_CHUNK_SIZE = 100;

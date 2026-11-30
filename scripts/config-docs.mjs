@@ -28,7 +28,15 @@ if (
 }
 
 /** 単位の書き方 */
-const UNITS = { minutes: "分", days: "日", mib: "MiB", chars: "文字" };
+const UNITS = {
+  minutes: "分",
+  days: "日",
+  mib: "MiB",
+  chars: "文字",
+  count: "件",
+  times: "回",
+  utcHour: "時（UTC）",
+};
 
 const definitions = Object.values(CONFIG_VALUES);
 

@@ -13,7 +13,17 @@
  */
 
 /** 値の単位。名前の最後の単位（_MINUTES など）と合わせる */
-export type ConfigValueUnit = "minutes" | "days" | "mib" | "chars";
+export type ConfigValueUnit =
+  | "minutes"
+  | "days"
+  | "mib"
+  | "chars"
+  /** 件数 */
+  | "count"
+  /** 回数 */
+  | "times"
+  /** UTC の時刻の時（0〜23） */
+  | "utcHour";
 
 /** 環境変数で変えられる値の 1 行 */
 export interface ConfigValueDefinition {
@@ -49,6 +59,70 @@ export const CONFIG_VALUES = {
       "記事の多いフィードでも、新しい記事に気づくまで平均 15 分で済み、相手への取得は 1 フィード 1 日 48 回まで。静かなフィードは、記事の出るペースに合わせて自動で 1 日まで延びる",
     whenToChange:
       "相手への取得を減らしたい、または速く気づかなくてよいときは延ばす。新しい記事に早く気づきたいときは縮める（10 分より短くはできない）。最大の 7 日は、取得に失敗し続けるフィードの間隔と同じ",
+  },
+  feedLeaseRoundsPerScheduleCount: {
+    env: "FEED_LEASE_ROUNDS_PER_SCHEDULE_COUNT",
+    default: 20,
+    min: 1,
+    max: 100,
+    unit: "times",
+    decision: { file: "jobs.md", item: "4" },
+    summary: "1 回の定期実行で、取得の時期が来たフィードを借りる回数（1 回に 90 フィードまで）",
+    reason:
+      "1 回の定期実行で 1,800 フィードまで積め、数人で使う規模なら、時期の来たフィードを一度に積み終わる",
+    whenToChange:
+      "購読するフィードが数千を超え、時期の来たフィードが次の定期実行に持ち越されるときは増やす",
+  },
+  backgroundIntervalMinutes: {
+    env: "BACKGROUND_INTERVAL_MINUTES",
+    default: 10,
+    min: 5,
+    max: 60,
+    step: 5,
+    unit: "minutes",
+    decision: { file: "jobs.md", item: "12" },
+    summary:
+      "記事の言語の判定、検索の索引、記事の解析の拾い直し、止まったタグの判定し直しを拾う区切り",
+    reason:
+      "新しい記事は前の処理が終わったら積む（連鎖）ので、区切りは取りこぼしを拾う役と検索の索引だけ。取得の時刻とは関係がなく、5 分の定期実行ごとに動かすと回数が増えるだけ",
+    whenToChange:
+      "遅いサーバーで裏の仕事を減らしたいときは延ばす。記事が多く、検索の索引が追いつかないときは縮める。定期実行（5 分）の区切りに合わせるので、5 の倍数だけ。裏の仕組みの標本は、この値によらず 10 分ごと",
+  },
+  cleanUpUtcHour: {
+    env: "CLEAN_UP_UTC_HOUR",
+    default: 18,
+    min: 0,
+    max: 23,
+    unit: "utcHour",
+    decision: { file: "jobs.md", item: "12" },
+    summary: "1 日 1 回の片付けを積む時刻（UTC の時）",
+    reason:
+      "日本時間の 3:00 で、日本の利用者が使っていない時間に、消す・数える重い書き込みをまとめる",
+    whenToChange: "ほかの時間帯で使うときは、その地域の夜中の時刻にする",
+  },
+  opmlImportPerJobCount: {
+    env: "OPML_IMPORT_PER_JOB_COUNT",
+    default: 10,
+    min: 1,
+    max: 50,
+    unit: "count",
+    decision: { file: "jobs.md", item: "4" },
+    summary: "OPML の取り込みで、1 つの仕事に入れるフィードの数",
+    reason:
+      "1 件ずつ別のフォルダに入れる最悪の場合でも、1 つの仕事が数十の文で終わり、API の書き込みを長く待たせない",
+    whenToChange: "数千件の OPML を早く取り込みたく、CPU に余裕があるときは増やす",
+  },
+  feedContentPerJobCount: {
+    env: "FEED_CONTENT_PER_JOB_COUNT",
+    default: 30,
+    min: 1,
+    max: 100,
+    unit: "count",
+    decision: { file: "content.md", item: "4" },
+    summary: "1 回の取得で本文を置く、新しい記事の数（超えた分は本文なしで取り込む）",
+    reason:
+      "1 回の取得で何十件も出るフィードでも、本文を置く書き込みで 1 つの仕事を長くしない。ふつうのフィードの 1 回の新しい記事は 30 件に収まる",
+    whenToChange: "一度に多くの記事を出すフィードで、本文なしの記事が多いときは増やす",
   },
   storageLimitMib: {
     env: "STORAGE_LIMIT_MIB",
@@ -100,6 +174,68 @@ export const CONFIG_VALUES = {
     whenToChange: "費用を抑えたいときは下げ、質を上げたいときは上げる",
   },
 } as const satisfies Record<string, ConfigValueDefinition>;
+
+/** 固定の値の単位 */
+export type FixedValueUnit =
+  | "seconds"
+  | "minutes"
+  | "hours"
+  | "days"
+  | "bytes"
+  | "chars"
+  | "count"
+  | "times"
+  /** 単位のない係数・割合 */
+  | "ratio";
+
+/**
+ * 決定に書いた固定の値の 1 行（docs/decisions/config-values.md の 3）。環境変数では変えられない。
+ * 値を変えるときは、もとの決定を先に直し、それを実装する PR でここを直す
+ */
+export interface FixedValueDefinition {
+  readonly value: number;
+  readonly unit: FixedValueUnit;
+  /** もとの決定（docs/decisions/ からの相対のファイルと、項の番号） */
+  readonly decision: { readonly file: string; readonly item: string };
+}
+
+/** 決定に書いた固定の値（「変えられない」）。使う側は名前で読む */
+export const FIXED_VALUES = {
+  // 仕事の流し方（docs/decisions/jobs.md）
+  jobPollIntervalSeconds: { value: 5, unit: "seconds", decision: { file: "jobs.md", item: "1" } },
+  jobConcurrencyCount: { value: 4, unit: "count", decision: { file: "jobs.md", item: "2" } },
+  jobRetryDelayMinutes: { value: 1, unit: "minutes", decision: { file: "jobs.md", item: "5" } },
+  jobMaxAttemptsCount: { value: 3, unit: "times", decision: { file: "jobs.md", item: "5" } },
+  /** 仕事の借りと、取得の借り（同じ長さ） */
+  jobLeaseMinutes: { value: 15, unit: "minutes", decision: { file: "jobs.md", item: "1、5" } },
+  fetchIntervalCeilingDays: { value: 1, unit: "days", decision: { file: "jobs.md", item: "7" } },
+  fetchPaceWindowDays: { value: 7, unit: "days", decision: { file: "jobs.md", item: "7" } },
+  fetchPaceSampleCount: { value: 50, unit: "count", decision: { file: "jobs.md", item: "7" } },
+  /** 記事の平均の間隔を、これで割って取得の間隔にする */
+  fetchPaceDivisor: { value: 3, unit: "ratio", decision: { file: "jobs.md", item: "7" } },
+  discordRateLimitLowestSeconds: {
+    value: 1,
+    unit: "seconds",
+    decision: { file: "jobs.md", item: "8" },
+  },
+  fetchFailureWindowDays: { value: 30, unit: "days", decision: { file: "jobs.md", item: "9" } },
+  stalledFetchIntervalDays: { value: 7, unit: "days", decision: { file: "jobs.md", item: "9" } },
+  slotWindowDays: { value: 28, unit: "days", decision: { file: "jobs.md", item: "11" } },
+  slotSampleCount: { value: 700, unit: "count", decision: { file: "jobs.md", item: "11" } },
+  slotMinDays: { value: 7, unit: "days", decision: { file: "jobs.md", item: "11" } },
+  slotWidthMinutes: { value: 30, unit: "minutes", decision: { file: "jobs.md", item: "11" } },
+  slotRatio: { value: 0.6, unit: "ratio", decision: { file: "jobs.md", item: "11" } },
+  slotMinHitDays: { value: 3, unit: "days", decision: { file: "jobs.md", item: "11" } },
+  slotRetryMinutes: { value: 60, unit: "minutes", decision: { file: "jobs.md", item: "11" } },
+  scheduleIntervalMinutes: { value: 5, unit: "minutes", decision: { file: "jobs.md", item: "12" } },
+  // 裏の仕事の実行状況（docs/decisions/system-status.md）
+  /** 標本の区切り。裏の仕事の区切り（backgroundIntervalMinutes）によらない */
+  systemSampleIntervalMinutes: {
+    value: 10,
+    unit: "minutes",
+    decision: { file: "system-status.md", item: "3" },
+  },
+} as const satisfies Record<string, FixedValueDefinition>;
 
 /** 一覧の名前 */
 export type ConfigValueName = keyof typeof CONFIG_VALUES;

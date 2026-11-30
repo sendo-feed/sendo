@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { runJob } from "../../src/jobs";
+import { jobSchema } from "../../src/jobs/job";
 import { readOpml } from "../../src/opml";
+import { defaultConfigValues } from "../../src/platform/resolve-config-values";
 import { testDb } from "../db";
 import { FEEDLY_OPML } from "../fixtures/opml";
 import { createTestPlatform, requestApp, statementHook } from "../helpers";
@@ -151,6 +153,47 @@ describe("OPML の API", () => {
 
     const sizes = enqueued.map((job) => (job.type === "import-feeds" ? job.feeds.length : 0));
     expect(sizes).toEqual([10, 10, 10, 10, 10, 10]);
+  });
+
+  it("1 つの仕事に入れる数（OPML_IMPORT_PER_JOB_COUNT）の両端（1 と 50）で、その数ずつに分ける", async () => {
+    const outlines = Array.from(
+      { length: 60 },
+      (_, i) => `<outline text="f" xmlUrl="https://f${i}.example/feed"/>`,
+    ).join("");
+    for (const [size, expected] of [
+      [1, Array(60).fill(1)],
+      [50, [50, 10]],
+    ] as const) {
+      const { platform, enqueued } = createTestPlatform({
+        configValues: defaultConfigValues({ opmlImportPerJobCount: size }),
+      });
+      await postOpml(platform, `<opml version="2.0"><body>${outlines}</body></opml>`);
+      const sizes = enqueued.map((job) => (job.type === "import-feeds" ? job.feeds.length : 0));
+      expect(sizes, `${size}`).toEqual(expected);
+    }
+  });
+
+  it("数を下げて起動し直しても、前に積んだ大きい仕事は検証を通り、中身の全部を取り込む", async () => {
+    const outlines = Array.from(
+      { length: 50 },
+      (_, i) => `<outline text="f" xmlUrl="https://big${i}.example/feed"/>`,
+    ).join("");
+    const before = createTestPlatform({
+      configValues: defaultConfigValues({ opmlImportPerJobCount: 50 }),
+    });
+    await postOpml(before.platform, `<opml version="2.0"><body>${outlines}</body></opml>`);
+    expect(before.enqueued).toHaveLength(1);
+
+    // 表に積んだ中身を、取り出す側と同じく検証してから、小さい値の sendo で動かす
+    const job = jobSchema.parse(JSON.parse(JSON.stringify(before.enqueued[0])));
+    const after = createTestPlatform({
+      configValues: defaultConfigValues({ opmlImportPerJobCount: 1 }),
+    });
+    await runJob(after.platform, job);
+
+    const res = await requestApp(after.platform, "/api/v1/opml");
+    const exported = readOpml(await res.text()).entries.map((entry) => entry.url);
+    expect(exported.filter((url) => url.startsWith("https://big"))).toHaveLength(50);
   });
 
   it("OPML でなければ 400", async () => {

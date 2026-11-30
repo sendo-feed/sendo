@@ -5,7 +5,8 @@ import { unsubscribe } from "../../src/db/subscriptions";
 import { runJob } from "../../src/jobs";
 import { runCleanUp, SWEEP_BATCH, SWEEP_ROUNDS } from "../../src/jobs/clean-up";
 import type { Job } from "../../src/jobs/job";
-import { CLEAN_UP_HOUR_UTC, enqueueDailyCleanUp } from "../../src/jobs/schedule";
+import { enqueueDailyCleanUp } from "../../src/jobs/schedule";
+import { CONFIG_VALUES } from "../../src/platform/config-values";
 import { createSqliteJobQueue } from "../../src/platform/node/job-queue";
 import { defaultConfigValues } from "../../src/platform/resolve-config-values";
 import { testDb } from "../db";
@@ -291,10 +292,31 @@ describe("enqueueDailyCleanUp", () => {
     const { platform, enqueued } = createTestPlatform();
     const at = (hour: number, minute: number) => new Date(Date.UTC(2026, 10, 14, hour, minute));
 
-    expect(await enqueueDailyCleanUp(platform, at(CLEAN_UP_HOUR_UTC, 0))).toBe(true);
-    expect(await enqueueDailyCleanUp(platform, at(CLEAN_UP_HOUR_UTC, 5))).toBe(false);
-    expect(await enqueueDailyCleanUp(platform, at(CLEAN_UP_HOUR_UTC, 10))).toBe(false);
-    expect(await enqueueDailyCleanUp(platform, at(CLEAN_UP_HOUR_UTC - 1, 0))).toBe(false);
+    expect(await enqueueDailyCleanUp(platform, at(CONFIG_VALUES.cleanUpUtcHour.default, 0))).toBe(
+      true,
+    );
+    expect(await enqueueDailyCleanUp(platform, at(CONFIG_VALUES.cleanUpUtcHour.default, 5))).toBe(
+      false,
+    );
+    expect(await enqueueDailyCleanUp(platform, at(CONFIG_VALUES.cleanUpUtcHour.default, 10))).toBe(
+      false,
+    );
+    expect(
+      await enqueueDailyCleanUp(platform, at(CONFIG_VALUES.cleanUpUtcHour.default - 1, 0)),
+    ).toBe(false);
     expect(enqueued).toEqual([{ type: "clean-up" }]);
+  });
+
+  it("片付けの時刻（CLEAN_UP_UTC_HOUR）は、範囲の両端（0 時と 23 時）でも、その時の最初の定期実行で積む", async () => {
+    const at = (hour: number, minute: number) => new Date(Date.UTC(2026, 10, 14, hour, minute));
+    for (const hour of [0, 23]) {
+      const { platform, enqueued } = createTestPlatform({
+        configValues: defaultConfigValues({ cleanUpUtcHour: hour }),
+      });
+      expect(await enqueueDailyCleanUp(platform, at(hour, 0)), `${hour}`).toBe(true);
+      expect(await enqueueDailyCleanUp(platform, at(hour, 5)), `${hour}`).toBe(false);
+      expect(await enqueueDailyCleanUp(platform, at(18, 0)), `${hour}`).toBe(false);
+      expect(enqueued).toEqual([{ type: "clean-up" }]);
+    }
   });
 });
