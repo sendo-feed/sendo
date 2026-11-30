@@ -14,14 +14,12 @@ import {
   findQueuedJudgeUsers,
   findStalledJudging,
   isVectorCurrent,
-  JUDGE_QUEUE_PER_JOB,
   JUDGE_REVISION,
   type JudgedTag,
   type JudgingCursor,
   listJudgedTags,
   markTagsJudged,
   POSITIVE_WEIGHT,
-  REJUDGE_ARTICLES_PER_JOB,
   REJUDGE_DELAY_MS,
   readArticleTagStates,
   readArticleWordKeys,
@@ -50,10 +48,10 @@ import { normalizedTitle, tagWord, titleHasWord } from "../tags/word-match";
  * 自動のタグ付けの判定し直しと判定（docs/decisions/auto-tagging.md の 1、2、5、6、7）。
  */
 
-/** 定期実行が一度に拾う、判定し直しの止まった人の数 */
-const STALLED_PER_SCHEDULE = 100;
-
-type JudgingPlatform = Pick<Platform, "db" | "jobs" | "now" | "articleAnalysis" | "syncUpdates">;
+type JudgingPlatform = Pick<
+  Platform,
+  "db" | "jobs" | "now" | "articleAnalysis" | "syncUpdates" | "configValues"
+>;
 
 /**
  * その人の判定し直しの仕事を、版を上げた時刻の 1 分あとで積む（6）。未着手の仕事がすでにあれば積まない。
@@ -113,15 +111,23 @@ export async function enqueueStalledTagJudging(platform: JudgingPlatform): Promi
     ...(await bumpAfterBackfillCompletion(platform.db)),
     ...(await bumpForStatsGrowth(platform.db, {
       embeddingRevision: platform.articleAnalysis.embeddingRevision,
-      limit: STALLED_PER_SCHEDULE,
+      limit: platform.configValues.tagRejudgeStalledPerScheduleCount,
     })),
   ];
   for (const userId of new Set(bumped)) await enqueueRejudge(platform, userId);
-  const userIds = await findStalledJudging(platform.db, { limit: STALLED_PER_SCHEDULE });
+  const userIds = await findStalledJudging(platform.db, {
+    limit: platform.configValues.tagRejudgeStalledPerScheduleCount,
+  });
   for (const userId of userIds) {
     await platform.jobs.enqueue([{ type: "rejudge-tags", userId }], { unlessWaiting: true });
   }
-  await enqueueJudges(platform, await findPendingJudgeUsers(platform.db, STALLED_PER_SCHEDULE));
+  await enqueueJudges(
+    platform,
+    await findPendingJudgeUsers(
+      platform.db,
+      platform.configValues.tagRejudgeStalledPerScheduleCount,
+    ),
+  );
 }
 
 /** 人ごとの判定の仕事を積む。未着手の判定の仕事がすでにあれば積まない（5） */
@@ -152,7 +158,7 @@ export async function enqueueQueuedJudges(
 /**
  * 判定の仕事（5）。はじめにその人の版を読む。タグのベクトルがその版で作られていなければ、行には手を付けずに、
  * 判定し直しの仕事を版を上げた時刻の 1 分あとで積んで終える（判定し直しがベクトルを作り直したあとで、判定の
- * 仕事を積む）。判定待ちの行を積んだ番号の順に 500 行まで、その人の有効なタグすべてで判定し、処理した行を
+ * 仕事を積む）。判定待ちの行を積んだ番号の順に 既定で 500 行（TAG_JUDGE_PER_JOB_COUNT）まで、その人の有効なタグすべてで判定し、処理した行を
  * 消して、残りがあれば続きを積む
  */
 export async function runJudgeTags(platform: JudgingPlatform, userId: string): Promise<void> {
@@ -168,7 +174,10 @@ export async function runJudgeTags(platform: JudgingPlatform, userId: string): P
     await enqueueRejudge(platform, userId);
     return;
   }
-  const rows = await readJudgeQueue(db, { userId, limit: JUDGE_QUEUE_PER_JOB });
+  const rows = await readJudgeQueue(db, {
+    userId,
+    limit: platform.configValues.tagJudgePerJobCount,
+  });
   if (rows.length === 0) return;
   const result = await judgeArticles(platform, { userId, revision, tags, rows });
   if (result.changed > 0) await notifySync(platform.syncUpdates.notify, [userId]);
@@ -180,15 +189,15 @@ export async function runJudgeTags(platform: JudgingPlatform, userId: string): P
   });
   // 判定待ちの行を減らしたら、判定が進んだと記録する（docs/decisions/system-status.md の 2）
   if (deleted > 0) await recordBacklogProgress(db, "tag-judge");
-  // 残りがあれば続きを積む（ちょうど 500 行だったときは、続きの仕事が空振りする）
-  if (!result.stopped && rows.length === JUDGE_QUEUE_PER_JOB) {
+  // 残りがあれば続きを積む（ちょうどその数だったときは、続きの仕事が空振りする）
+  if (!result.stopped && rows.length === platform.configValues.tagJudgePerJobCount) {
     await enqueueJudges(platform, [userId]);
   }
 }
 
 /**
  * 判定し直しの仕事（6）。その人の今の版を読み、版を上げてから 1 分たっていなければ積み直して終わる。ベクトルを
- * 作り直してから、受信箱を位置から新しい記事の順に 500 件まで判定し、続きを積む
+ * 作り直してから、受信箱を位置から新しい記事の順に 既定で 500 件（TAG_REJUDGE_PER_JOB_COUNT）まで判定し、続きを積む
  */
 export async function runRejudgeTags(platform: JudgingPlatform, userId: string): Promise<void> {
   const { db } = platform;
@@ -278,7 +287,7 @@ export async function runRejudgeTags(platform: JudgingPlatform, userId: string):
   const page = await readRejudgePage(db, {
     userId,
     cursor: state.cursor,
-    limit: REJUDGE_ARTICLES_PER_JOB,
+    limit: platform.configValues.tagRejudgePerJobCount,
   });
   if (page.length === 0) {
     await finish();
@@ -292,7 +301,7 @@ export async function runRejudgeTags(platform: JudgingPlatform, userId: string):
     : state.cursor;
   if (result.changed > 0) await notifySync(platform.syncUpdates.notify, [userId]);
 
-  const done = !stopped && page.length < REJUDGE_ARTICLES_PER_JOB;
+  const done = !stopped && page.length < platform.configValues.tagRejudgePerJobCount;
   if (done) {
     await finish();
     return;

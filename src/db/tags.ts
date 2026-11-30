@@ -1,4 +1,5 @@
 import { and, asc, eq, isNull, sql } from "drizzle-orm";
+import { FIXED_VALUES } from "../platform/config-values";
 import { type Database, getRow } from ".";
 import { DB_NOW_MS } from "./clock";
 import { tagHorizons, tags } from "./schema";
@@ -9,13 +10,14 @@ import { nextSeq } from "./seq";
  */
 
 /** 1 人が持てる有効なタグの数 */
-export const MAX_TAGS = 100;
+export const MAX_TAGS = FIXED_VALUES.tagsCount.value;
 /** 名前と説明の長さ（前後の空白を除いたコードポイントの数） */
-export const MAX_TAG_NAME_LENGTH = 64;
-export const MAX_TAG_DESCRIPTION_LENGTH = 140;
+export const MAX_TAG_NAME_LENGTH = FIXED_VALUES.tagNameChars.value;
+export const MAX_TAG_DESCRIPTION_LENGTH = FIXED_VALUES.tagDescriptionChars.value;
 
 /** 消したタグの行を、同期のために残しておく長さ */
-export const TAG_REMOVAL_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+export const TAG_REMOVAL_RETENTION_MS =
+  FIXED_VALUES.tagRemovalRetentionDays.value * 24 * 60 * 60 * 1000;
 
 /** 作る文が入らなかったときに、もう一度流す回数（docs/decisions/notifications.md の 3 と同じ） */
 const CREATE_ATTEMPTS = 2;

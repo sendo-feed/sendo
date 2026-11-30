@@ -17,21 +17,19 @@ import { nextSeq } from "./seq";
  */
 export const JUDGE_REVISION = 4;
 /** 正規化した類似度に語の加点を足した合計が、この値以上なら付ける（2） */
-export const TAG_SCORE_THRESHOLD = 4.5;
+export const TAG_SCORE_THRESHOLD = FIXED_VALUES.tagScoreThreshold.value;
 /** 記事にタグの語（候補の鍵か元のタイトル）があれば足す値（2）。語のある記事は正規化した値 1.5 以上で付く */
-export const TAG_WORD_BONUS = 3;
+export const TAG_WORD_BONUS = FIXED_VALUES.tagWordBonus.value;
 /** 手で付けた記事の平均を足す重み（1）。名前と説明の埋め込み 1 に対して */
-export const POSITIVE_WEIGHT = 0.5;
+export const POSITIVE_WEIGHT = FIXED_VALUES.tagPositiveWeight.value;
 /** 統計を求める受信箱の記事の数（2） */
-export const STATS_SAMPLE_SIZE = 2_000;
+export const STATS_SAMPLE_SIZE = FIXED_VALUES.tagStatsSampleCount.value;
 /** 統計がこれより少ない記事から求めたものなら、自動で付けない（2） */
-export const STATS_MIN_COUNT = 100;
+export const STATS_MIN_COUNT = FIXED_VALUES.tagStatsLowestCount.value;
 /** 標準偏差がこれより小さければ、自動で付けない（2） */
-export const STATS_MIN_STD_DEV = 0.001;
+export const STATS_MIN_STD_DEV = FIXED_VALUES.tagStatsLowestStdDev.value;
 /** 判定し直しは、版を上げてからこの長さ待って始める（6） */
-export const REJUDGE_DELAY_MS = 60 * 1000;
-/** 1 つの判定し直しの仕事が判定する受信箱の記事の数（6） */
-export const REJUDGE_ARTICLES_PER_JOB = 500;
+export const REJUDGE_DELAY_MS = FIXED_VALUES.rejudgeDelaySeconds.value * 1000;
 /** 記事のタグの 1 行が保存容量に数える大きさ（migrations/0084_article-tags-triggers.sql） */
 const ARTICLE_TAG_ROW_BYTES = FIXED_VALUES.articleTagRowBytes.value;
 
@@ -574,7 +572,7 @@ export async function findStalledJudging(
   const rows = await db.all<{ userId: string }>(sql`
     select j.user_id as "userId" from tag_judging j
     where j.revised_at <= ${DB_NOW_MS} - ${REJUDGE_DELAY_MS}
-      and j.cursor_moved_at <= ${DB_NOW_MS} - ${10 * 60 * 1000}
+      and j.cursor_moved_at <= ${DB_NOW_MS} - ${FIXED_VALUES.rejudgeStallMinutes.value * 60 * 1000}
       and exists (select 1 from tags t where t.user_id = j.user_id and t.deleted_at is null)
       and (
         j.finished = 0 or exists (
@@ -592,9 +590,6 @@ export async function findStalledJudging(
   `);
   return rows.map((row) => row.userId);
 }
-
-/** 判定の仕事が一度に処理する、判定待ちの行の数（5） */
-export const JUDGE_QUEUE_PER_JOB = 500;
 
 /**
  * 起動したときに、今の判定の版と埋め込みの版を書く（4）。受信箱に入った記事を積むトリガーが、この行と比べる
@@ -708,7 +703,7 @@ export async function findPendingJudgeUsers(db: Database, limit: number): Promis
 }
 
 /** 正規化した値がこの値以上の組の類似度を保存する（3。判定の版に含める） */
-export const SIMILARITY_SAVE_THRESHOLD = 1.0;
+export const SIMILARITY_SAVE_THRESHOLD = FIXED_VALUES.similaritySaveThreshold.value;
 /** 類似度の 1 行が保存容量に数える大きさ（docs/decisions/retention.md の 2。migrations/0094_tag-similarities-triggers.sql） */
 const SIMILARITY_ROW_BYTES = FIXED_VALUES.tagSimilarityRowBytes.value;
 
@@ -868,7 +863,7 @@ export async function bumpForStatsGrowth(
           join article_analyses x on x.article_id = ua.article_id
           where ua.user_id = j.user_id
             and x.embedding_revision = ${input.embeddingRevision} and x.embedding is not null
-          limit ${STATS_SAMPLE_SIZE * 2}
+          limit ${STATS_SAMPLE_SIZE * FIXED_VALUES.tagStatsGrowthFactor.value}
         )
       ) as n
       from tag_judging j
@@ -887,7 +882,7 @@ export async function bumpForStatsGrowth(
           and (
             (t.stats_count < ${STATS_MIN_COUNT}) != (c.n < ${STATS_MIN_COUNT})
             or (t.stats_count >= ${STATS_MIN_COUNT} and t.stats_count < ${STATS_SAMPLE_SIZE}
-              and c.n >= t.stats_count * 2)
+              and c.n >= t.stats_count * ${FIXED_VALUES.tagStatsGrowthFactor.value})
           )
       )
       limit ${input.limit}

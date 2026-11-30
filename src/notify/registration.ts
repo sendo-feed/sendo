@@ -1,6 +1,7 @@
 import type { PushRegistrationKeys } from "../db/push-registrations";
 import { toFetchableUrl, UrlNotAllowedError } from "../fetcher/url-guard";
 import { base64UrlDecode, base64UrlEncode } from "../lib/crypto";
+import { FIXED_VALUES } from "../platform/config-values";
 
 /*
  * ブラウザが返した Web Push の登録を確かめる（docs/decisions/web-push.md の 4、6）。
@@ -8,13 +9,13 @@ import { base64UrlDecode, base64UrlEncode } from "../lib/crypto";
  */
 
 /** エンドポイントの長さの上限 */
-export const MAX_ENDPOINT_LENGTH = 2048;
+export const MAX_ENDPOINT_LENGTH = FIXED_VALUES.pushEndpointChars.value;
 
 /** P-256 の非圧縮の点の長さ（0x04、x の 32 バイト、y の 32 バイト） */
-const P256_POINT_BYTES = 65;
+const P256_POINT_BYTES = FIXED_VALUES.pushPublicKeyBytes.value;
 
 /** auth の秘密の長さ（RFC 8291） */
-const AUTH_SECRET_BYTES = 16;
+const AUTH_SECRET_BYTES = FIXED_VALUES.pushAuthSecretBytes.value;
 
 export type PushRegistrationInput = {
   endpoint: string;

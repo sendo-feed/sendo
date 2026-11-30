@@ -35,6 +35,7 @@ const UNITS = {
   chars: "文字",
   count: "件",
   rows: "行",
+  users: "人",
   times: "回",
   utcHour: "時（UTC）",
 };

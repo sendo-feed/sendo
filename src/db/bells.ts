@@ -1,4 +1,5 @@
 import { and, asc, eq, isNull, sql } from "drizzle-orm";
+import { FIXED_VALUES } from "../platform/config-values";
 import { type Database, getRow } from ".";
 import { DB_NOW_MS } from "./clock";
 import { bellHorizons, bells, feeds, subscriptions } from "./schema";
@@ -10,10 +11,11 @@ import { nextSeq } from "./seq";
  */
 
 /** 1 人が持てる有効なベルの数 */
-export const MAX_BELLS = 100;
+export const MAX_BELLS = FIXED_VALUES.bellsCount.value;
 
 /** 外したベルの行を、同期のために残しておく長さ */
-export const BELL_REMOVAL_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+export const BELL_REMOVAL_RETENTION_MS =
+  FIXED_VALUES.bellRemovalRetentionDays.value * 24 * 60 * 60 * 1000;
 
 /** 保存する言葉の形（notify/words.ts の parseBellWords が作る） */
 export type BellWords = {

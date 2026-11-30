@@ -1,4 +1,5 @@
 import { base64UrlDecode, type WebCryptoKey } from "../lib/crypto";
+import { FIXED_VALUES } from "../platform/config-values";
 
 /*
  * Web Push の本体の暗号化（RFC 8291。docs/decisions/notifications.md の 16）。中身は RFC 8188 の
@@ -6,10 +7,10 @@ import { base64UrlDecode, type WebCryptoKey } from "../lib/crypto";
  */
 
 /** プッシュサービスが受ける、暗号化した本体の上限 */
-export const MAX_ENCRYPTED_BYTES = 4096;
+export const MAX_ENCRYPTED_BYTES = FIXED_VALUES.pushEncryptedBytes.value;
 
 /** 見出し（salt 16、レコードの大きさ 4、鍵の長さ 1、送り手の公開鍵 65） */
-const HEADER_BYTES = 86;
+const HEADER_BYTES = FIXED_VALUES.pushHeaderBytes.value;
 
 /** レコードの区切り（0x02）1 バイトと、認証タグ 16 バイト */
 const RECORD_OVERHEAD_BYTES = 17;

@@ -6,9 +6,7 @@ import { configureStorage, readEvictionCandidates, readStorageUsage } from "../.
 import {
   bumpForRevisionChange,
   bumpForStatsGrowth,
-  JUDGE_QUEUE_PER_JOB,
   JUDGE_REVISION,
-  REJUDGE_ARTICLES_PER_JOB,
   recordJudgingRevisions,
   SIMILARITY_SAVE_THRESHOLD,
   STATS_MIN_COUNT,
@@ -27,7 +25,9 @@ import {
   tagScore,
 } from "../../src/jobs/tag-judging";
 import type { ArticleAnalysisInput, Platform } from "../../src/platform";
+import { CONFIG_VALUES, type ConfigValues } from "../../src/platform/config-values";
 import { createSqliteJobQueue } from "../../src/platform/node/job-queue";
+import { defaultConfigValues } from "../../src/platform/resolve-config-values";
 import { testDb } from "../db";
 import {
   createTestPlatform,
@@ -649,13 +649,13 @@ describe("判定し直し", () => {
     ]);
   });
 
-  it(`1 つの仕事で ${REJUDGE_ARTICLES_PER_JOB} 件まで判定し、続きを積む。途中の残りの数は位置よりあとの記事の数`, {
+  it(`1 つの仕事で ${CONFIG_VALUES.tagRejudgePerJobCount.default} 件まで判定し、続きを積む。途中の残りの数は位置よりあとの記事の数`, {
     timeout: 30_000,
   }, async () => {
     const t = await setup();
     const articles = [
       ...standardArticles(),
-      ...Array.from({ length: REJUDGE_ARTICLES_PER_JOB + 1 - 120 }, (_, i) => ({
+      ...Array.from({ length: CONFIG_VALUES.tagRejudgePerJobCount.default + 1 - 120 }, (_, i) => ({
         title: `more-${i}`,
         embedding: noise(5_000 + i),
       })),
@@ -675,6 +675,27 @@ describe("判定し直し", () => {
     for (const job of next) await runJob(t.platform, job);
     expect(await t.state()).toMatchObject({ finished: 1 });
     expect(t.takeRejudges()).toEqual([]);
+    expect(await t.autoTitles(rust)).toEqual(rustTitles);
+  });
+
+  it("判定し直しの数（TAG_REJUDGE_PER_JOB_COUNT）を 1 にすると、1 つの仕事で 1 件ずつ判定し、続きの仕事で最後まで進む", {
+    timeout: 60_000,
+  }, async () => {
+    const t = await setup();
+    t.platform.configValues = defaultConfigValues({ tagRejudgePerJobCount: 1 });
+    await t.feed(standardArticles());
+    const rust = await t.tag("Rust");
+    t.takeRejudges();
+    await t.age();
+    await runJob(t.platform, { type: "rejudge-tags", userId: t.user.id });
+    expect(await t.state()).toMatchObject({ finished: 0 });
+    let runs = 1;
+    for (let next = t.takeRejudges(); next.length > 0; next = t.takeRejudges()) {
+      for (const job of next) await runJob(t.platform, job);
+      if (++runs > 1000) throw new Error("rejudge kept going");
+    }
+    expect(runs).toBeGreaterThan(100);
+    expect(await t.state()).toMatchObject({ finished: 1 });
     expect(await t.autoTitles(rust)).toEqual(rustTitles);
   });
 
@@ -867,13 +888,70 @@ describe("判定し直しの待ちと積み方", () => {
     expect(t.takeRejudges()).toEqual([{ type: "rejudge-tags", userId: t.user.id }]);
   });
 
-  it(`受信箱がちょうど ${REJUDGE_ARTICLES_PER_JOB} 件なら、続きの仕事が空のページを見て終える`, {
+  it("区切りで拾う人の数（TAG_REJUDGE_STALLED_PER_SCHEDULE_COUNT）を 1 にすると、統計の求め直し、止まった判定し直し、判定待ちの行が残った人を、1 回の区切りでそれぞれ 1 人だけ拾う", {
+    timeout: 60_000,
+  }, async () => {
+    // 統計を求め直す人と、判定待ちの行が残った人（a、b）
+    const grown = [await setup(), await setup()];
+    for (const t of grown) {
+      await t.feed(standardArticles());
+      const rust = await t.tag("Rust");
+      await t.rejudge();
+      await testDb.prepare("UPDATE tags SET stats_count = 60 WHERE id = ?").bind(rust).run();
+      await t.feed([{ title: `rust-pending-${t.user.id}`, embedding: near(0, 703) }]);
+      t.takeJudges();
+      expect(await t.queue()).toHaveLength(1);
+    }
+    // 判定し直しが止まった人（c、d）
+    const stalled = [await setup(), await setup()];
+    for (const t of stalled) {
+      await t.tag("Rust");
+      t.takeRejudges();
+      await t.age(661_000);
+    }
+    /** 区切りで積んだ仕事を、積み方ごとに分けて受け取る */
+    const scheduled = async (configValues: ConfigValues) => {
+      const picked = { bumped: [] as string[], stalled: [] as string[], judges: [] as string[] };
+      const [first] = grown;
+      if (!first) throw new Error("no setup");
+      const p: Platform = {
+        ...first.platform,
+        configValues,
+        jobs: {
+          ...first.platform.jobs,
+          enqueue: async (jobs, options) => {
+            for (const job of jobs) {
+              // 版を上げた人は、上げた時刻の 1 分あとで積む。止まった人は、すぐに積む
+              if (job.type === "rejudge-tags") {
+                (options?.runAt ? picked.bumped : picked.stalled).push(job.userId);
+              }
+              if (job.type === "judge-tags") picked.judges.push(job.userId);
+            }
+          },
+        },
+      };
+      await runScheduled(p, new Date("2026-11-28T05:10:00Z"));
+      return picked;
+    };
+
+    const one = await scheduled(defaultConfigValues({ tagRejudgeStalledPerScheduleCount: 1 }));
+    expect(one.bumped).toHaveLength(1);
+    expect(one.stalled).toHaveLength(1);
+    expect(one.judges).toHaveLength(1);
+    // 既定なら、どちらの人も拾う（版を上げた人は、もう求め直しの最中なので拾わない）
+    const all = await scheduled(defaultConfigValues());
+    expect(all.stalled).toEqual(expect.arrayContaining(stalled.map((t) => t.user.id)));
+    expect(all.judges).toEqual(expect.arrayContaining(grown.map((t) => t.user.id)));
+    for (const t of grown) expect(await t.state()).toMatchObject({ stats_pending: 1 });
+  });
+
+  it(`受信箱がちょうど ${CONFIG_VALUES.tagRejudgePerJobCount.default} 件なら、続きの仕事が空のページを見て終える`, {
     timeout: 30_000,
   }, async () => {
     const t = await setup();
     const articles = [
       ...standardArticles(),
-      ...Array.from({ length: REJUDGE_ARTICLES_PER_JOB - 120 }, (_, i) => ({
+      ...Array.from({ length: CONFIG_VALUES.tagRejudgePerJobCount.default - 120 }, (_, i) => ({
         title: `more-${i}`,
         embedding: noise(7_000 + i),
       })),
@@ -1674,11 +1752,11 @@ describe("判定待ちの表で新しい記事を判定する（#445）", () => 
     expect(await t.queue()).toEqual([]);
   });
 
-  it(`1 つの仕事で ${JUDGE_QUEUE_PER_JOB} 行まで処理し、続きを積む`, {
+  it(`1 つの仕事で ${CONFIG_VALUES.tagJudgePerJobCount.default} 行まで処理し、続きを積む`, {
     timeout: 30_000,
   }, async () => {
     const t = await judged();
-    const more = Array.from({ length: JUDGE_QUEUE_PER_JOB + 1 }, (_, i) => ({
+    const more = Array.from({ length: CONFIG_VALUES.tagJudgePerJobCount.default + 1 }, (_, i) => ({
       title: i === 0 ? "rust-queued" : `queued-${i}`,
       embedding: i === 0 ? near(0, 700) : noise(10_000 + i),
     }));
@@ -1686,7 +1764,7 @@ describe("判定待ちの表で新しい記事を判定する（#445）", () => 
     await t.feed(more.slice(200, 400));
     await t.feed(more.slice(400));
     t.takeJudges();
-    expect(await t.queue()).toHaveLength(JUDGE_QUEUE_PER_JOB + 1);
+    expect(await t.queue()).toHaveLength(CONFIG_VALUES.tagJudgePerJobCount.default + 1);
     await runJob(t.platform, { type: "judge-tags", userId: t.user.id });
     expect(await t.queue()).toHaveLength(1);
     const next = t.takeJudges();
@@ -1695,6 +1773,23 @@ describe("判定待ちの表で新しい記事を判定する（#445）", () => 
     expect(await t.queue()).toEqual([]);
     expect(t.takeJudges()).toEqual([]);
     expect(await t.autoTitles(t.rust)).toContain("rust-queued");
+  });
+
+  it("判定の数（TAG_JUDGE_PER_JOB_COUNT）を 1 にすると、1 つの仕事で 1 行ずつ処理し、続きを積む", async () => {
+    const t = await judged();
+    t.platform.configValues = defaultConfigValues({ tagJudgePerJobCount: 1 });
+    await t.feed([
+      { title: "rust-queued-a", embedding: near(0, 701) },
+      { title: "rust-queued-b", embedding: near(0, 702) },
+    ]);
+    t.takeJudges();
+    expect(await t.queue()).toHaveLength(2);
+    await runJob(t.platform, { type: "judge-tags", userId: t.user.id });
+    expect(await t.queue()).toHaveLength(1);
+    for (let next = t.takeJudges(); next.length > 0; next = t.takeJudges()) {
+      for (const job of next) await runJob(t.platform, job);
+    }
+    expect(await t.queue()).toEqual([]);
   });
 
   it("行を新しく作ると 90% を超えるなら作らず、その記事の行を残す。定期実行が判定の仕事を積む", async () => {
