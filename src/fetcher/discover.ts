@@ -181,7 +181,7 @@ export function findFeedLinks(html: string, pageUrl: string): FeedCandidate[] {
   // HTML の決まりでは、<link> より後に書かれていても文書全体に効くので、最後まで読んでから解決する
   let base: string | null = null;
 
-  for (const token of tokenizeHtml(html.slice(0, MAX_FEED_LINK_PAGE_BYTES))) {
+  for (const token of tokenizeHtml(html.slice(0, FIXED_VALUES.relocationLinkScanChars.value))) {
     if (token.type !== "tag" || token.closing) continue;
     if (token.name !== "link" && token.name !== "base") continue;
     if (token.attributes.length > MAX_TAG_LENGTH) continue;

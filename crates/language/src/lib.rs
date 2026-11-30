@@ -12,6 +12,11 @@ pub const DETECTOR: &str = "lingua-1.8.0-high-all75";
 pub const PIPELINE_REVISION: u32 = 1;
 const MAX_INPUT_BYTES: usize = 256 * 1024;
 const SAMPLE_CHARS: usize = 2000;
+/// 判定入力の文字（Unicode Alphabetic）がこれ未満なら insufficient（docs/decisions/article-language.md の 3）
+const MIN_LETTERS: usize = 40;
+/// 最上位の生スコアの下限と、次点との差の下限（同じく 3）。下回れば uncertain
+const MIN_SCORE: f64 = 0.8;
+const MIN_MARGIN: f64 = 0.2;
 
 #[derive(Debug, Clone)]
 pub struct Detection {
@@ -67,7 +72,7 @@ pub fn detect(html: &str) -> Result<Detection, &'static str> {
         margin: 0.0,
         input_hash,
     };
-    if text.chars().filter(|c| c.is_alphabetic()).count() < 40 {
+    if text.chars().filter(|c| c.is_alphabetic()).count() < MIN_LETTERS {
         return Ok(result);
     }
     let detector =
@@ -77,7 +82,7 @@ pub fn detect(html: &str) -> Result<Detection, &'static str> {
     if let Some((language, score)) = scores.first() {
         result.score = *score;
         result.margin = score - scores.get(1).map_or(0.0, |(_, value)| *value);
-        if result.score >= 0.8 && result.margin >= 0.2 {
+        if result.score >= MIN_SCORE && result.margin >= MIN_MARGIN {
             result.language = language.iso_code_639_1().to_string().to_lowercase();
             result.status = "detected".into();
         }

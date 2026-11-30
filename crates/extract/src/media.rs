@@ -3,6 +3,28 @@ use dom_query::{Document, Selection};
 use image::{DynamicImage, ImageReader, imageops::FilterType};
 use std::io::Cursor;
 
+/// 拡大版を探す、サムネイルの大きさの下限（docs/decisions/content.md の 20。80×60px 未満は調べない）
+const MIN_WIDTH: u32 = 80;
+const MIN_HEIGHT: u32 = 60;
+/// 記事 1 件で調べる、画像だけを含むリンクの数（同じく 20）
+const MAX_IMAGE_LINKS: usize = 12;
+/// リンク先が HTML のとき、調べる `img` の数（同じく 20）
+const MAX_HTML_CANDIDATES: usize = 3;
+/// デコードの上限（同じく 20）。縦横それぞれ、総画素数、1 枚の割り当て
+const MAX_IMAGE_SIDE: u32 = 10_000;
+const MAX_IMAGE_PIXELS: u64 = 40_000_000;
+const MAX_DECODE_BYTES: u64 = 200 * 1024 * 1024;
+/// 拡大版として採る面積の倍率（同じく 20。1.1 倍を超えるもの）。整数で比べるため分数で持つ
+const AREA_FACTOR_NUMERATOR: u64 = 11;
+const AREA_FACTOR_DENOMINATOR: u64 = 10;
+/// 本文の最初の段落とみなす文章の長さ（同じく 21）
+const LEAD_PARAGRAPH_CHARS: usize = 20;
+/// 導入の画像の数と、それと比べるあとの画像の数（同じく 21）
+const MAX_LEAD_IMAGES: usize = 3;
+const MAX_LATER_IMAGES: usize = 12;
+/// 帯を除くと縦か横が元のこの分の 1 未満になる画像は、一致としない（同じく 21。0.5）
+const LETTERBOX_DIVISOR: u32 = 2;
+
 /// 画像だけを含むリンク（元 DOM の順番）。呼ぶ側で取得数を制限する。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImageLink {
@@ -20,12 +42,14 @@ pub fn image_links(html: &str, base: &str) -> Vec<ImageLink> {
             continue;
         }
         let image = images.first();
-        let small = [("width", 80), ("height", 60)].iter().any(|(attr, min)| {
-            image
-                .attr(attr)
-                .and_then(|v| v.parse::<u32>().ok())
-                .is_some_and(|v| v < *min)
-        });
+        let small = [("width", MIN_WIDTH), ("height", MIN_HEIGHT)]
+            .iter()
+            .any(|(attr, min)| {
+                image
+                    .attr(attr)
+                    .and_then(|v| v.parse::<u32>().ok())
+                    .is_some_and(|v| v < *min)
+            });
         if small {
             continue;
         }
@@ -48,7 +72,7 @@ pub fn image_links(html: &str, base: &str) -> Vec<ImageLink> {
         {
             out.push(ImageLink { thumbnail, target });
         }
-        if out.len() == 12 {
+        if out.len() == MAX_IMAGE_LINKS {
             break;
         }
     }
@@ -72,7 +96,7 @@ pub fn image_candidates(bytes: &[u8], content_type: Option<&str>, base: &str) ->
             .attr("height")
             .and_then(|v| v.parse::<u32>().ok())
             .unwrap_or(0);
-        if (w > 0 && w < 80) || (h > 0 && h < 60) {
+        if (w > 0 && w < MIN_WIDTH) || (h > 0 && h < MIN_HEIGHT) {
             continue;
         }
         let Some(url) = image
@@ -86,20 +110,24 @@ pub fn image_candidates(bytes: &[u8], content_type: Option<&str>, base: &str) ->
         }
     }
     candidates.sort_by_key(|(_, area)| std::cmp::Reverse(*area));
-    candidates.into_iter().take(3).map(|(url, _)| url).collect()
+    candidates
+        .into_iter()
+        .take(MAX_HTML_CANDIDATES)
+        .map(|(url, _)| url)
+        .collect()
 }
 
 fn decode(bytes: &[u8]) -> Option<DynamicImage> {
     let mut limits = image::Limits::default();
-    limits.max_image_width = Some(10000);
-    limits.max_image_height = Some(10000);
-    limits.max_alloc = Some(200 * 1024 * 1024);
+    limits.max_image_width = Some(MAX_IMAGE_SIDE);
+    limits.max_image_height = Some(MAX_IMAGE_SIDE);
+    limits.max_alloc = Some(MAX_DECODE_BYTES);
     let mut probe = ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
         .ok()?;
     probe.limits(limits.clone());
     let (width, height) = probe.into_dimensions().ok()?;
-    if u64::from(width) * u64::from(height) > 40_000_000 {
+    if u64::from(width) * u64::from(height) > MAX_IMAGE_PIXELS {
         return None;
     }
     let mut reader = ImageReader::new(Cursor::new(bytes))
@@ -111,7 +139,7 @@ fn decode(bytes: &[u8]) -> Option<DynamicImage> {
 
 /// 小さなアイコンを拡大しないため、取得した画像の実寸でも確かめる。
 pub fn eligible_thumbnail(bytes: &[u8]) -> bool {
-    decode(bytes).is_some_and(|im| im.width() >= 80 && im.height() >= 60)
+    decode(bytes).is_some_and(|im| im.width() >= MIN_WIDTH && im.height() >= MIN_HEIGHT)
 }
 
 /// 同じ写真の、縦横とも小さくない拡大版だけを許す。形式不明・壊れた画像は false。
@@ -119,12 +147,12 @@ pub fn is_larger_image(thumbnail: &[u8], candidate: &[u8]) -> bool {
     let (Some(a), Some(b)) = (decode(thumbnail), decode(candidate)) else {
         return false;
     };
-    if a.width() < 80
-        || a.height() < 60
+    if a.width() < MIN_WIDTH
+        || a.height() < MIN_HEIGHT
         || b.width() < a.width()
         || b.height() < a.height()
-        || u64::from(b.width()) * u64::from(b.height()) * 10
-            <= u64::from(a.width()) * u64::from(a.height()) * 11
+        || u64::from(b.width()) * u64::from(b.height()) * AREA_FACTOR_DENOMINATOR
+            <= u64::from(a.width()) * u64::from(a.height()) * AREA_FACTOR_NUMERATOR
         || ((f64::from(a.width()) / f64::from(a.height()))
             / (f64::from(b.width()) / f64::from(b.height()))
             - 1.0)
@@ -221,19 +249,21 @@ pub fn lead_images(html: &str, base: &str) -> LeadImages {
                 .chars()
                 .filter(|c| !c.is_whitespace())
                 .count()
-                >= 20
+                >= LEAD_PARAGRAPH_CHARS
         {
             in_body = true;
         }
         if name != "img" {
             continue;
         }
-        let small = [("width", 80), ("height", 60)].iter().any(|(attr, min)| {
-            element
-                .attr(attr)
-                .and_then(|v| v.parse::<u32>().ok())
-                .is_some_and(|v| v < *min)
-        });
+        let small = [("width", MIN_WIDTH), ("height", MIN_HEIGHT)]
+            .iter()
+            .any(|(attr, min)| {
+                element
+                    .attr(attr)
+                    .and_then(|v| v.parse::<u32>().ok())
+                    .is_some_and(|v| v < *min)
+            });
         if small {
             continue;
         }
@@ -243,14 +273,17 @@ pub fn lead_images(html: &str, base: &str) -> LeadImages {
         else {
             continue;
         };
-        if !in_body && out.lead.len() < 3 {
+        if !in_body && out.lead.len() < MAX_LEAD_IMAGES {
             if !out.lead.contains(&url) {
                 out.lead.push(url);
             }
-        } else if !out.lead.is_empty() && out.later.len() < 12 && !out.later.contains(&url) {
+        } else if !out.lead.is_empty()
+            && out.later.len() < MAX_LATER_IMAGES
+            && !out.later.contains(&url)
+        {
             out.later.push(url);
         }
-        if out.later.len() == 12 {
+        if out.later.len() == MAX_LATER_IMAGES {
             break;
         }
     }
@@ -307,10 +340,10 @@ pub fn is_same_picture(a: &[u8], b: &[u8]) -> bool {
     };
     let trimmed = |image: &DynamicImage| {
         let inner = trim_bars(image);
-        (inner.width() * 2 >= image.width()
-            && inner.height() * 2 >= image.height()
-            && inner.width() >= 80
-            && inner.height() >= 60)
+        (inner.width() * LETTERBOX_DIVISOR >= image.width()
+            && inner.height() * LETTERBOX_DIVISOR >= image.height()
+            && inner.width() >= MIN_WIDTH
+            && inner.height() >= MIN_HEIGHT)
             .then_some(inner)
     };
     let (Some(a), Some(b)) = (trimmed(&a), trimmed(&b)) else {

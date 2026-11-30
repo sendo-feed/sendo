@@ -240,7 +240,11 @@ function encodeUtf8(char: string): string {
   }
 }
 
-const DEFAULTS = { timeoutMs: 10_000, maxBytes: FIXED_VALUES.robotsBytes.value, maxRedirects: 5 };
+const DEFAULTS = {
+  timeoutMs: FIXED_VALUES.robotsFetchSeconds.value * 1000,
+  maxBytes: FIXED_VALUES.robotsBytes.value,
+  maxRedirects: FIXED_VALUES.robotsRedirectsCount.value,
+};
 
 /**
  * オリジンの robots.txt を取りにいく。例外は投げない（届かなければ unreachable）。

@@ -12,7 +12,7 @@ export const PAGE_IMAGE_LIMITS = {
   links: FIXED_VALUES.pageImageLinksCount.value,
   requests: FIXED_VALUES.pageImageRequestsCount.value,
   bytes: FIXED_VALUES.pageImageBytes.value,
-  resourceBytes: 5 * 1024 * 1024,
+  resourceBytes: FIXED_VALUES.pageLinkImageBytes.value,
   timeoutMs: FIXED_VALUES.pageImageSeconds.value * 1000,
 } as const;
 
@@ -124,6 +124,7 @@ export async function resolvePageImages(
         fetch: budget.resourceFetch,
         signal,
         maxBytes: Math.min(budget.remainingBytes(), PAGE_IMAGE_LIMITS.resourceBytes),
+        maxRedirects: FIXED_VALUES.pageLinkRedirectsCount.value,
         isAllowed: (target) => options.isAllowed(target, budget.fetch, signal),
       };
       const result = await fetchImageOrPage(target, opts);

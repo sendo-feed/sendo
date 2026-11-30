@@ -72,6 +72,10 @@ fn srcset(value: &str, base: &str) -> Vec<(String, f64, char)> {
     }
     out
 }
+/// `srcset` から選ぶ候補の上限（docs/decisions/content.md の 19）。幅（px）と倍率
+const MAX_SRCSET_WIDTH: f64 = 2560.0;
+const MAX_SRCSET_DENSITY: f64 = 3.0;
+
 fn best_srcset(value: &str, base: &str) -> Option<String> {
     let mut candidates = srcset(value, base);
     if candidates.is_empty() {
@@ -81,7 +85,11 @@ fn best_srcset(value: &str, base: &str) -> Option<String> {
         candidates.retain(|c| c.2 == 'w');
     }
     candidates.sort_by(|a, b| a.1.total_cmp(&b.1));
-    let limit = if candidates[0].2 == 'w' { 2560.0 } else { 3.0 };
+    let limit = if candidates[0].2 == 'w' {
+        MAX_SRCSET_WIDTH
+    } else {
+        MAX_SRCSET_DENSITY
+    };
     candidates
         .iter()
         .rev()

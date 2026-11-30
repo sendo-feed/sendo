@@ -1,3 +1,4 @@
+import { FIXED_VALUES } from "../platform/config-values";
 /**
  * 仕事の実行の記録に残す、失敗の種類（docs/decisions/system-status.md の 1）。
  *
@@ -12,7 +13,7 @@ export function errorKind(error: unknown): string {
 
 export const UNKNOWN_ERROR_KIND = "unknown";
 
-const ERROR_KIND_PATTERN = /^[A-Za-z0-9_.-]{1,64}$/;
+const ERROR_KIND_PATTERN = new RegExp(`^[A-Za-z0-9_.-]{1,${FIXED_VALUES.errorKindChars.value}}$`);
 
 function codeOf(value: unknown): string | undefined {
   if (typeof value !== "object" || value === null) return undefined;
