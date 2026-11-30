@@ -112,7 +112,9 @@ export function createNodePlatform(input: {
     syncUpdates: input.syncUpdates,
     db: input.db,
     heavyRead: input.heavyRead,
-    articleSearch: createSqliteArticleSearch(input.db),
+    articleSearch: createSqliteArticleSearch(input.db, {
+      dailyLimit: input.configValues.searchIndexPerDayCount,
+    }),
     jobs: input.jobs,
     content: createFileObjectStore(path.join(dataDirectory(input.env), "content")),
     fetch,

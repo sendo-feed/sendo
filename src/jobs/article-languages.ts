@@ -13,11 +13,7 @@ import { configureStorage, readStorageUsage } from "../db/storage";
 import { escapeHtml } from "../lib/html";
 import type { Platform } from "../platform";
 import { storageLimitBytes } from "../platform/resolve-config-values";
-import { LANGUAGE_ARTICLES_PER_JOB } from "./job";
 import { enqueueDecideTranslations } from "./translations";
-
-/** 1 つの仕事で判定する件数（docs/decisions/jobs.md の 4）。残りは次の仕事に引き継ぐ */
-export const LANGUAGE_BATCH_SIZE = 10;
 
 /**
  * 記事の言語を判定して保存する（docs/decisions/article-language.md の 5）。articleIds を渡したら、
@@ -32,11 +28,13 @@ export async function detectArticleLanguages(
   articleIds?: readonly string[],
 ): Promise<void> {
   const detector = platform.languageDetection;
+  // 1 つの仕事で判定する数（docs/decisions/jobs.md の 4）。残りは次の仕事に引き継ぐ
+  const batchSize = platform.configValues.languageDetectionPerJobCount;
   await configureStorage(platform.db, storageLimitBytes(platform.configValues));
   const pending = await findPendingArticleLanguages(
     platform.db,
     detector.pipelineRevision,
-    LANGUAGE_BATCH_SIZE + 1,
+    batchSize + 1,
     after,
     articleIds,
   );
@@ -44,7 +42,7 @@ export async function detectArticleLanguages(
   /** 判定を保存した記事（訳すかどうかを決める仕事を積む） */
   const stored: string[] = [];
   try {
-    for (const { articleId, source } of pending.slice(0, LANGUAGE_BATCH_SIZE)) {
+    for (const { articleId, source } of pending.slice(0, batchSize)) {
       const current = await getArticleLanguage(platform.db, articleId, source);
       if (current && current.pipelineRevision >= detector.pipelineRevision) continue;
       let html: string | null;
@@ -112,8 +110,8 @@ export async function detectArticleLanguages(
   }
   // 読めない本文が先頭にたまっても、カーソルを進めてほかの記事を処理する。
   // 容量不足では連続投入せず、定期実行で先頭から拾い直す。
-  const last = pending[LANGUAGE_BATCH_SIZE - 1];
-  if (!capacityBlocked && last && pending.length > LANGUAGE_BATCH_SIZE) {
+  const last = pending[batchSize - 1];
+  if (!capacityBlocked && last && pending.length > batchSize) {
     await platform.jobs.enqueue([
       {
         type: "detect-article-languages",
@@ -126,18 +124,18 @@ export async function detectArticleLanguages(
 
 /**
  * 記事の言語の判定を、その記事について積む（取り込んだとき、ページを抜き終えたとき。
- * docs/decisions/jobs.md の 13）。LANGUAGE_ARTICLES_PER_JOB 件ずつの仕事に分ける。積めなくても
+ * docs/decisions/jobs.md の 13）。platform.configValues.languageDetectionPerJobCount 件ずつの仕事に分ける。積めなくても
  * 呼んだ側の処理は失敗にしない（裏の仕事の区切りの定期実行が拾う）
  */
 export async function enqueueArticleLanguages(
-  platform: Pick<Platform, "jobs">,
+  platform: Pick<Platform, "jobs" | "configValues">,
   articleIds: readonly string[],
 ): Promise<void> {
   const jobs = [];
-  for (let i = 0; i < articleIds.length; i += LANGUAGE_ARTICLES_PER_JOB) {
+  for (let i = 0; i < articleIds.length; i += platform.configValues.languageDetectionPerJobCount) {
     jobs.push({
       type: "detect-article-languages" as const,
-      articleIds: articleIds.slice(i, i + LANGUAGE_ARTICLES_PER_JOB),
+      articleIds: articleIds.slice(i, i + platform.configValues.languageDetectionPerJobCount),
     });
   }
   if (jobs.length === 0) return;

@@ -27,6 +27,13 @@ const DEFAULTS = {
   storageEvictionPerJobCount: 100,
   storageMeasurementPerJobCount: 30,
   cleanUpRowsPerStatementCount: 500,
+  languageDetectionPerJobCount: 10,
+  articleAnalysisPerJobCount: 100,
+  analysisBackfillPerJobCount: 100,
+  analysisBackfillScanPerJobCount: 1000,
+  analysisRepickPerScheduleCount: 1000,
+  searchIndexPerJobCount: 10,
+  searchIndexPerDayCount: 1500,
 };
 
 describe("設定できる数の値", () => {

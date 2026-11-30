@@ -3,8 +3,7 @@ import { type Database, getRow } from "../../db";
 import { inboxConditions, inboxOrder, inboxPage, inboxSelection } from "../../db/inbox";
 import { articleSearchDocuments, articles, userArticles } from "../../db/schema";
 import type { ArticleSearch, SearchInput } from "..";
-
-const DAILY_INDEX_LIMIT = 1500;
+import { FIXED_VALUES } from "../config-values";
 
 const revision = sql`case
   when p.status = 'extracted' and p.html is not null then 'page:' || p.attempted_at
@@ -12,7 +11,15 @@ const revision = sql`case
   else 'metadata'
 end`;
 
-export function createSqliteArticleSearch(db: Database): ArticleSearch {
+/**
+ * @param options.dailyLimit UTC の 1 日に索引する記事の数の上限（設定できる値の searchIndexPerDayCount。
+ *   docs/decisions/article-search.md の 3）
+ */
+export function createSqliteArticleSearch(
+  db: Database,
+  options: { dailyLimit: number },
+): ArticleSearch {
+  const dailyLimit = options.dailyLimit;
   return {
     async pending(limit) {
       const state = await getRow<{ after: string | null; done: number; writes: number }>(
@@ -23,7 +30,7 @@ export function createSqliteArticleSearch(db: Database): ArticleSearch {
         from article_search_state where id = 1
       `,
       );
-      if (!state || state.writes >= DAILY_INDEX_LIMIT) return [];
+      if (!state || state.writes >= dailyLimit) return [];
       if (!state.done) {
         // 先に候補を置いてから進める。途中で落ちたら同じ範囲を再送できる。
         const rows = await db.all<{ id: string }>(sql`
@@ -87,10 +94,10 @@ export function createSqliteArticleSearch(db: Database): ArticleSearch {
         ) and (
           select bytes + ${input.bytes} - coalesce(
             (select bytes from article_search_documents where article_id = ${input.articleId}), 0
-          ) <= limit_bytes * 0.8
+          ) <= limit_bytes * ${FIXED_VALUES.searchIndexStorageRatio.value}
           from storage_usage where id = 1
         ) and (
-          select day != unixepoch() / 86400 or writes < ${DAILY_INDEX_LIMIT}
+          select day != unixepoch() / 86400 or writes < ${dailyLimit}
           from article_search_state where id = 1
         )
         on conflict (article_id) do update set
@@ -108,7 +115,7 @@ export function createSqliteArticleSearch(db: Database): ArticleSearch {
       const text = sql`coalesce(${doc.content}, ${metadata})`;
       const offset = sql`instr(lower(${text}), lower(${term}))`;
       const fragment = sql<string>`substr(${text}, max(1, ${offset} - 32), 160)`;
-      const longEnough = [...term].length >= 3;
+      const longEnough = [...term].length >= FIXED_VALUES.searchTermLowestChars.value;
       const match = sql`article_search_fts match ${`"${term.replaceAll('"', '""')}"`}`;
       const found = longEnough
         ? or(

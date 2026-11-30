@@ -211,7 +211,10 @@ export function createTestPlatform(overrides: Partial<Platform> = {}) {
     syncUpdates: unusedSyncUpdates,
     db,
     heavyRead: inThreadHeavyRead(db),
-    articleSearch: createSqliteArticleSearch(db),
+    // 本番と同じく、求めた値で索引を作る（platform/node/index.ts）
+    articleSearch: createSqliteArticleSearch(db, {
+      dailyLimit: (overrides.configValues ?? defaultConfigValues()).searchIndexPerDayCount,
+    }),
     jobs: {
       running: () => [],
       async enqueueDueDiscordFetches() {

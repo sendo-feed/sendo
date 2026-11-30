@@ -7,6 +7,7 @@ import { runJob } from "../../src/jobs";
 import type { Job } from "../../src/jobs/job";
 import { runScheduled } from "../../src/jobs/schedule";
 import type { Platform } from "../../src/platform";
+import { defaultConfigValues } from "../../src/platform/resolve-config-values";
 import { testDb } from "../db";
 import {
   createTestPlatform,
@@ -137,6 +138,30 @@ describe("遡及", () => {
     // 終わったら、定期実行は積まない
     await runScheduled(platform, SLOT);
     expect(enqueued.filter((job) => job.type === "backfill-article-analyses")).toEqual([]);
+  });
+
+  it("解析する数（ANALYSIS_BACKFILL_PER_JOB_COUNT）とたどる数（ANALYSIS_BACKFILL_SCAN_PER_JOB_COUNT）を 1 にすると、1 つの仕事で 1 件ずつ進み、最後までたどる", async () => {
+    for (const values of [
+      { analysisBackfillPerJobCount: 1 },
+      { analysisBackfillScanPerJobCount: 1 },
+    ]) {
+      await testDb.exec("DELETE FROM feeds");
+      await testDb.exec("DELETE FROM article_analysis_backfill");
+      const articleAnalysis = fakeArticleAnalysis();
+      const { platform, enqueued } = createTestPlatform({
+        articleAnalysis,
+        configValues: defaultConfigValues(values),
+      });
+      await seed(platform, 3);
+
+      await runJob(platform, BACKFILL);
+      expect(articleAnalysis.analyze, JSON.stringify(values)).toHaveBeenCalledTimes(1);
+      expect(enqueued, JSON.stringify(values)).toEqual([BACKFILL]);
+      // 続きの仕事で残りを 1 件ずつ解析し、たどり終えたら止まる
+      await runQueued(platform, enqueued, "backfill-article-analyses");
+      expect(articleAnalysis.analyze, JSON.stringify(values)).toHaveBeenCalledTimes(3);
+      expect(await readBackfill(platform.db)).toMatchObject({ finished: true });
+    }
   });
 
   it("解析済みの記事は飛ばして 100 件に数えず、たどるのは 1 つの仕事で 1,000 件まで", async () => {
@@ -396,6 +421,24 @@ describe("拾い直し", () => {
       [...(repick[0]?.type === "analyze-articles" ? repick[0].articleIds : [])].sort(),
     ).toEqual([hour, recorded, noUrl].sort());
     expect(young).not.toBe("");
+  });
+
+  it("拾い直しの数（ANALYSIS_REPICK_PER_SCHEDULE_COUNT）を 1 にすると、1 回の区切りで拾うのは 1 件だけ", async () => {
+    const articleAnalysis = fakeArticleAnalysis();
+    const { platform, enqueued } = createTestPlatform({
+      articleAnalysis,
+      configValues: defaultConfigValues({ analysisRepickPerScheduleCount: 1 }),
+    });
+    await seed(platform, 3, { ageMs: 60_000, prefix: "n" });
+    await testDb.exec(
+      "INSERT INTO article_analysis_backfill (id, candidate_revision, embedding_revision, finished) VALUES (1, 1, 1, 1)",
+    );
+
+    await runScheduled(platform, SLOT);
+    const repick = enqueued.filter((job) => job.type === "analyze-articles");
+    expect(
+      repick.flatMap((job) => (job.type === "analyze-articles" ? job.articleIds : [])),
+    ).toHaveLength(1);
   });
 
   it("1 時間と 1 日の境目の前後で、拾うかどうかが分かれる。Discord の投稿は 1 時間を待たずに拾う", async () => {
