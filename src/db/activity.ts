@@ -1,11 +1,12 @@
 import { and, desc, eq, gte, lt, sql } from "drizzle-orm";
+import { FIXED_VALUES } from "../platform/config-values";
 import type { Database } from ".";
 import { articleActivity } from "./schema";
 
-export const ACTIVITY_BATCH_LIMIT = 50;
-export const ACTIVITY_RETENTION_MS = 90 * 24 * 60 * 60 * 1000;
-const ACTIVITY_USER_LIMIT = 20_000;
-const MAX_FUTURE_OFFSET_MS = 5 * 60 * 1000;
+export const ACTIVITY_BATCH_LIMIT = FIXED_VALUES.activityBatchCount.value;
+export const ACTIVITY_RETENTION_MS = FIXED_VALUES.activityRetentionDays.value * 24 * 60 * 60 * 1000;
+const ACTIVITY_USER_LIMIT = FIXED_VALUES.activityPerUserCount.value;
+const MAX_FUTURE_OFFSET_MS = FIXED_VALUES.activityFutureOffsetMinutes.value * 60 * 1000;
 
 export type ArticleOpen = { id: string; articleId: string; occurredAt: Date };
 export type ActivityCursor = { at: number; id: string };

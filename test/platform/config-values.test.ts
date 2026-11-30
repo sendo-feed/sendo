@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { CONFIG_VALUES } from "../../src/platform/config-values";
+import { MAX_BOUND_PARAMETERS, RESERVED_PARAMETERS } from "../../src/db/chunk";
+import { CONFIG_VALUES, FIXED_VALUES } from "../../src/platform/config-values";
 import { ConfigValuesError, readConfigValues } from "../../src/platform/node";
 import {
   fetchIntervalMs,
@@ -177,5 +178,12 @@ describe("設定できる数の値", () => {
     warn.mockClear();
     readConfigValues({ ARTICLE_RETENTION_DAYS: " " });
     expect(warn).not.toHaveBeenCalled();
+  });
+
+  it("既読にする記事と購読の ID の上限は、1 つの文の変数の数に収まる", () => {
+    // IN 句に 1 件 1 変数で並べるので、ほかの条件の分を残した数を超えられない（db/chunk.ts）
+    expect(FIXED_VALUES.markReadIdsCount.value).toBeLessThanOrEqual(
+      MAX_BOUND_PARAMETERS - RESERVED_PARAMETERS,
+    );
   });
 });

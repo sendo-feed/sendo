@@ -3,11 +3,12 @@
  * サニタイズした本文の HTML を、行に入れる（置き場には置かない）。
  */
 import { eq, sql } from "drizzle-orm";
+import { FIXED_VALUES } from "../platform/config-values";
 import type { Database } from ".";
 import { type PageContent, pageContents } from "./schema";
 
 /** 抜けなかった記事を、開いたときに取りにいき直すまで待つ時間（決定の 14） */
-export const PAGE_CONTENT_RETRY_MS = 24 * 60 * 60 * 1000;
+export const PAGE_CONTENT_RETRY_MS = FIXED_VALUES.pageContentRetryDays.value * 24 * 60 * 60 * 1000;
 
 export async function getPageContent(
   db: Database,

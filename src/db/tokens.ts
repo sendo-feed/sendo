@@ -1,5 +1,6 @@
 import { and, desc, eq } from "drizzle-orm";
 import { randomBase64Url, sha256Hex } from "../lib/crypto";
+import { FIXED_VALUES } from "../platform/config-values";
 import type { Database } from ".";
 import { type AccessToken, accessTokens, type User, users } from "./schema";
 
@@ -10,7 +11,7 @@ import { type AccessToken, accessTokens, type User, users } from "./schema";
 export const TOKEN_PREFIX = "sendo_";
 
 /** トークンの乱数の部分の長さ（バイト） */
-const TOKEN_BYTES = 32;
+const TOKEN_BYTES = FIXED_VALUES.accessTokenBytes.value;
 
 /** 最後に使った時刻を書き直す間隔。毎回書くと、読むだけの API でも DB に書き込みが起きる */
 const TOUCH_INTERVAL_MS = 60 * 60 * 1000;

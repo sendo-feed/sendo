@@ -1,5 +1,6 @@
 import { and, desc, eq, exists, gt, isNull, lte, max, not, type SQL, sql } from "drizzle-orm";
 import { randomBase64Url } from "../lib/crypto";
+import { FIXED_VALUES } from "../platform/config-values";
 import { type Database, getRow } from ".";
 import {
   type OAuthCode,
@@ -33,22 +34,22 @@ export const OAUTH_REFRESH_TOKEN_PREFIX = "sendo_rt_";
 /** 認可コードの期限（OAuth 2.1 は 10 分以内を勧める） */
 export const CODE_TTL_MS = 5 * 60 * 1000;
 /** アクセストークンの期限（決定の 7） */
-export const ACCESS_TOKEN_TTL_MS = 60 * 60 * 1000;
+export const ACCESS_TOKEN_TTL_MS = FIXED_VALUES.oauthAccessTokenMinutes.value * 60 * 1000;
 /** リフレッシュトークンの期限。作り直すたびに、そこから 30 日 */
-export const REFRESH_TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+export const REFRESH_TOKEN_TTL_MS = FIXED_VALUES.oauthRefreshTokenDays.value * 24 * 60 * 60 * 1000;
 /**
  * 作ったばかりの許可を「使える」とみなす時間。認可コードの期限に、コードを換える処理の途中で
  * 期限をまたいでも掃除で消されないよう、余裕を足す
  */
 const NEW_GRANT_MS = CODE_TTL_MS + 60 * 1000;
 /** 動的登録したまま、一度も許可されていないクライアントを残す時間 */
-const UNUSED_CLIENT_TTL_MS = 24 * 60 * 60 * 1000;
+const UNUSED_CLIENT_TTL_MS = FIXED_VALUES.oauthUnusedClientDays.value * 24 * 60 * 60 * 1000;
 
 /**
  * 一度も許可されていないクライアントを、いくつまで置けるか（docs/decisions/mcp.md の 5）。
  * 動的登録は、ログインせずに DB に書き込める入口なので、数に上限を置いて容量と書き込みを守る
  */
-export const MAX_PENDING_CLIENTS = 100;
+export const MAX_PENDING_CLIENTS = FIXED_VALUES.oauthPendingClientsCount.value;
 
 /** コードとトークンの乱数の部分の長さ（バイト） */
 const SECRET_BYTES = 32;

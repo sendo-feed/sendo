@@ -2,6 +2,7 @@ import { createRoute, OpenAPIHono, z } from "@hono/zod-openapi";
 import { bodyLimit } from "hono/body-limit";
 import { applySettings, DEVICE_TYPES, listSettings, SETTING_LIMITS } from "../db/settings";
 import type { Platform } from "../platform";
+import { FIXED_VALUES } from "../platform/config-values";
 import type { AuthVariables } from "./auth";
 import { defaultHook } from "./hook";
 import { ErrorSchema, errorBody, SettingValueSchema } from "./schemas";
@@ -12,7 +13,7 @@ import { ErrorSchema, errorBody, SettingValueSchema } from "./schemas";
  */
 
 /** リクエストの本文の大きさの上限 */
-const MAX_BODY_BYTES = 1024 * 1024;
+const MAX_BODY_BYTES = FIXED_VALUES.settingRequestBytes.value;
 
 const DeviceTypeParamSchema = z.object({
   deviceType: z.enum(DEVICE_TYPES).openapi({
@@ -22,7 +23,9 @@ const DeviceTypeParamSchema = z.object({
 });
 
 /** `<クライアント>.<残り>`。クライアントは英小文字で始まる英小文字・数字・ハイフン、残りは空白を除く印字できる ASCII */
-const NAME_PATTERN = /^[a-z][a-z0-9-]{0,31}\.[\x21-\x7e]+$/;
+const NAME_PATTERN = new RegExp(
+  `^[a-z][a-z0-9-]{0,${FIXED_VALUES.settingClientChars.value - 1}}\\.[\\x21-\\x7e]+$`,
+);
 
 const SettingNameSchema = z
   .string()

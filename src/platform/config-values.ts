@@ -769,6 +769,12 @@ export const FIXED_VALUES = {
     unit: "minutes",
     decision: { file: "system-status.md", item: "3" },
   },
+  /** 管理者の画面に返す、今の状態を使い回す長さ */
+  systemStatusReuseSeconds: {
+    value: 15,
+    unit: "seconds",
+    decision: { file: "system-status.md", item: "6" },
+  },
   // 記事の翻訳（docs/decisions/translation.md）
   /** 取り込んでから、ページの本文の判定を待つ長さ */
   translationDecideWaitMinutes: {
@@ -871,6 +877,141 @@ export const FIXED_VALUES = {
     value: 10,
     unit: "minutes",
     decision: { file: "translation.md", item: "9" },
+  },
+  // 差分同期（docs/decisions/sync.md）
+  initialSyncDays: { value: 30, unit: "days", decision: { file: "sync.md", item: "4" } },
+  syncNotifyCoalesceSeconds: {
+    value: 1,
+    unit: "seconds",
+    decision: { file: "sync.md", item: "9" },
+  },
+  // クライアントの設定（docs/decisions/settings.md）
+  deletedSettingRetentionDays: {
+    value: 30,
+    unit: "days",
+    decision: { file: "settings.md", item: "3" },
+  },
+  settingNameChars: { value: 128, unit: "chars", decision: { file: "settings.md", item: "6" } },
+  settingClientChars: { value: 32, unit: "chars", decision: { file: "settings.md", item: "6" } },
+  settingValueBytes: { value: 8192, unit: "bytes", decision: { file: "settings.md", item: "6" } },
+  settingValueDepthCount: {
+    value: 16,
+    unit: "count",
+    decision: { file: "settings.md", item: "6" },
+  },
+  settingRequestItemsCount: {
+    value: 100,
+    unit: "count",
+    decision: { file: "settings.md", item: "6" },
+  },
+  settingRequestBytes: {
+    value: 1048576,
+    unit: "bytes",
+    decision: { file: "settings.md", item: "6" },
+  },
+  settingItemsCount: { value: 1000, unit: "count", decision: { file: "settings.md", item: "6" } },
+  settingTotalBytes: { value: 262144, unit: "bytes", decision: { file: "settings.md", item: "6" } },
+  // あとで読むページ（docs/decisions/saved.md）
+  savedPageActiveCount: { value: 2000, unit: "count", decision: { file: "saved.md", item: "5" } },
+  savedPageTotalCount: { value: 4000, unit: "count", decision: { file: "saved.md", item: "5" } },
+  savedPageRemovalRetentionDays: {
+    value: 30,
+    unit: "days",
+    decision: { file: "saved.md", item: "5" },
+  },
+  // 記事を開いた履歴（docs/decisions/activity.md）
+  activityBatchCount: { value: 50, unit: "count", decision: { file: "activity.md", item: "1" } },
+  activityRetentionDays: { value: 90, unit: "days", decision: { file: "activity.md", item: "3" } },
+  activityFutureOffsetMinutes: {
+    value: 5,
+    unit: "minutes",
+    decision: { file: "activity.md", item: "3" },
+  },
+  activityPerUserCount: {
+    value: 20000,
+    unit: "count",
+    decision: { file: "activity.md", item: "3" },
+  },
+  // ワークスペース（docs/decisions/workspaces.md）
+  workspaceNameChars: { value: 200, unit: "chars", decision: { file: "workspaces.md", item: "4" } },
+  markReadIdsCount: { value: 90, unit: "count", decision: { file: "workspaces.md", item: "6" } },
+  // MCP サーバー（docs/decisions/mcp.md）
+  oauthUnusedClientDays: { value: 1, unit: "days", decision: { file: "mcp.md", item: "5" } },
+  oauthPendingClientsCount: { value: 100, unit: "count", decision: { file: "mcp.md", item: "5" } },
+  oauthAccessTokenMinutes: { value: 60, unit: "minutes", decision: { file: "mcp.md", item: "7" } },
+  oauthRefreshTokenDays: { value: 30, unit: "days", decision: { file: "mcp.md", item: "7" } },
+  folderNameChars: { value: 200, unit: "chars", decision: { file: "mcp.md", item: "9" } },
+  mcpMoveIdsCount: { value: 90, unit: "count", decision: { file: "mcp.md", item: "10" } },
+  // ユーザーと認証（docs/decisions/accounts.md）
+  accessTokenBytes: { value: 32, unit: "bytes", decision: { file: "accounts.md", item: "7" } },
+  // 記事の本文（docs/decisions/content.md）
+  contentBytes: { value: 262144, unit: "bytes", decision: { file: "content.md", item: "2" } },
+  contentNoteGraceMinutes: {
+    value: 60,
+    unit: "minutes",
+    decision: { file: "content.md", item: "4" },
+  },
+  pageFetchBytes: { value: 3145728, unit: "bytes", decision: { file: "content.md", item: "12" } },
+  pageFetchSeconds: { value: 10, unit: "seconds", decision: { file: "content.md", item: "12" } },
+  pageContentRetryDays: { value: 1, unit: "days", decision: { file: "content.md", item: "14" } },
+  sameHostIntervalSeconds: {
+    value: 1,
+    unit: "seconds",
+    decision: { file: "content.md", item: "17" },
+  },
+  robotsReuseHours: { value: 24, unit: "hours", decision: { file: "content.md", item: "18" } },
+  robotsUnreachableReuseMinutes: {
+    value: 10,
+    unit: "minutes",
+    decision: { file: "content.md", item: "18" },
+  },
+  robotsOriginsCount: { value: 1000, unit: "count", decision: { file: "content.md", item: "18" } },
+  robotsBytes: { value: 512000, unit: "bytes", decision: { file: "content.md", item: "18" } },
+  robotsMatchStepsCount: {
+    value: 2000000,
+    unit: "times",
+    decision: { file: "content.md", item: "18" },
+  },
+  pageTextLowestChars: { value: 100, unit: "chars", decision: { file: "content.md", item: "19" } },
+  pageImageLinksCount: { value: 12, unit: "count", decision: { file: "content.md", item: "20" } },
+  pageImageRequestsCount: {
+    value: 36,
+    unit: "times",
+    decision: { file: "content.md", item: "20" },
+  },
+  pageImageBytes: { value: 26214400, unit: "bytes", decision: { file: "content.md", item: "20" } },
+  pageImageSeconds: { value: 45, unit: "seconds", decision: { file: "content.md", item: "20" } },
+  imgurPostsCount: { value: 12, unit: "count", decision: { file: "content.md", item: "22" } },
+  // 画像の中継とサムネイル（docs/decisions/images.md）
+  imageSignatureBytes: { value: 16, unit: "bytes", decision: { file: "images.md", item: "2" } },
+  imageKeyBytes: { value: 32, unit: "bytes", decision: { file: "images.md", item: "2" } },
+  imageFetchSeconds: { value: 15, unit: "seconds", decision: { file: "images.md", item: "3" } },
+  imageFetchBytes: { value: 10485760, unit: "bytes", decision: { file: "images.md", item: "3" } },
+  imageFetchRedirectsCount: { value: 5, unit: "times", decision: { file: "images.md", item: "3" } },
+  imageCacheDays: { value: 30, unit: "days", decision: { file: "images.md", item: "6" } },
+  imageUrlChars: { value: 2000, unit: "chars", decision: { file: "images.md", item: "7" } },
+  iconCheckIntervalDays: { value: 30, unit: "days", decision: { file: "images.md", item: "8" } },
+  // フィードの移転先候補（docs/decisions/feed-relocation.md）
+  relocationPageBytes: {
+    value: 524288,
+    unit: "bytes",
+    decision: { file: "feed-relocation.md", item: "2" },
+  },
+  relocationTriesCount: {
+    value: 3,
+    unit: "count",
+    decision: { file: "feed-relocation.md", item: "2" },
+  },
+  relocationSeconds: {
+    value: 5,
+    unit: "seconds",
+    decision: { file: "feed-relocation.md", item: "2" },
+  },
+  // Discord チャンネルの購読（docs/decisions/discord.md）
+  discordInitialMessagesCount: {
+    value: 20,
+    unit: "count",
+    decision: { file: "discord.md", item: "3" },
   },
 } as const satisfies Record<string, FixedValueDefinition>;
 

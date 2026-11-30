@@ -10,14 +10,15 @@
  */
 import { decodeHTML } from "entities";
 import { parseAttributes, tokenizeHtml } from "../lib/html";
+import { FIXED_VALUES } from "../platform/config-values";
 import { FetchPageError, fetchPage } from "./fetch-page";
 import type { PageFetchBudget } from "./page-images";
 
 /** 記事 1 件で取る投稿のページの数 */
-export const IMGUR_POST_LIMIT = 12;
+export const IMGUR_POST_LIMIT = FIXED_VALUES.imgurPostsCount.value;
 
 /** 投稿のページの大きさの上限（記事のページと同じ。決定の 12） */
-const POST_PAGE_MAX_BYTES = 3 * 1024 * 1024;
+const POST_PAGE_MAX_BYTES = FIXED_VALUES.pageFetchBytes.value;
 
 const OG_IMAGE_PATH = /^\/[A-Za-z0-9]+\.(?:jpe?g|png|gif|webp|avif)$/i;
 const TWITTER_IMAGE_PATH = /^\/[A-Za-z0-9]+h\.jpg$/;

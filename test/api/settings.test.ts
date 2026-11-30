@@ -276,6 +276,11 @@ describe("設定の入力の確かめ", () => {
     ["名前に空白", "mobile", { put: [{ name: "reader.a b", value: 1 }] }],
     ["名前に ASCII でない文字", "mobile", { put: [{ name: "reader.テーマ", value: 1 }] }],
     ["名前が長い", "mobile", { put: [{ name: `reader.${"a".repeat(122)}`, value: 1 }] }],
+    [
+      "名前のクライアントが 33 文字",
+      "mobile",
+      { put: [{ name: `${"a".repeat(33)}.x`, value: 1 }] },
+    ],
     ["消す名前の形が違う", "mobile", { remove: ["theme"] }],
     ["値がない", "mobile", { put: [{ name: "reader.a" }] }],
     ["同じ名前が 2 度", "mobile", { put: [{ name: "reader.a", value: 1 }], remove: ["reader.a"] }],
@@ -322,6 +327,13 @@ describe("設定の入力の確かめ", () => {
     expect(res.status).toBe(400);
     expect(((await res.json()) as { error: { code: string } }).error.code).toBe("invalid_request");
     expect(await list("mobile")).toEqual([]);
+  });
+
+  it("名前のクライアントがちょうど 32 文字なら通る", async () => {
+    const { patch, list } = await setUp();
+    const res = await patch("mobile", { put: [{ name: `${"a".repeat(32)}.x`, value: 1 }] });
+    expect(res.status).toBe(204);
+    expect(await list("mobile")).toHaveLength(1);
   });
 
   it("上限ちょうどの名前・値・入れ子・項目の数は通る", async () => {

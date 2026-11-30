@@ -2,6 +2,7 @@ import { createRoute, OpenAPIHono, z } from "@hono/zod-openapi";
 import { imageSigner } from "../db/secrets";
 import { FetchImageError, fetchImage } from "../fetcher/fetch-image";
 import type { Platform } from "../platform";
+import { FIXED_VALUES } from "../platform/config-values";
 import type { AuthVariables } from "./auth";
 import { defaultHook } from "./hook";
 import { ErrorSchema, errorBody } from "./schemas";
@@ -12,7 +13,7 @@ import { ErrorSchema, errorBody } from "./schemas";
  */
 
 /** 画像の応答をキャッシュしてよい期間（秒）。URL が同じなら、中身も同じとみなす */
-const MAX_AGE_SECONDS = 30 * 24 * 60 * 60;
+const MAX_AGE_SECONDS = FIXED_VALUES.imageCacheDays.value * 24 * 60 * 60;
 
 /**
  * 画像の応答に付けるヘッダー。配信元の応答のヘッダーは写さない。

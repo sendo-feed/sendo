@@ -1,4 +1,5 @@
 import { readLimited, TooLargeError } from "../lib/read-limited";
+import { FIXED_VALUES } from "../platform/config-values";
 import { USER_AGENT } from "./fetch-feed";
 import type { RobotsDenial } from "./robots";
 import { toFetchableUrl, UrlNotAllowedError } from "./url-guard";
@@ -59,7 +60,11 @@ export class FetchPageError extends Error {
 }
 
 /** 大きさと時間の上限（決定の 12） */
-const DEFAULTS = { timeoutMs: 10_000, maxBytes: 3 * 1024 * 1024, maxRedirects: 5 };
+const DEFAULTS = {
+  timeoutMs: FIXED_VALUES.pageFetchSeconds.value * 1000,
+  maxBytes: FIXED_VALUES.pageFetchBytes.value,
+  maxRedirects: 5,
+};
 
 const HTML_TYPES = new Set(["text/html", "application/xhtml+xml"]);
 

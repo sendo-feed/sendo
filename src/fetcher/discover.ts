@@ -1,5 +1,6 @@
 import { decodeHTMLAttribute } from "entities";
 import { parseAttributes, tokenizeHtml } from "../lib/html";
+import { FIXED_VALUES } from "../platform/config-values";
 import {
   type FetchedFeedPage,
   FetchFeedError,
@@ -38,12 +39,12 @@ const FEED_TYPES = new Set([
 // type="application/json"> をどのページにも置くので、フィードでない候補が混ざる
 
 /** HTML のうち、<link> を探す範囲。<link> はふつう <head> にあるので、先頭だけで足りる */
-export const MAX_FEED_LINK_PAGE_BYTES = 512 * 1024;
+export const MAX_FEED_LINK_PAGE_BYTES = FIXED_VALUES.relocationPageBytes.value;
 /** 1 つのタグとして読む長さの上限 */
 const MAX_TAG_LENGTH = 4096;
 /** 候補を確かめる数の上限。外部への取得の回数を抑える */
-const MAX_TRIES = 3;
-const RELOCATION_TIMEOUT_MS = 5_000;
+const MAX_TRIES = FIXED_VALUES.relocationTriesCount.value;
+const RELOCATION_TIMEOUT_MS = FIXED_VALUES.relocationSeconds.value * 1000;
 const MAX_RELOCATION_URL_LENGTH = 2048;
 
 /**

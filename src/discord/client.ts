@@ -3,6 +3,7 @@ import { FetchFeedError, parseRetryAfter } from "../fetcher/fetch-feed";
 import { toFetchableUrl } from "../fetcher/url-guard";
 import { readLimited } from "../lib/read-limited";
 import type { DiscordConfig } from "../platform";
+import { FIXED_VALUES } from "../platform/config-values";
 
 const DISCORD_API = "https://discord.com/api/v10";
 const DISCORD_EPOCH_MS = Date.UTC(2015, 0, 1);
@@ -62,7 +63,7 @@ const Message = z.object({
 
 export const DISCORD_PAGE_SIZE = 30;
 /** 購読したときに取り込む、直近の投稿の数（docs/decisions/discord.md の 3） */
-export const DISCORD_INITIAL_MESSAGES = 20;
+export const DISCORD_INITIAL_MESSAGES = FIXED_VALUES.discordInitialMessagesCount.value;
 /** まだ 1 回も取得していないフィードの取得位置。どのメッセージ ID よりも小さい */
 export const DISCORD_CURSOR_START = "0";
 

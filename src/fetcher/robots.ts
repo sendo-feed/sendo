@@ -8,6 +8,7 @@
  * - RobotsCache：オリジンごとの結果を、プロセスのメモリに置く
  */
 import { readPrefix } from "../lib/read-limited";
+import { FIXED_VALUES } from "../platform/config-values";
 import { USER_AGENT } from "./fetch-feed";
 import { toFetchableUrl, UrlNotAllowedError } from "./url-guard";
 
@@ -95,7 +96,7 @@ function agentToken(value: string): string | null {
  * 極端な組み合わせで、プロセスを長く止めないようにする（照合は同期の処理で、途中で止められない）。
  * ふつうの robots.txt（規則が数百、URL が数百文字）なら、この 1 割にも届かない
  */
-export const MAX_MATCH_STEPS = 2_000_000;
+export const MAX_MATCH_STEPS = FIXED_VALUES.robotsMatchStepsCount.value;
 
 class TooComplexError extends Error {}
 
@@ -239,7 +240,7 @@ function encodeUtf8(char: string): string {
   }
 }
 
-const DEFAULTS = { timeoutMs: 10_000, maxBytes: 500 * 1024, maxRedirects: 5 };
+const DEFAULTS = { timeoutMs: 10_000, maxBytes: FIXED_VALUES.robotsBytes.value, maxRedirects: 5 };
 
 /**
  * オリジンの robots.txt を取りにいく。例外は投げない（届かなければ unreachable）。
@@ -302,13 +303,14 @@ export async function fetchRobotsTxt(
 }
 
 /** 読めた結果と、ないという結果を置く時間（RFC 9309 の 2.4。24 時間まで） */
-export const ROBOTS_TTL_MS = 24 * 60 * 60 * 1000;
+export const ROBOTS_TTL_MS = FIXED_VALUES.robotsReuseHours.value * 60 * 60 * 1000;
 
 /** 届かなかった結果を置く時間。同じサイトの記事が続くときに、取りにいき直さないための短い間 */
-export const ROBOTS_UNREACHABLE_TTL_MS = 10 * 60 * 1000;
+export const ROBOTS_UNREACHABLE_TTL_MS =
+  FIXED_VALUES.robotsUnreachableReuseMinutes.value * 60 * 1000;
 
 /** 置くオリジンの数。超えたら、古く置いたものから捨てる */
-export const ROBOTS_MAX_ENTRIES = 1000;
+export const ROBOTS_MAX_ENTRIES = FIXED_VALUES.robotsOriginsCount.value;
 
 type CacheEntry = { result: RobotsTxt; expiresAt: number };
 

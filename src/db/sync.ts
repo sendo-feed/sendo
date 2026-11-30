@@ -16,6 +16,7 @@ import {
   sql,
 } from "drizzle-orm";
 import { alias } from "drizzle-orm/sqlite-core";
+import { FIXED_VALUES } from "../platform/config-values";
 import { type Database, getRow } from ".";
 import { type ArticleTag, readArticleTagHorizon } from "./article-tags";
 import { type ActiveBell, readBellHorizon } from "./bells";
@@ -114,7 +115,7 @@ export const SYNC_LIMITS = {
 } as const;
 
 /** 最初の同期で送る、既読の記事の範囲（受信箱に入ってからの日数） */
-export const INITIAL_SYNC_DAYS = 30;
+export const INITIAL_SYNC_DAYS = FIXED_VALUES.initialSyncDays.value;
 
 /**
  * 同期で返す記事。受信箱の行か、受信箱から消えた記録（docs/decisions/sync.md の 3）。
