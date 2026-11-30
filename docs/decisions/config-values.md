@@ -7,7 +7,7 @@
 
 ## 決定
 
-1. **環境変数で変えられる値は、次の表のとおりにする。** 範囲は両端を含む。刻みのない値は 1 刻み。どの値も、空なら既定で、形が正しくないか範囲の外なら起動を止める（[コンテナ版](container.md)の 11）。
+1. **環境変数で変えられる値は、次の表のとおりにする。** 範囲は両端を含む。刻みのない値は 1 刻み。どの値も、空なら既定で、形が正しくないか範囲の外なら起動を止める（[コンテナ版](container.md)の 11）。前からある数の環境変数（`FETCH_INTERVAL_MINUTES`、`STORAGE_LIMIT_MIB`、`JOB_RUN_RETENTION_DAYS`、`SYSTEM_SAMPLE_RETENTION_DAYS`、`TRANSLATION_LONG_THRESHOLD_CHARS`）も、この表に含め、同じ決まりで扱う。
 
    **取得と定期実行**
 
