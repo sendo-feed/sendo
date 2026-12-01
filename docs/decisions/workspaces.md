@@ -1,7 +1,7 @@
 # ワークスペース
 
 - 状態：提案中
-- 関連：[ユーザーと認証](accounts.md)、[差分同期](sync.md)、[あとで読むページ](saved.md)、[MCP サーバー](mcp.md)
+- 関連：[ユーザーと認証](accounts.md)、[差分同期](sync.md)、[あとで読むページ](saved.md)、[MCP サーバー](mcp.md)、[記事の閲覧の記録](activity.md)（8 の集計をワークスペースで絞る）
 
 ## 決定
 
