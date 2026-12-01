@@ -760,6 +760,9 @@ export const articleSearchPending = sqliteTable(
   },
   (t) => [
     index("article_search_pending_order_idx").on(t.retryAt, sql`${t.queuedAt} desc`, t.articleId),
+    // 拾う順（新しい記事の待ちは積んだ時刻の古い順、遡及の待ちは記事の ID の順）で読み、件数で止める
+    // （docs/decisions/article-search.md の 3）
+    index("article_search_pending_queue_idx").on(t.queuedAt, t.articleId, t.retryAt),
   ],
 );
 

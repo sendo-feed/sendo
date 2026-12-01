@@ -28,9 +28,21 @@ export function createSqliteArticleSearch(db: Database): ArticleSearch {
         select a.id as articleId, a.title, a.summary, a.content_key as contentKey,
           case when p.status = 'extracted' then p.html end as pageHtml, ${revision} as revision
         from (
-          -- 待ちの表だけで limit 件を選んでから、記事と本文を読む（待ちが多くても、選ばない行の本文を読まない）
-          select article_id, queued_at from article_search_pending
-          where retry_at <= unixepoch()
+          -- 待ちの表だけで limit 件を選んでから、記事と本文を読む。新しい記事の待ちと遡及の待ちを分けて、
+          -- それぞれ索引（queued_at, article_id）の順に読んで件数で止める（待ちが多くても、全件を並べ替えない）
+          select * from (
+            select * from (
+              select article_id, queued_at from article_search_pending
+              where queued_at > 0 and retry_at <= unixepoch()
+              order by queued_at, article_id limit ${limit}
+            )
+            union all
+            select * from (
+              select article_id, queued_at from article_search_pending
+              where queued_at = 0 and retry_at <= unixepoch()
+              order by article_id limit ${limit}
+            )
+          )
           order by queued_at = 0, queued_at, article_id limit ${limit}
         ) q
         join articles a on a.id = q.article_id
