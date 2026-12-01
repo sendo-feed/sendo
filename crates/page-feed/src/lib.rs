@@ -7,10 +7,17 @@
 
 mod dates;
 
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use dom_query::{Document, NodeId, NodeRef};
+use html5ever::TokenizerResult;
+use html5ever::tendril::StrTendril;
+use html5ever::tokenizer::states::RawKind;
+use html5ever::tokenizer::{
+    BufferQueue, EndTag, TagToken, Token, TokenSink, TokenSinkResult, Tokenizer, TokenizerOpts,
+};
 
 pub use dates::parse_card_date;
 
@@ -92,7 +99,7 @@ pub fn find_cards(
     let html = sendo_extract::decode(bytes, content_type);
     // HTML の解析は、閉じない要素の深い入れ子で二乗の時間になる。相手が自由に作れるページなので、
     // 解析する前に入れ子の深さを見積もり、深すぎるページは読まない
-    if nesting_depth(html.as_bytes()) > MAX_NESTING {
+    if nesting_depth(&html) > MAX_NESTING {
         return Ok(Cards {
             too_deep: true,
             ..Cards::default()
@@ -122,10 +129,6 @@ const NOT_NESTED: &[&str] = &[
     "p", "li", "dt", "dd", "option", "optgroup", "tr", "td", "th", "thead", "tbody", "tfoot",
     "colgroup", "rb", "rt", "rp", "area", "base", "br", "col", "embed", "hr", "img", "input",
     "link", "meta", "source", "track", "wbr", "param", "keygen",
-];
-/// 中身を HTML として読まない要素
-const RAW_TEXT: &[&str] = &[
-    "script", "style", "textarea", "title", "xmp", "noembed", "iframe",
 ];
 
 /// SVG と MathML の中に来ると、SVG と MathML を閉じて HTML に戻るタグ（HTML の解析の決まり）
@@ -189,104 +192,112 @@ const INTEGRATION_POINTS: &[&str] = &[
     "mtext",
 ];
 
-/// 開いた要素の名前を積み、閉じタグでその要素まで戻して、入れ子のいちばん深いところを見積もる
-/// （HTML の解析と同じく、閉じ忘れた内側の要素は外側の閉じタグで閉じる）。自己終了の `/` は、HTML の
-/// 解析と同じく SVG と MathML の中の要素（`<svg/>` そのものを含む）でだけ認める（`<div/>` は閉じない）。
-/// SVG と MathML の中に HTML の要素が来たら、解析と同じく SVG と MathML を閉じる。バイト列を 1 回
-/// たどり、MAX_NESTING を超えたところでやめる
-fn nesting_depth(bytes: &[u8]) -> usize {
-    let find = |from: usize, needle: &[u8]| {
-        bytes
-            .get(from..)
-            .and_then(|rest| {
-                rest.windows(needle.len())
-                    .position(|w| w.eq_ignore_ascii_case(needle))
-            })
-            .map(|position| from + position)
-    };
-    // 開いた要素の名前と、SVG と MathML の中の要素か
-    let mut open: Vec<(String, bool)> = Vec::new();
-    // 開いている要素の名前ごとの数（閉じタグで、開いていない名前を探さないため）
-    let mut opened: HashMap<String, usize> = HashMap::new();
-    let mut deepest = 0;
-    let mut i = 0;
-    let pop = |open: &mut Vec<(String, bool)>, opened: &mut HashMap<String, usize>| {
-        let closed = open.pop();
-        if let Some((name, _)) = &closed
-            && let Some(count) = opened.get_mut(name)
-        {
+/// 入れ子の深さを見積もる、字句解析の受け手
+struct NestingSink {
+    /// 開いた要素の名前と、SVG と MathML の中の要素か
+    open: RefCell<Vec<(String, bool)>>,
+    /// 開いている要素の名前ごとの数（閉じタグで、開いていない名前を探さないため）
+    opened: RefCell<HashMap<String, usize>>,
+    deepest: Cell<usize>,
+}
+
+impl NestingSink {
+    fn pop(&self) -> Option<String> {
+        let (name, _) = self.open.borrow_mut().pop()?;
+        if let Some(count) = self.opened.borrow_mut().get_mut(&name) {
             *count -= 1;
         }
-        closed
-    };
-    while i < bytes.len() && deepest <= MAX_NESTING {
-        if bytes[i] != b'<' {
-            i += 1;
-            continue;
+        Some(name)
+    }
+}
+
+impl TokenSink for NestingSink {
+    type Handle = ();
+
+    fn process_token(&self, token: Token, _line: u64) -> TokenSinkResult<()> {
+        let TagToken(tag) = token else {
+            return TokenSinkResult::Continue;
+        };
+        // 深すぎると分かったら、残りは数えない（字句解析は最後まで線形の時間で進む）
+        if self.deepest.get() > MAX_NESTING {
+            return TokenSinkResult::Continue;
         }
-        if bytes[i..].starts_with(b"<!--") {
-            i = find(i + 4, b"-->").map_or(bytes.len(), |end| end + 3);
-            continue;
-        }
-        let closing = bytes.get(i + 1) == Some(&b'/');
-        let start = if closing { i + 2 } else { i + 1 };
-        let mut end = start;
-        while bytes
-            .get(end)
-            .is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'-' || *b == b':')
-        {
-            end += 1;
-        }
-        if end == start || !bytes[start].is_ascii_alphabetic() {
-            i += 1;
-            continue;
-        }
-        let name = String::from_utf8_lossy(&bytes[start..end]).to_ascii_lowercase();
-        let tag_end = find(end, b">").unwrap_or(bytes.len());
-        i = tag_end + 1;
-        if closing {
+        // 字句解析は、タグの名前を小文字にしてある
+        let name = tag.name.to_string();
+        if tag.kind == EndTag {
             // 開いている同じ名前の要素まで戻す。探すのは開いているときだけで、探した分だけ取り除くので、
             // 全体でたどる量はタグの数に比例する
-            if opened.get(&name).copied().unwrap_or(0) > 0 {
-                while let Some((closed, _)) = pop(&mut open, &mut opened) {
+            if self.opened.borrow().get(&name).copied().unwrap_or(0) > 0 {
+                while let Some(closed) = self.pop() {
                     if closed == name {
                         break;
                     }
                 }
             }
-            continue;
+            return TokenSinkResult::Continue;
         }
         // 今いる場所が SVG と MathML の中（HTML として読む要素の中を除く）か
-        let mut in_foreign = open.last().is_some_and(|(parent, foreign)| {
+        let mut in_foreign = self.open.borrow().last().is_some_and(|(parent, foreign)| {
             *foreign && !INTEGRATION_POINTS.contains(&parent.as_str())
         });
         if in_foreign && FOREIGN_BREAKOUT.contains(&name.as_str()) {
             // SVG と MathML を閉じて、HTML に戻る
-            while open.last().is_some_and(|(_, foreign)| *foreign) {
-                pop(&mut open, &mut opened);
+            while self
+                .open
+                .borrow()
+                .last()
+                .is_some_and(|(_, foreign)| *foreign)
+            {
+                self.pop();
             }
             in_foreign = false;
         }
         let foreign = in_foreign || name == "svg" || name == "math";
-        let self_closing = tag_end > 0 && bytes.get(tag_end - 1) == Some(&b'/');
-        if foreign && self_closing {
-            continue;
+        if foreign && tag.self_closing {
+            return TokenSinkResult::Continue;
         }
-        if !foreign && NOT_NESTED.contains(&name.as_str()) {
-            continue;
+        if !foreign {
+            // 中身を HTML として読まない要素は、字句解析をその読み方に切り替える（中の `<` を数えない）
+            let raw = match name.as_str() {
+                "title" | "textarea" => Some(RawKind::Rcdata),
+                "style" | "xmp" | "iframe" | "noembed" | "noframes" => Some(RawKind::Rawtext),
+                "script" => Some(RawKind::ScriptData),
+                "plaintext" => return TokenSinkResult::Plaintext,
+                _ => None,
+            };
+            if let Some(raw) = raw {
+                return TokenSinkResult::RawData(raw);
+            }
+            if NOT_NESTED.contains(&name.as_str()) {
+                return TokenSinkResult::Continue;
+            }
         }
-        if !foreign && RAW_TEXT.contains(&name.as_str()) {
-            // 中身は HTML として読まないので、閉じタグまで飛ばす（中の `<` を数えない）
-            let mut close = b"</".to_vec();
-            close.extend_from_slice(name.as_bytes());
-            i = find(i, &close).unwrap_or(bytes.len());
-            continue;
-        }
-        *opened.entry(name.clone()).or_default() += 1;
+        *self.opened.borrow_mut().entry(name.clone()).or_default() += 1;
+        let mut open = self.open.borrow_mut();
         open.push((name, foreign));
-        deepest = deepest.max(open.len());
+        self.deepest.set(self.deepest.get().max(open.len()));
+        TokenSinkResult::Continue
     }
-    deepest
+}
+
+/// 開いた要素の名前を積み、閉じタグでその要素まで戻して、入れ子のいちばん深いところを見積もる
+/// （HTML の解析と同じく、閉じ忘れた内側の要素は外側の閉じタグで閉じる）。タグの切り出しは HTML の
+/// 解析と同じ字句解析（html5ever）で行うので、属性値の中の `>` やコメントを取り違えない。自己終了の
+/// `/` は、HTML の解析と同じく SVG と MathML の中の要素（`<svg/>` そのものを含む）でだけ認める
+/// （`<div/>` は閉じない）。SVG と MathML の中に HTML の要素が来たら、解析と同じく SVG と MathML を
+/// 閉じる。文字列を 1 回たどる
+fn nesting_depth(html: &str) -> usize {
+    let sink = NestingSink {
+        open: RefCell::new(Vec::new()),
+        opened: RefCell::new(HashMap::new()),
+        deepest: Cell::new(0),
+    };
+    let tokenizer = Tokenizer::new(sink, TokenizerOpts::default());
+    let input = BufferQueue::default();
+    input.push_back(StrTendril::from(html));
+    while !matches!(tokenizer.feed(&input), TokenizerResult::Done) {}
+    tokenizer.end();
+    tokenizer.sink.deepest.get()
 }
 
 /// 一覧のページの名前（決定の 1）。同じサイトの別の一覧のページを見分けられるよう、`<title>` を先にする

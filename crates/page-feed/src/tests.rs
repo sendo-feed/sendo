@@ -595,6 +595,12 @@ fn counts_self_closing_html_elements_but_not_svg_ones() {
             "{opener}"
         );
     }
+    // 属性値の中の `>` と閉じタグを、タグと取り違えない
+    let quoted = format!(
+        "<html><body>{}{list}</body></html>",
+        "<div title='></div>'>".repeat(10_000)
+    );
+    assert!(find_cards(quoted.as_bytes(), None, BASE).unwrap().too_deep);
     // SVG の中の <path/> は閉じる。アイコンの多いページを深すぎるとみなさない
     let icons = format!(
         "<html><body>{}{list}</body></html>",
@@ -618,14 +624,26 @@ fn counts_self_closing_html_elements_but_not_svg_ones() {
 
 #[test]
 fn estimates_nesting_in_linear_time() {
-    // 深さ 1,000 の上で、開いていない名前の閉じタグと、開いて閉じるタグを大量に並べる
-    let html = format!(
-        "{}{}{}",
-        "<div>".repeat(1_000),
-        "</nope>".repeat(300_000),
-        "<b></b>".repeat(200_000)
+    // 深さ 1,000 の上で、開いていない名前の閉じタグと、開いて閉じるタグを並べる。量を 2 倍にしても、
+    // かかる時間はおおむね 2 倍に収まる（二乗なら 4 倍になる）
+    let page = |n: usize| {
+        format!(
+            "{}{}{}",
+            "<div>".repeat(1_000),
+            "</nope>".repeat(30 * n),
+            "<b></b>".repeat(20 * n)
+        )
+    };
+    let time = |html: &str| {
+        let started = std::time::Instant::now();
+        assert!(nesting_depth(html) <= MAX_NESTING);
+        started.elapsed()
+    };
+    let (small, large) = (page(1_000), page(4_000));
+    let short = time(&small);
+    let long = time(&large);
+    assert!(
+        long < short * 8 + std::time::Duration::from_millis(200),
+        "{short:?} {long:?}"
     );
-    let started = std::time::Instant::now();
-    assert!(nesting_depth(html.as_bytes()) <= MAX_NESTING);
-    assert!(started.elapsed() < std::time::Duration::from_secs(2));
 }
