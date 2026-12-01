@@ -19,6 +19,7 @@
    | `CLEAN_UP_UTC_HOUR` | 18 | 0〜23 | 時（UTC） | [仕事の流し方](jobs.md)の 12 |
    | `OPML_IMPORT_PER_JOB_COUNT` | 10 | 1〜50 | 件 | [仕事の流し方](jobs.md)の 4 |
    | `FEED_CONTENT_PER_JOB_COUNT` | 30 | 1〜100 | 件 | [記事の本文](content.md)の 4 |
+   | `PAGE_ARTICLE_REPICK_PER_SCHEDULE_COUNT` | 200 | 1〜2000 | フィード | [記事の一覧のページからのフィード](page-feeds.md)の 5 |
 
    **片付けと保存容量**
 
@@ -58,6 +59,7 @@
    | `TAG_JUDGE_BACKLOG_DELAY_MINUTES` | 20 | 5〜10080 | 分 | [裏の仕事の実行状況](system-status.md)の 2 |
    | `TAG_REJUDGE_BACKLOG_DELAY_MINUTES` | 30 | 5〜10080 | 分 | [裏の仕事の実行状況](system-status.md)の 2 |
    | `STORAGE_MEASURE_BACKLOG_DELAY_MINUTES` | 60 | 5〜10080 | 分 | [裏の仕事の実行状況](system-status.md)の 2 |
+   | `PAGE_ARTICLE_BACKLOG_DELAY_MINUTES` | 30 | 5〜10080 | 分 | [裏の仕事の実行状況](system-status.md)の 2 |
 
    **管理者への健全性の知らせ**
 
@@ -107,7 +109,7 @@
    - `FEED_LEASE_ROUNDS_PER_SCHEDULE_COUNT`（1 回の定期実行で、取得の時期が来たフィードを借りる回数。1 回に 90 フィードまで）
      - 既定の理由：1 回の定期実行で 1,800 フィードまで積め、数人で使う規模なら、時期の来たフィードを一度に積み終わる
      - 変えるとき：購読するフィードが数千を超え、時期の来たフィードが次の定期実行に持ち越されるときは増やす
-   - `BACKGROUND_INTERVAL_MINUTES`（記事の言語の判定、検索の索引、記事の解析の拾い直し、止まったタグの判定し直しを拾う区切り）
+   - `BACKGROUND_INTERVAL_MINUTES`（記事の言語の判定、検索の索引、記事の解析の拾い直し、止まったタグの判定し直し、記事の一覧のページで見つけた URL の拾い直しを拾う区切り）
      - 既定の理由：新しい記事は前の処理が終わったら積む（連鎖）ので、区切りは取りこぼしを拾う役と検索の索引だけ。取得の時刻とは関係がなく、5 分の定期実行ごとに動かすと回数が増えるだけ
      - 変えるとき：遅いサーバーで裏の仕事を減らしたいときは延ばす。記事が多く、検索の索引が追いつかないときは縮める。定期実行（5 分）の区切りに合わせるので、5 の倍数だけ。裏の仕組みの標本は、この値によらず 10 分ごと。延ばしたら、裏の区切りで拾う仕組みの遅れとみなす長さ（`*_BACKLOG_DELAY_MINUTES`）も合わせて延ばす
    - `CLEAN_UP_UTC_HOUR`（1 日 1 回の片付けを積む時刻。UTC の時）
@@ -119,6 +121,9 @@
    - `FEED_CONTENT_PER_JOB_COUNT`（1 回の取得で本文を置く、新しい記事の数。超えた分は本文なしで取り込む）
      - 既定の理由：1 回の取得で何十件も出るフィードでも、本文を置く書き込みで 1 つの仕事を長くしない。ふつうのフィードの 1 回の新しい記事は 30 件に収まる
      - 変えるとき：一度に多くの記事を出すフィードで、本文なしの記事が多いときは増やす
+   - `PAGE_ARTICLE_REPICK_PER_SCHEDULE_COUNT`（記事の一覧のページで見つけた URL のうち、次に試す時刻を過ぎたものがあるフィードを、1 回の裏の区切りで拾い直して仕事を積む数）
+     - 既定の理由：見つけたときに仕事を積むので、拾い直すのは積めなかった仕事とやり直しだけ。数人で使う規模なら、1 回の区切りで拾い終わる
+     - 変えるとき：一覧のページのフィードを数百購読し、拾い直しが区切りを越えて残るときは増やす
    - `STORAGE_LIMIT_MIB`（記事と本文の保存容量）
      - 既定の理由：数人で使い、数年分の記事を残せる大きさで、数十 GB のディスクの VPS でも、WAL と更新のときのバックアップ 1 組を合わせて収まる
      - 変えるとき：ディスクに余裕があり、古い記事を長く残したいときは増やす。ディスクが小さいときは減らし、WAL とバックアップの分の空きを残す。誤った値では起動しない
@@ -149,7 +154,8 @@
        - `TRANSLATION_BACKLOG_DELAY_MINUTES`（120 分）：5 分ごとに送り、バッチはふつう 1 時間以内に終わり、結果を 5 分ごとに見にいく。その合計に余裕を足した
        - `TAG_REJUDGE_BACKLOG_DELAY_MINUTES`（30 分）：止まった判定し直しは、位置を最後に動かしてから 10 分たってから裏の区切りで拾う。その 10 分に裏の区切りの 2 倍を足した。数人で使う規模の受信箱なら、たどり終えるのは数分で、この中に収まる
        - `STORAGE_MEASURE_BACKLOG_DELAY_MINUTES`（60 分）：本文の大きさは取得の仕事ごとに測るので、数十のフィードを購読していれば、1 時間進まないことはない
-     - 変えるとき：正常に動いているのに `delayed` が出続けるとき（遅いサーバー、バッチが長くかかる時期、購読が少なく取得がまばらで `storage-measure` が進まないときなど）は延ばす。`BACKGROUND_INTERVAL_MINUTES` を延ばしたら、裏の区切りで拾う仕組み（`article-language`、`article-search`、`article-analysis`、`tag-judge`、`tag-rejudge`）も、延ばした分だけ合わせて延ばす。遅れに早く気づきたいときは縮める（拾う間隔より短くすると、正常でも `delayed` が出る）
+       - `PAGE_ARTICLE_BACKLOG_DELAY_MINUTES`（30 分）：次に試す時刻を過ぎた行は、見つけたときの仕事か裏の区切り（既定で 10 分）で拾う。フィードごとの仕事が 1 件ずつ取るので、一覧の数十件を取り終えるのに数分かかる。裏の区切りの 2 倍に、その分の余裕を足した
+     - 変えるとき：正常に動いているのに `delayed` が出続けるとき（遅いサーバー、バッチが長くかかる時期、購読が少なく取得がまばらで `storage-measure` が進まないときなど）は延ばす。`BACKGROUND_INTERVAL_MINUTES` を延ばしたら、裏の区切りで拾う仕組み（`article-language`、`article-search`、`article-analysis`、`tag-judge`、`tag-rejudge`、`page-article`）も、延ばした分だけ合わせて延ばす。遅れに早く気づきたいときは縮める（拾う間隔より短くすると、正常でも `delayed` が出る）
    - `HEALTH_ALERT_SAMPLES_COUNT`（管理者に知らせるまでに、健全性の指標が続けて `critical` になる標本の数。取れなかった標本と、起動し直した直後で状態が分からない標本は、数えず、途切れにもしない）
      - 既定の理由：1 回だけの `critical` は、区切りの直前に入った待ちのように、次の標本で片付くことがある。3 回なら、危険になってから 20〜30 分で知らせ、一時の詰まりでは鳴らない
      - 変えるとき：一時の詰まりで鳴りすぎるときは増やす。早く気づきたいときは減らす（1 なら、最初の `critical` の標本で知らせる）。最大の 144 回は 1 日分の標本。7 以上にすると、直近 60 分で数える健全性の指標（諦めた仕事、途中で落ちた仕事）は、1 回の失敗ではふつう知らせなくなる
@@ -243,6 +249,7 @@
    | [通知](notifications.md)の 3、7、8、10〜14、16 | `bellsCount`（100 個）、`bellRemovalRetentionDays`（30 日）、`bellWordsCount`（8 個）、`bellWordsChars`（64 文字）、`bellStaleArticleDays`（1 日）、`bellJudgedBodyChars`（20,000 コードポイント）、`bellNotificationRetentionDays`（1 日）、`bellWindowMinutes`（10 分）、`bellWindowSinglesCount`（3 件）、`bellHourlyLimitCount`（20 通）、`bellLimitPeriodMinutes`（60 分）、`bellBundleDeadlineMinutes`（60 分）、`bellBundleLinesCount`（3 件）、`pushFeedNameChars`（80 コードポイント）、`pushArticleTitleChars`（200 コードポイント）、`pushEncryptedBytes`（4,096 バイト）、`pushHeaderBytes`（86 バイト） |
    | [Web Push](web-push.md)の 2、4、5 | `vapidTokenReuseHours`（6 時間）、`vapidTokenLifetimeHours`（12 時間）、`vapidRenewIntervalMinutes`（60 分）、`pushEndpointChars`（2,048 文字）、`pushPublicKeyBytes`（65 バイト）、`pushAuthSecretBytes`（16 バイト）、`pushSendSeconds`（15 秒）、`pushTtlHours`（12 時間）、`pushRetryAfterSeconds`（60 秒） |
    | [記事の翻訳](translation.md)の 1、3、4、7〜9 | `translationDecideWaitMinutes`（60 分）、`translationDecideWindowDays`（1 日）、`translatedBodyChars`（60,000 文字）、`translatedBodyBytes`（256KB）、`translationBatchAttemptsCount`（3 回）、`translationBatchMarkMinutes`（60 分）、`translationRepairSeconds`（20 秒）、`translationRepairArticlesCount`（2 記事）、`translationRepairSegmentsCount`（4 断片）、`translationRepairChars`（4,000 文字）、`translationRepairOutputTokensCount`（8,192 トークン）、`staleTranslatingMinutes`（60 分）、`translateAttemptsCount`（3 回）、`translationModelRefreshDays`（1 日）、`translationInvalidRequestsCount`（3 件）、`translationOutputTokensCount`（64,000 トークン）、`translationCallMinutes`（10 分） |
+   | [記事の一覧のページからのフィード](page-feeds.md)の 1、3、4 | `pageArticleGiveUpRetentionDays`（30 日。諦めた行を残す日数）、`pageArticleFutureToleranceDays`（1 日。見つけた時刻からこの長さ以上あとの公開日時は受けない）、`pageArticleRetryMinutes`（10・60・360・1440 分）、`pageArticleMaxAttemptsCount`（5 回）、`pageArticleCandidatesPerFeedCount`（1,000 行）、`pageArticleUrlChars`（2,048 文字）、`pageArticleTitleChars`（500 文字）、`pageArticleCandidateRowBytes`（256 バイト）、`pageArticlePerJobCount`（10 件。1 つの仕事が進める待ちの行） |
 
    - 固定の値は、決定に書いたとおりの数で持つ。係数と割合（`slotRatio`、`tagScoreThreshold` など）は小数のままで、名前に単位を付けない
    - 環境変数の範囲の両端として決定に書いた値（`FETCH_INTERVAL_MINUTES` の最小の 10 分、`JOB_RUN_RETENTION_DAYS` の 1〜30 日など）は、1 の表の範囲として持ち、この表には載せない
