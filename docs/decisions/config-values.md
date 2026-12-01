@@ -21,7 +21,7 @@
    | `FEED_CONTENT_PER_JOB_COUNT` | 30 | 1〜100 | 件 | [記事の本文](content.md)の 4 |
    | `PAGE_ARTICLE_REPICK_PER_SCHEDULE_COUNT` | 200 | 1〜2000 | フィード | [記事の一覧のページからのフィード](page-feeds.md)の 5 |
    | `PAGE_FEED_FETCH_INTERVAL_MINUTES` | 60 | 30〜10080 | 分 | [記事の一覧のページから記事を見つける](page-feed-discovery.md)の 8 |
-   | `PAGE_FEED_NEW_PER_FETCH_COUNT` | 50 | 1〜500 | 件 | [記事の一覧のページから記事を見つける](page-feed-discovery.md)の 5 |
+   | `PAGE_FEED_NEW_PER_FETCH_COUNT` | 50 | 1〜200 | 件 | [記事の一覧のページから記事を見つける](page-feed-discovery.md)の 5 |
 
    **片付けと保存容量**
 
@@ -258,7 +258,7 @@
    | [Web Push](web-push.md)の 2、4、5 | `vapidTokenReuseHours`（6 時間）、`vapidTokenLifetimeHours`（12 時間）、`vapidRenewIntervalMinutes`（60 分）、`pushEndpointChars`（2,048 文字）、`pushPublicKeyBytes`（65 バイト）、`pushAuthSecretBytes`（16 バイト）、`pushSendSeconds`（15 秒）、`pushTtlHours`（12 時間）、`pushRetryAfterSeconds`（60 秒） |
    | [記事の翻訳](translation.md)の 1、3、4、7〜9 | `translationDecideWaitMinutes`（60 分）、`translationDecideWindowDays`（1 日）、`translatedBodyChars`（60,000 文字）、`translatedBodyBytes`（256KB）、`translationBatchAttemptsCount`（3 回）、`translationBatchMarkMinutes`（60 分）、`translationRepairSeconds`（20 秒）、`translationRepairArticlesCount`（2 記事）、`translationRepairSegmentsCount`（4 断片）、`translationRepairChars`（4,000 文字）、`translationRepairOutputTokensCount`（8,192 トークン）、`staleTranslatingMinutes`（60 分）、`translateAttemptsCount`（3 回）、`translationModelRefreshDays`（1 日）、`translationInvalidRequestsCount`（3 件）、`translationOutputTokensCount`（64,000 トークン）、`translationCallMinutes`（10 分） |
    | [記事の一覧のページからのフィード](page-feeds.md)の 1、3、4 | `pageArticleGiveUpRetentionDays`（30 日。諦めた行を残す日数）、`pageArticleFutureToleranceDays`（1 日。見つけた時刻からこの長さ以上あとの公開日時は受けない）、`pageArticleRetryMinutes`（10・60・360・1440 分）、`pageArticleMaxAttemptsCount`（5 回）、`pageArticleCandidatesPerFeedCount`（1,000 行）、`pageArticleUrlChars`（2,048 文字）、`pageArticleTitleChars`（500 文字）、`pageArticleCandidateRowBytes`（256 バイト）、`pageArticlePerJobCount`（10 件。1 つの仕事が進める待ちの行） |
-   | [記事の一覧のページから記事を見つける](page-feed-discovery.md)の 3、9、12 | `pageFeedCardsCount`（200 枚。1 つのページから読むカードと、覚える URL の集まり）、`pageLayoutMinUrlsCount`（5 件）、`pageLayoutOverlapRatio`（0.5）、`pageLayoutUrlHashBytes`（16 バイト）、`pageFeedPreviewReuseMinutes`（10 分） |
+   | [記事の一覧のページから記事を見つける](page-feed-discovery.md)の 3、9、12 | `pageFeedCardsCount`（200 枚。1 つのページから読むカードと、基準と保留中の URL の集まり）、`pageLayoutMinUrlsCount`（5 件）、`pageLayoutOverlapRatio`（0.5。小さいほうの集まりに対する割合）、`pageLayoutUrlHashBytes`（16 バイト）、`pageLayoutAcceptAfterDays`（1 日）、`pageLayoutMaxHoldsCount`（2 回） |
 
    - 固定の値は、決定に書いたとおりの数で持つ。係数と割合（`slotRatio`、`tagScoreThreshold` など）は小数のままで、名前に単位を付けない
    - 環境変数の範囲の両端として決定に書いた値（`FETCH_INTERVAL_MINUTES` の最小の 10 分、`JOB_RUN_RETENTION_DAYS` の 1〜30 日など）は、1 の表の範囲として持ち、この表には載せない
