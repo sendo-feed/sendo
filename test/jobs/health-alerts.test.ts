@@ -444,6 +444,25 @@ describe("決定の 12 の指標の知らせ", () => {
   });
 });
 
+describe("標本の止まり（sampling-stall）の知らせ", () => {
+  it("見張りが続けて 3 回 critical と判定すると、呼び名と最後の標本からの長さで知らせる", async () => {
+    const { watchSampling } = await import("../../src/system-status/watchdog");
+    const world = await createWorld();
+    const phone = await world.register();
+    // 起動してから一度も標本が取れない
+    const sampler = createSystemSampler(world.platform);
+    for (const i of [3, 4]) await watchSampling(world.platform, sampler, world.slot(i));
+    expect(await world.queued()).toEqual([]);
+    await watchSampling(world.platform, sampler, world.slot(5));
+    await world.drain();
+    const [payload] = payloads(world.service, phone);
+    expect(payload?.notification.title).toBe("Sampling stalled");
+    expect(payload?.notification.body).toMatch(
+      /^悪い状態が 20 分続き、危険です（最後の標本から最大 \d+ 分）$/,
+    );
+  });
+});
+
 describe("プッシュサービスの失敗（external-service の web-push）", () => {
   it("送るのに失敗した要求を数え、1 台だけなら注意、2 台にわたれば危険。404 ／ 410 は数えない", async () => {
     const { externalServiceMetric } = await import("../../src/system-status/health");
@@ -629,6 +648,18 @@ describe("知らせの中身", () => {
     ).toMatchObject({
       title: "External service · claude-api",
       body: "悪い状態が 20 分続き、危険です（標本の間に失敗した要求は最大 4 件）",
+    });
+    expect(
+      notification({
+        ...base,
+        metric: "sampling-stall",
+        target: "",
+        worstValue: 50,
+        unit: "minutes",
+      }),
+    ).toMatchObject({
+      title: "Sampling stalled",
+      body: "悪い状態が 20 分続き、危険です（最後の標本から最大 50 分）",
     });
   });
 });

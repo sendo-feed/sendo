@@ -1033,6 +1033,12 @@ export const FIXED_VALUES = {
     unit: "minutes",
     decision: { file: "system-status.md", item: "12" },
   },
+  /** 最後の標本からこの長さを超えたら、標本の止まりを critical とする（標本 2 回分） */
+  samplingStallMinutes: {
+    value: 20,
+    unit: "minutes",
+    decision: { file: "system-status.md", item: "13" },
+  },
   /** 取得の失敗の割合を判定する、直近に試したフィードの最小の数（これ未満は分からない） */
   feedFailureLowestCount: {
     value: 10,

@@ -28,15 +28,24 @@ export async function recordHealthJudgements(
   db: Database,
   takenAt: Date,
   judgements: readonly HealthJudgement[],
+  /**
+   * 判定に出てこなかったときに終える行の指標。標本は見張りの指標（sampling-stall）を除く全部、見張りは
+   * 自分の指標だけ（決定の 9、13）
+   */
+  scope: { only: readonly string[] } | { except: readonly string[] },
 ): Promise<{ resolved: string[] }> {
   const at = takenAt.getTime();
+  const inScope =
+    "only" in scope
+      ? sql`health_events.metric in (select value from json_each(${JSON.stringify(scope.only)}))`
+      : sql`health_events.metric not in (select value from json_each(${JSON.stringify(scope.except)}))`;
   // 続いている行を残す指標と対象（悪い状態か、分からないもの）
   const kept = judgements
     .filter((judgement) => judgement.state !== "ok")
     .map((judgement) => [judgement.metric, judgement.target]);
   const ended = await db.all<{ id: string; alertedAt: number | null }>(sql`
     update health_events set ended_at = ${at}
-    where ended_at is null and last_bad_at < ${at}
+    where ended_at is null and last_bad_at < ${at} and ${inScope}
       and not exists (
         select 1 from json_each(${JSON.stringify(kept)}) k
         where json_extract(k.value, '$[0]') = health_events.metric

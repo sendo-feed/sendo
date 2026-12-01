@@ -12,7 +12,7 @@ import { loggableError } from "../lib/log-error";
 import type { Platform } from "../platform";
 import { alertHealth } from "./alerts";
 import { collectHeavyStatus } from "./collect";
-import { HEALTH_METRICS, type HealthMetric, judgeHealth } from "./health";
+import { HEALTH_METRICS, type HealthMetric, judgeHealth, SAMPLING_STALL } from "./health";
 
 export type SamplerPlatform = Pick<
   Platform,
@@ -34,6 +34,11 @@ export type SamplerPlatform = Pick<
 export interface SystemSampler {
   /** 標本を取り始める。終わりは待たない */
   take(scheduledTime: Date): void;
+  /**
+   * このプロセスで行を入れた標本のうち、boundary より前の区切りの時刻のいちばん新しいもの。なければ null。
+   * 見張り（watchdog.ts）が、その区切りの標本を数えずに測るのに使う（決定の 13）
+   */
+  lastTakenBefore(boundary: Date): Date | null;
   /** 新しく取るのをやめ、走っている標本の終わりを待つ（DB を閉じる前に呼ぶ） */
   stop(): Promise<void>;
 }
@@ -91,7 +96,9 @@ export async function takeSystemSample(
       rssBytes: memory.rssBytes,
       configValues: platform.configValues,
     });
-    const { resolved } = await recordHealthJudgements(platform.db, scheduledTime, judgements);
+    const { resolved } = await recordHealthJudgements(platform.db, scheduledTime, judgements, {
+      except: [SAMPLING_STALL],
+    });
     // 管理者への知らせ（決定の 11）。失敗しても記録は残し、ログに出す
     try {
       await alertHealth(platform, scheduledTime, resolved);
@@ -116,6 +123,8 @@ export function createSystemSampler(
 ): SystemSampler {
   /** 走っている標本（終わったかはプロセスのメモリに持つ） */
   let running: Promise<void> | undefined;
+  /** 行を入れた標本の区切りの時刻のうち、新しい 2 つ（新しい順） */
+  let taken: Date[] = [];
   let stopped = false;
   return {
     take(scheduledTime) {
@@ -127,7 +136,10 @@ export function createSystemSampler(
         return;
       }
       running = takeSystemSample(platform, scheduledTime, options)
-        .then(() => undefined)
+        .then((inserted) => {
+          if (!inserted) return;
+          taken = [scheduledTime, ...taken].sort((a, b) => b.getTime() - a.getTime()).slice(0, 2);
+        })
         .catch((error) => {
           console.warn("could not take a system sample", {
             scheduledTime: scheduledTime.toISOString(),
@@ -137,6 +149,9 @@ export function createSystemSampler(
         .finally(() => {
           running = undefined;
         });
+    },
+    lastTakenBefore(boundary) {
+      return taken.find((at) => at.getTime() < boundary.getTime()) ?? null;
     },
     async stop() {
       stopped = true;
