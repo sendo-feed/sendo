@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HEALTH_EVENT_PAGE_MAX } from "../../src/api/admin";
 import { insertArticles } from "../../src/db/articles";
 import { insertFeed } from "../../src/db/feeds";
+import { recordHealthJudgements } from "../../src/db/health-events";
 import { readStorageUsage } from "../../src/db/storage";
 import { runJob } from "../../src/jobs";
 import { runCleanUp } from "../../src/jobs/clean-up";
@@ -78,6 +79,8 @@ const eventRows = async (metric?: string) =>
       .bind(...(metric === undefined ? [] : [metric]))
       .all<EventRow>()
   ).results;
+
+const byTarget = async () => (await eventRows()).sort((a, b) => a.target.localeCompare(b.target));
 
 /** 検索の索引の待ちを count 件作る（いちばん古い待ちは、今の時刻） */
 async function searchBacklog(platform: Platform, count: number) {
@@ -340,6 +343,50 @@ describe("健全性の記録の決まり（docs/decisions/system-status.md の 9
     expect(await eventRows()).toEqual([expect.objectContaining({ ended_at: slot(2).getTime() })]);
   });
 
+  it("同じ時刻の判定を記録に 2 回当てても（標本の行を入れたあと、記録の途中で落ちてやり直したとき）、変わらない", async () => {
+    const { platform } = admin();
+    const slot = slots();
+    const bad = (state: "warning" | "critical", value: number) => [
+      { metric: "fake", target: "a", state, value, unit: "items" },
+      { metric: "fake", target: "b", state, value, unit: "items" },
+    ];
+    await recordHealthJudgements(platform.db, slot(0), bad("critical", 2));
+    await recordHealthJudgements(platform.db, slot(0), bad("critical", 2));
+    expect(await byTarget()).toEqual([
+      expect.objectContaining({ target: "a", critical_streak: 1, worst_value: 2 }),
+      expect.objectContaining({ target: "b", critical_streak: 1, worst_value: 2 }),
+    ]);
+    await recordHealthJudgements(platform.db, slot(1), []);
+    await recordHealthJudgements(platform.db, slot(1), []);
+    expect(await byTarget()).toEqual([
+      expect.objectContaining({ target: "a", ended_at: slot(1).getTime() }),
+      expect.objectContaining({ target: "b", ended_at: slot(1).getTime() }),
+    ]);
+  });
+
+  it("1 つの対象の記録に失敗しても、残りの対象は記録し、次の標本で続ける", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const slot = slots();
+    const hook = statementHook(
+      (sql) => sql.includes("insert into health_events"),
+      async () => {
+        throw new Error("disk I/O error");
+      },
+    );
+    const { platform } = admin({ db: hook.db });
+    const judgements = [
+      { metric: "fake", target: "a", state: "critical" as const, value: 1, unit: "items" },
+      { metric: "fake", target: "b", state: "critical" as const, value: 1, unit: "items" },
+    ];
+    await recordHealthJudgements(platform.db, slot(0), judgements);
+    expect((await eventRows()).map((row) => row.target)).toEqual(["b"]);
+    await recordHealthJudgements(platform.db, slot(1), judgements);
+    expect(await byTarget()).toEqual([
+      expect.objectContaining({ target: "a", started_at: slot(1).getTime(), critical_streak: 1 }),
+      expect.objectContaining({ target: "b", started_at: slot(0).getTime(), critical_streak: 2 }),
+    ]);
+  });
+
   it("取れなかった標本をはさんでも、数えず、途切れにもしない", async () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
     const { platform, clock } = admin();
@@ -549,6 +596,22 @@ describe("健全性の記録の API（docs/decisions/system-status.md の 10）"
     ).json()) as EventsJson;
     expect(all.events).toHaveLength(21);
     expect(all.events[0]).toMatchObject({ worstValue: null, unit: null });
+
+    // 始めた時刻が同じ行（同じ標本でいくつもの対象が悪くなったとき）も、ページの境目で重ならず漏れない
+    await testDb.exec("UPDATE health_events SET started_at = 0");
+    const seen: string[] = [];
+    let cursor: string | null = null;
+    do {
+      const query: string = cursor === null ? "" : `&cursor=${encodeURIComponent(cursor)}`;
+      const page = (await (
+        await requestApp(platform, `/api/v1/admin/health-events?limit=4${query}`)
+      ).json()) as EventsJson;
+      seen.push(...page.events.map((event) => String(event.id)));
+      cursor = page.nextCursor;
+    } while (cursor !== null);
+    expect(seen).toHaveLength(21);
+    expect(new Set(seen).size).toBe(21);
+    expect(seen).toEqual([...seen].sort().reverse());
 
     for (const query of ["limit=0", `limit=${HEALTH_EVENT_PAGE_MAX + 1}`, "cursor=nope"]) {
       expect((await requestApp(platform, `/api/v1/admin/health-events?${query}`)).status).toBe(400);

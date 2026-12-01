@@ -2566,7 +2566,7 @@
               "warning",
               "critical"
             ],
-            "description": "この 1 回でいちばん悪かった状態。warning（注意）か critical（危険）。値は今後増えうる"
+            "description": "この 1 回でいちばん悪かった状態。warning（注意）か critical（危険）"
           },
           "lastState": {
             "type": "string",
@@ -2574,7 +2574,7 @@
               "warning",
               "critical"
             ],
-            "description": "最後に当てた悪い標本の状態。値は今後増えうる"
+            "description": "最後に当てた悪い標本の状態。warning か critical"
           },
           "startedAt": {
             "type": "string",

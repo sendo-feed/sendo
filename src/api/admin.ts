@@ -374,11 +374,10 @@ const HealthEventSchema = z
         "指標の中の対象（backlog-delay なら積み残しの仕組みの名前）。分けない指標は空文字",
     }),
     state: z.enum(badHealthStates).openapi({
-      description:
-        "この 1 回でいちばん悪かった状態。warning（注意）か critical（危険）。値は今後増えうる",
+      description: "この 1 回でいちばん悪かった状態。warning（注意）か critical（危険）",
     }),
     lastState: z.enum(badHealthStates).openapi({
-      description: "最後に当てた悪い標本の状態。値は今後増えうる",
+      description: "最後に当てた悪い標本の状態。warning か critical",
     }),
     startedAt: dateTime.openapi({ description: "悪い状態になった最初の標本の時刻" }),
     lastBadAt: dateTime.openapi({ description: "最後に悪かった標本の時刻" }),

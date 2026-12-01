@@ -60,6 +60,9 @@ export async function takeSystemSample(
     rssBytes: memory.rssBytes,
     heapUsedBytes: memory.heapUsedBytes,
   });
+  // 同じ時刻の標本の行がもうあれば、その行の値で記録してある（決定の 9。入れてから記録する前に落ちた回は
+  // 数えない）。集め直した値では記録しない
+  if (!inserted) return false;
   try {
     const judgements = judgeHealth(options.metrics ?? HEALTH_METRICS, {
       at: heavy.at,

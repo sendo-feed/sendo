@@ -47,8 +47,9 @@ export const SWEEP_ROUNDS = {
   jobRuns: 20,
   // 標本は 1 日 144 行。残す日数を縮めた直後の分は、翌日以降に回す
   systemSamples: 4,
-  // 健全性の記録は悪い状態 1 回に 1 行で、1 日に数行
-  healthEvents: 1,
+  // 健全性の記録はふつう 1 日に数行。待ちが 1 回に拾える数の前後を行き来すると、対象ごとに標本のたびに
+  // 行ができうる（10 の対象で 1 日 720 行まで）。文の行の数の下限（100）でも追いつく回数にする
+  healthEvents: 8,
 } as const;
 
 export type CleanUpOutcome = {

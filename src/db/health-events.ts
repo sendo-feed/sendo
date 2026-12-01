@@ -4,6 +4,7 @@
  * 状態、時刻、値だけを持ち、誰のものかが分かる中身は持たない
  */
 import { sql } from "drizzle-orm";
+import { loggableError } from "../lib/log-error";
 import type { HealthJudgement } from "../system-status/health";
 import type { Database } from ".";
 import type { BadHealthState } from "./schema";
@@ -41,7 +42,16 @@ export async function recordHealthJudgements(
   `);
   for (const judgement of judgements) {
     if (judgement.state !== "warning" && judgement.state !== "critical") continue;
-    await recordBad(db, at, { ...judgement, state: judgement.state });
+    // 1 つの対象の失敗で、残りの対象を止めない。失敗した対象は、この標本で数えない
+    try {
+      await recordBad(db, at, { ...judgement, state: judgement.state });
+    } catch (error) {
+      console.warn("could not record a health event", {
+        metric: judgement.metric,
+        target: judgement.target,
+        error: loggableError(error),
+      });
+    }
   }
 }
 
