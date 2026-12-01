@@ -1,7 +1,9 @@
 import { type AuthInfo, McpServer, requireScopes } from "@modelcontextprotocol/server";
 import { z } from "zod";
+import { ActivitySummarySchema } from "../api/activity-summary";
 import { BellSchema, toBellResponse, toWorkspaceResponse, WorkspaceSchema } from "../api/schemas";
 import { listActivity } from "../db/activity";
+import { resolveSummaryQuery, summarizeActivity, summaryToJson } from "../db/activity-summary";
 import { addBell, listBells, MAX_BELLS, removeBell } from "../db/bells";
 import {
   createFolder,
@@ -518,6 +520,44 @@ export function createMcpServer(
         })),
         nextCursor: next ? encodeCursor({ ...next, filter }) : null,
       });
+    },
+  );
+
+  server.registerTool(
+    "summarize_activity",
+    {
+      title: "読書の記録の集計",
+      description: `sendo-reader で読んだ記録を期間で集計する。切り口は article（記事ごと。読んでいた時間の合計の長い順）、feed（フィードごと）、weekday_hour（曜日 × 時。timeZone が要る）。「今日注目して読んだ記事」は、今日の 0 時から明日の 0 時までを article で集計すれば 1 回で取れる。workspaceIds を渡すと、今そのワークスペースに属する購読の記録だけを数える（名前は list_workspaces で ID に直す。当たったワークスペースは応答の workspaces に返り、取り違えた ID は入らない）。読んでいた時間が短い閲覧と、前の決めごとで記録した閲覧は数えない。${UNTRUSTED}`,
+      inputSchema: z.object({
+        since: z.iso
+          .datetime({ offset: true })
+          .describe("期間の始め（含む）。タイムゾーン付きの ISO 8601 日時"),
+        until: z.iso
+          .datetime({ offset: true })
+          .describe("期間の終わり（含まない）。タイムゾーン付きの ISO 8601 日時"),
+        groupBy: z.enum(["article", "feed", "weekday_hour"]),
+        limit: z
+          .int()
+          .optional()
+          .describe("article と feed の件数（1〜100、既定 20）。weekday_hour には渡さない"),
+        timeZone: z
+          .string()
+          .max(64)
+          .optional()
+          .describe("weekday_hour で分けるタイムゾーン（IANA の名前。例：Asia/Tokyo）"),
+        workspaceIds: z
+          .array(z.string().min(1))
+          .optional()
+          .describe("絞るワークスペースの ID（1〜100 個）。省くと全部を数える"),
+      }),
+      outputSchema: ActivitySummarySchema,
+      annotations: { readOnlyHint: true },
+    },
+    async (query) => {
+      const resolved = resolveSummaryQuery(query, { userId, now: platform.now() });
+      if ("error" in resolved) return failure(resolved.error);
+      const summary = await summarizeActivity(db, resolved.input);
+      return result(summaryToJson(summary));
     },
   );
 
