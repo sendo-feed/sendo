@@ -4,6 +4,7 @@ import { toFetchableUrl } from "../fetcher/url-guard";
 import { readLimited } from "../lib/read-limited";
 import type { DiscordConfig } from "../platform";
 import { FIXED_VALUES } from "../platform/config-values";
+import { isDiscordAccessDeniedCode, readDiscordErrorCode } from "./access-denied";
 
 const DISCORD_API = "https://discord.com/api/v10";
 const DISCORD_EPOCH_MS = Date.UTC(2015, 0, 1);
@@ -283,14 +284,7 @@ class DiscordHttpError extends FetchFeedError {
 export function isDiscordAccessDenied(error: unknown): boolean {
   if (!(error instanceof DiscordHttpError)) return false;
   // Discord のエラーコードで、プロキシや一時的な遮断と区別する。
-  return (
-    (error.status === 403 && (error.discordCode === 50001 || error.discordCode === 50013)) ||
-    (error.status === 404 &&
-      (error.discordCode === 10003 ||
-        error.discordCode === 10004 ||
-        error.discordCode === 10007 ||
-        error.discordCode === 10013))
-  );
+  return isDiscordAccessDeniedCode(error.status, error.discordCode);
 }
 
 /**
@@ -373,15 +367,5 @@ async function request<T>(
     if (error instanceof FetchFeedError) throw error;
     // レスポンス本文、トークン、認可コードをエラーやログに出さない。
     throw new FetchFeedError("network", "Discord API request failed");
-  }
-}
-
-async function readDiscordErrorCode(res: Response): Promise<number | undefined> {
-  try {
-    const bytes = await readLimited(res.body, res.headers.get("content-length"), 4096);
-    const payload = z.object({ code: z.number() });
-    return payload.safeParse(JSON.parse(new TextDecoder().decode(bytes))).data?.code;
-  } catch {
-    return undefined;
   }
 }

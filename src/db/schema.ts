@@ -1491,6 +1491,11 @@ export const systemSamples = sqliteTable("system_samples", {
   subscribedFeeds: integer("subscribed_feeds"),
   fetchAttempted: integer("fetch_attempted"),
   fetchFailed: integer("fetch_failed"),
+  /**
+   * 前に取った標本のあとからの、外のサービスごとの要求と失敗の数（system-status/external-calls.ts の
+   * ExternalCallCounts の並び）。前の版の sendo が取った行は null
+   */
+  externalCalls: text("external_calls"),
   databaseBytes: integer("database_bytes").notNull(),
   rssBytes: integer("rss_bytes").notNull(),
   heapUsedBytes: integer("heap_used_bytes").notNull(),

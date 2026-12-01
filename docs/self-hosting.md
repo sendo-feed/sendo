@@ -291,6 +291,7 @@ Claude.ai や ChatGPT のコネクタから `/mcp` に OAuth でつなぐには�
   - 途中で落ちた仕事（`job-lease-expired`）：直近 1 時間に、取り出したまま落ちることが続いて消した仕事が 1 件でもあれば危険（メモリ不足で落ちる仕事や、止まった仕事のしるし）
   - 記事の取り込み（`article-intake`）：購読中のフィードがあるのに、最後に記事を取り込んでから既定で 720 分（`ARTICLE_INTAKE_STALL_MINUTES`）を超えたら危険。購読が少ないか、更新のまれなフィードだけなら延ばします
   - 取得の失敗の割合（`feed-fetch-failure`）：直近 1 時間に取得を試した購読中のフィードのうち、25% 以上が失敗したら注意、50% 以上で危険（ネットワーク、DNS、プロキシの問題のしるし）。試したフィードが 10 未満なら判定しません。管理者には割合だけを出し、どのフィードかは出しません
+  - 外のサービスの失敗（`external-service`）：翻訳の Claude API（`claude-api`）、Discord の Bot の REST API（`discord-api`）、Web Push のプッシュサービス（`web-push`）ごとに、前の標本のあとからの要求がすべて失敗したら危険、一部が失敗したら注意。鍵の誤りや利用上限、相手の障害のしるしです。Web Push は、失敗が 1 台の端末だけなら注意にとどめます。1 つのチャンネルや端末だけの問題（Discord の権限、登録の切れた端末）は数えません。数はプロセスのメモリに持ち、起動し直すと 0 から数えます
 - 記録、標本、健全性の記録は保存容量（`STORAGE_LIMIT_MIB`）に含めません
 - 健全性の指標が危険（`critical`）のまま続けて 3 回の標本（`HEALTH_ALERT_SAMPLES_COUNT`）になると、管理者が sendo-reader の Settings で通知を受けている端末に Web Push で知らせます（`VAPID_SUBJECT` と `READER_URL` が要ります）。続いている間は 6 時間ごと（`HEALTH_ALERT_REPEAT_MINUTES`）に知らせ直し、解けたら同じ通知を解けたことに置き換えます。押すと System の画面が開きます。止めたいときは、その端末の通知の登録を外すか、`ADMIN_EMAILS` から外します
 - 記録、標本、健全性の記録、今の状態は、管理者だけが `/api/v1/admin/` の API で読めます。管理者は、メールが `ADMIN_EMAILS` にあるユーザーです。ほかのユーザーには 403（`admin_required`）を返します。`ADMIN_EMAILS` がなければ管理者はいませんが、記録と標本は取ります

@@ -4,6 +4,7 @@ import { createNodePlatform } from "../../../src/platform/node";
 import { createDiscordBotFetch } from "../../../src/platform/node/discord-rest";
 import { createSqliteJobQueue } from "../../../src/platform/node/job-queue";
 import { defaultConfigValues } from "../../../src/platform/resolve-config-values";
+import { createExternalCallCounter, NO_RESPONSE } from "../../../src/system-status/external-calls";
 import { testDatabase } from "../../db";
 import { fakeFetch, inThreadHeavyRead, unusedNative, unusedSyncUpdates } from "../../helpers";
 
@@ -177,4 +178,63 @@ it("Node の組み立てで Bot の読み取りに制限を反映し、通信失
   expect(upstream.calls).toHaveLength(2);
   expect((await platform.fetch("https://example.com/rss")).status).toBe(200);
   expect(upstream.calls).toHaveLength(3);
+});
+
+it("Bot の要求を、外のサービスの失敗として数える。チャンネルごとの 403 ／ 404 と Bot 全体でない 429 は数えない", async () => {
+  const counter = createExternalCallCounter();
+  const replies: (() => Response)[] = [
+    () => Response.json({ id: "1" }),
+    // チャンネルの権限がない（利用者が直すもの）
+    () => Response.json({ code: 50001 }, { status: 403 }),
+    () => Response.json({ code: 10003 }, { status: 404 }),
+    // エラーコードのない 403（プロキシなどが全部の要求を断る）
+    () => new Response("forbidden", { status: 403 }),
+    // トークンの失効
+    () => Response.json({ code: 0 }, { status: 401 }),
+    () => new Response(null, { status: 502 }),
+    () => {
+      throw new TypeError("fetch failed");
+    },
+  ];
+  const upstream = fakeFetch(() => (replies.shift() ?? (() => Response.json({})))());
+  let time = 10_000;
+  const fetch = createDiscordBotFetch(upstream.fetch, TOKEN, () => time, counter);
+  const responses: Response[] = [];
+  for (let i = 0; i < 6; i++) responses.push(await fetch(`${API}/channels/${i}`, bot));
+  await expect(fetch(`${API}/channels/9`, bot)).rejects.toThrow("fetch failed");
+  // 呼び出し元は、数える側が写しを読んだあとも本文を読める
+  expect(await responses[1]?.json()).toEqual({ code: 50001 });
+  expect(upstream.calls).toHaveLength(7);
+
+  // Bot 全体でない 429 は待機で扱い、Bot 全体の 429 は数える
+  const limited = createDiscordBotFetch(
+    fakeFetch((url) =>
+      Response.json(
+        { retry_after: 1, global: url.pathname.endsWith("/global") },
+        {
+          status: 429,
+          headers: url.pathname.endsWith("/global") ? { "x-ratelimit-global": "true" } : {},
+        },
+      ),
+    ).fetch,
+    TOKEN,
+    () => time,
+    counter,
+  );
+  await expect(limited(`${API}/channels/route`, bot)).rejects.toMatchObject({
+    code: "rate_limited",
+  });
+  time += 10_000;
+  await expect(limited(`${API}/global`, bot)).rejects.toMatchObject({ code: "rate_limited" });
+
+  // Bot のトークンを付けない要求（利用者の OAuth など）は数えない
+  await fetch(`${API}/users/@me`, { headers: { authorization: "Bearer user-token" } });
+
+  const discord = counter.snapshot().find((row) => row.service === "discord-api");
+  expect(discord).toEqual({
+    service: "discord-api",
+    requests: 9,
+    failures: { "403": 1, "401": 1, "502": 1, [NO_RESPONSE]: 1, "429": 1 },
+    failedRegistrations: 0,
+  });
 });

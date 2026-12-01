@@ -1,5 +1,11 @@
+import { isDiscordAccessDeniedCode, readDiscordErrorCode } from "../../discord/access-denied";
 import { FetchFeedError, parseRetryAfter } from "../../fetcher/fetch-feed";
 import { readLimited } from "../../lib/read-limited";
+import {
+  type ExternalCallCounter,
+  NO_RESPONSE,
+  recordSafely,
+} from "../../system-status/external-calls";
 
 const API = "https://discord.com";
 const VERSION = "/api/v10/";
@@ -78,6 +84,8 @@ export function createDiscordBotFetch(
   fetch: typeof globalThis.fetch,
   botToken: string,
   now: () => number = Date.now,
+  /** 外のサービスへの要求と失敗の数（docs/decisions/system-status.md の 12 の external-service） */
+  externalCalls?: ExternalCallCounter,
 ): typeof globalThis.fetch {
   const authorization = `Bot ${botToken}`;
   const bucketByRoute = new Map<string, string>();
@@ -105,7 +113,14 @@ export function createDiscordBotFetch(
     // 順番待ちを通信の期限に含めない。中断済みの仕事は送らない。
     const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
     const signal = init?.signal ? AbortSignal.any([init.signal, timeout]) : timeout;
-    const response = await fetch(input, { ...init, signal });
+    let response: Response;
+    try {
+      response = await fetch(input, { ...init, signal });
+    } catch (error) {
+      recordSafely(externalCalls, "discord-api", { failed: true, kind: NO_RESPONSE });
+      throw error;
+    }
+    if (response.status !== 429) await countDiscordResponse(externalCalls, response);
     const receivedAt = now();
     const receivedBucket = response.headers.get("x-ratelimit-bucket");
     if (receivedBucket) bucketByRoute.set(route, receivedBucket);
@@ -114,6 +129,12 @@ export function createDiscordBotFetch(
       : (bucketKey ?? routeKey);
     if (response.status === 429) {
       const { global, wait } = await readLimit(response, receivedAt);
+      // Bot 全体でない 429 は待機で扱い、失敗に数えない。Bot 全体の 429 は上限なので数える
+      recordSafely(
+        externalCalls,
+        "discord-api",
+        global ? { failed: true, kind: "429" } : { failed: false },
+      );
       if (!response.bodyUsed) void response.body?.cancel().catch(() => undefined);
       if (wait === undefined) throw rateLimited("Discord returned HTTP 429");
       const deadline = receivedAt + wait;
@@ -147,4 +168,31 @@ export function createDiscordBotFetch(
     );
     return task;
   };
+}
+
+/**
+ * Bot の要求の応答を数える。2xx 以外は失敗だが、Discord のエラーコードでチャンネル・サーバー・利用者ごとの
+ * 権限や存在の問題と分かる 403 ／ 404 は、その購読をした利用者が直すものなので数えない（エラーコードのない
+ * 403 ／ 404 は、プロキシなどが全部の要求を断ることもあるので数える）。本文は写しから読み、呼び出し元に残す
+ */
+async function countDiscordResponse(
+  externalCalls: ExternalCallCounter | undefined,
+  response: Response,
+): Promise<void> {
+  if (externalCalls === undefined) return;
+  if (response.ok) {
+    recordSafely(externalCalls, "discord-api", { failed: false });
+    return;
+  }
+  const code =
+    response.status === 403 || response.status === 404
+      ? await readDiscordErrorCode(response.clone())
+      : undefined;
+  recordSafely(
+    externalCalls,
+    "discord-api",
+    isDiscordAccessDeniedCode(response.status, code)
+      ? { failed: false }
+      : { failed: true, kind: String(response.status) },
+  );
 }

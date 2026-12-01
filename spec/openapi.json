@@ -2382,6 +2382,39 @@
         ],
         "description": "記事の取り込みと、フィードの取得の結果。健全性の指標 article-intake と feed-fetch-failure の材料"
       },
+      "AdminExternalCalls": {
+        "type": "object",
+        "properties": {
+          "service": {
+            "type": "string",
+            "description": "外のサービスの名前（claude-api、discord-api、web-push）。増えうる"
+          },
+          "requests": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "要求の数"
+          },
+          "failures": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "description": "失敗の種類（応答の状態コードの文字列か、応答がないことの no_response）ごとの数。送り先とメッセージは出さない"
+          },
+          "failedRegistrations": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "失敗した要求の送り先の登録の数（web-push だけ。ほかは 0）"
+          }
+        },
+        "required": [
+          "service",
+          "requests",
+          "failures",
+          "failedRegistrations"
+        ]
+      },
       "AdminRunningJob": {
         "type": "object",
         "properties": {
@@ -2448,6 +2481,16 @@
               }
             ]
           },
+          "externalCalls": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/AdminExternalCalls"
+            },
+            "description": "前に取った標本のあとからの、外のサービスへの要求と失敗の数。前の版の sendo が取った標本では null"
+          },
           "storage": {
             "type": "object",
             "properties": {
@@ -2502,6 +2545,7 @@
           "jobQueue",
           "gaveUpRuns",
           "feedActivity",
+          "externalCalls",
           "storage",
           "memory"
         ]
@@ -6280,6 +6324,13 @@
                     "feedActivity": {
                       "$ref": "#/components/schemas/AdminFeedActivity"
                     },
+                    "externalCalls": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/AdminExternalCalls"
+                      },
+                      "description": "最後に取った標本のあとからの、外のサービスへの要求と失敗の数（プロセスのメモリ。起動し直すと 0 から数える）。健全性の指標 external-service の材料"
+                    },
                     "running": {
                       "type": "array",
                       "items": {
@@ -6348,6 +6399,7 @@
                     "jobQueue",
                     "gaveUpRuns",
                     "feedActivity",
+                    "externalCalls",
                     "running",
                     "storage",
                     "memory",

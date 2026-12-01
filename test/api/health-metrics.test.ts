@@ -17,7 +17,8 @@ import { createTestPlatform, requestApp, subscribeFeed } from "../helpers";
 /*
  * 健全性の指標（docs/decisions/system-status.md の 12）のうち、標本にある値から決めるもの（storage-usage、
  * memory、job-queue-delay）、実行の記録から決めるもの（job-gave-up、job-lease-expired）、記事とフィードから決める
- * もの（article-intake、feed-fetch-failure）。標本は本番と同じく
+ * もの（article-intake、feed-fetch-failure）、外のサービスの数から決めるもの（external-service。数え方は
+ * test/system-status/external-calls.test.ts、discord-rest.test.ts、health-alerts.test.ts）。標本は本番と同じく
  * 10 分の区切りの定期実行で取り、記録の行で確かめる。保存容量の使用量、RSS、ジョブの表の待った長さ、窓の端の
  * 実行の記録、フィードの最後の取得の結果は、作るのに時間や量が要るので、表とメモリを直接決める。諦めることと、落ち続けた仕事を消すことは、
  * 本番と同じくジョブの表で起こす。
@@ -367,11 +368,13 @@ describe("標本の API", () => {
         storage: { measured: boolean | null };
         gaveUpRuns: unknown;
         feedActivity: unknown;
+        externalCalls: unknown;
         jobQueue: { oldestRunnableDueAt: string | null }[];
       }[];
     };
     expect(body.samples.map((row) => row.storage.measured)).toEqual([true, null]);
     expect(body.samples.map((row) => row.gaveUpRuns)).toEqual([[], null]);
+    expect(body.samples.map((row) => row.externalCalls === null)).toEqual([false, true]);
     expect(body.samples.map((row) => row.feedActivity)).toEqual([
       { lastArticleAt: null, subscribedFeeds: 0, fetchAttempted: 0, fetchFailed: 0 },
       null,
@@ -719,5 +722,80 @@ describe("取得の失敗の割合（feed-fetch-failure）", () => {
     await article(platform, "discord-feed", slot(1));
     await sample(platform, clock, slot(1));
     expect((await events("article-intake"))[0]?.ended_at).toBe(slot(1).getTime());
+  });
+});
+
+describe("外のサービスの失敗（external-service）", () => {
+  it("前の標本のあとに要求がなければ分からない。すべて失敗で critical、一部で warning、なければ ok", async () => {
+    const { platform, clock } = admin();
+    const slot = slots();
+    const calls = platform.externalCalls;
+    // 鍵の誤り：要求がすべて 401
+    calls.record("claude-api", { failed: true, kind: "401" });
+    calls.record("claude-api", { failed: true, kind: "401" });
+    await sample(platform, clock, slot(0));
+    expect(await events("external-service")).toEqual([
+      expect.objectContaining({
+        target: "claude-api",
+        state: "critical",
+        worst_value: 2,
+        unit: "requests",
+      }),
+    ]);
+
+    // 要求のない区切りは分からない：行を終えず、数えも変えない
+    await sample(platform, clock, slot(1));
+    expect((await events("external-service"))[0]).toMatchObject({
+      last_bad_at: slot(0).getTime(),
+      ended_at: null,
+      critical_streak: 1,
+    });
+
+    // 一部が失敗：warning
+    calls.record("claude-api", { failed: false });
+    calls.record("claude-api", { failed: true, kind: "529" });
+    await sample(platform, clock, slot(2));
+    expect((await events("external-service"))[0]).toMatchObject({
+      last_state: "warning",
+      last_bad_at: slot(2).getTime(),
+    });
+
+    // 失敗なし：終える
+    calls.record("claude-api", { failed: false });
+    await sample(platform, clock, slot(3));
+    expect((await events("external-service"))[0]?.ended_at).toBe(slot(3).getTime());
+  });
+
+  it("標本の行を入れたら、その分を引く。同じ時刻の行がすでにあれば引かず、次の標本に入る。標本と API は数を返す", async () => {
+    const { platform, clock } = admin();
+    const slot = slots();
+    const calls = platform.externalCalls;
+    calls.record("discord-api", { failed: true, kind: "401" });
+    await sample(platform, clock, slot(0));
+    calls.record("discord-api", { failed: true, kind: "401" });
+    // 同じ時刻の標本をもう一度（落ちてやり直したとき）：行を入れないので引かない
+    await sample(platform, clock, slot(0));
+    const status = (await (await requestApp(platform, "/api/v1/admin/status")).json()) as {
+      externalCalls: { service: string; requests: number; failures: Record<string, number> }[];
+    };
+    expect(status.externalCalls.find((row) => row.service === "discord-api")).toMatchObject({
+      requests: 1,
+      failures: { "401": 1 },
+    });
+    await sample(platform, clock, slot(1));
+    expect(calls.snapshot().every((row) => row.requests === 0)).toBe(true);
+
+    const response = await requestApp(
+      platform,
+      `/api/v1/admin/samples?since=${slot(0).toISOString()}&until=${slot(2).toISOString()}`,
+    );
+    const body = (await response.json()) as {
+      samples: { externalCalls: { service: string; requests: number }[] | null }[];
+    };
+    expect(
+      body.samples.map(
+        (row) => row.externalCalls?.find((c) => c.service === "discord-api")?.requests,
+      ),
+    ).toEqual([1, 1]);
   });
 });

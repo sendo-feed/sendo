@@ -1,0 +1,1 @@
+ALTER TABLE `system_samples` ADD `external_calls` text;
