@@ -16,8 +16,8 @@ import { createTestPlatform, requestApp } from "../helpers";
 const MINUTE = 60 * 1000;
 const MIB = 1024 * 1024;
 const SLOT_MS = 10 * MINUTE;
-/** 保存容量の上限（STORAGE_LIMIT_MIB を 256 にする） */
-const LIMIT_BYTES = 256 * MIB;
+/** 保存容量の上限（STORAGE_LIMIT_MIB を 250 にする。80% と 90% がちょうど整数のバイトになる） */
+const LIMIT_BYTES = 250 * MIB;
 
 function slots() {
   const base = Math.ceil(Date.now() / SLOT_MS) * SLOT_MS;
@@ -32,7 +32,7 @@ function admin(overrides: Partial<Platform> = {}) {
   const { platform } = createTestPlatform({
     now: () => clock.now,
     memory: () => ({ rssBytes: memory.rssBytes, heapUsedBytes: 40 * MIB }),
-    configValues: defaultConfigValues({ storageLimitMib: 256 }),
+    configValues: defaultConfigValues({ storageLimitMib: 250 }),
     ...overrides,
     auth: { ...base.auth, adminEmails: new Set([TEST_USER.email]) },
   });
