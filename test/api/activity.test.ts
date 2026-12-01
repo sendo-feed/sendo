@@ -862,4 +862,83 @@ describe("記事の閲覧の記録（docs/decisions/activity.md）", () => {
       ]),
     ).toBe(2);
   });
+
+  it("最初の項目は確かめ（時刻・形）を通ったものから選び、ID の大文字と小文字は同じに扱う", async () => {
+    const now = new Date("2026-12-01T03:00:00Z");
+    const { platform } = createTestPlatform({ now: () => now });
+    const user = await createUser();
+    const { articles } = await inboxArticles(platform, user, ["記事"], now);
+    const articleId = articles[0]?.id ?? "";
+    const link = (id: string, url: string, openedAt = "2026-12-01T02:59:00Z") => ({
+      id,
+      type: "link_opened",
+      articleId,
+      openedAt,
+      kind: "body",
+      url,
+    });
+    const typeOf = async (id: string) =>
+      (await testDb
+        .prepare("SELECT type, link_url FROM article_activity WHERE user_id = ? AND id = ?")
+        .bind(user.id, id)
+        .first<{ type: string; link_url: string | null }>()) ?? null;
+
+    // 1 つ目が時刻の外なら、2 つ目を最初の項目として記録する（閲覧とリンクのどの組み合わせでも）
+    const cases = [
+      ["view", "link"],
+      ["link", "link"],
+      ["link", "view"],
+      ["view", "view"],
+    ] as const;
+    for (const [outside, inside] of cases) {
+      const id = crypto.randomUUID();
+      const item = (kind: "view" | "link", startedAt: string) =>
+        kind === "view"
+          ? view(articleId, { id, startedAt, activeSeconds: 30, depth: 10 })
+          : link(id, "https://example.com/inside", startedAt);
+      expect(
+        await recorded(platform, user, [
+          item(outside, "2026-08-01T00:00:00Z"),
+          item(inside, "2026-12-01T02:59:00Z"),
+        ]),
+        `${outside} → ${inside}`,
+      ).toBe(1);
+      expect((await typeOf(id))?.type).toBe(inside === "view" ? "article_opened" : "link_opened");
+    }
+
+    // 1 つ目の URL が確かめを通らなければ、2 つ目を記録する
+    const invalidFirst = crypto.randomUUID();
+    expect(
+      await recorded(platform, user, [
+        link(invalidFirst, "mailto:someone@example.com"),
+        link(invalidFirst, "https://example.com/valid"),
+      ]),
+    ).toBe(1);
+    expect((await typeOf(invalidFirst))?.link_url).toBe("https://example.com/valid");
+
+    // 大文字の ID と小文字の ID は同じ項目
+    const cased = crypto.randomUUID();
+    expect(
+      await recorded(platform, user, [
+        link(cased.toUpperCase(), "https://example.com/upper"),
+        link(cased, "https://example.com/lower"),
+      ]),
+    ).toBe(1);
+    expect((await typeOf(cased))?.link_url).toBe("https://example.com/upper");
+
+    // 最初が短い閲覧（行を作らない）でも、同じ ID のリンクは捨てる
+    const shortView = crypto.randomUUID();
+    expect(
+      await recorded(platform, user, [
+        view(articleId, {
+          id: shortView,
+          startedAt: "2026-12-01T02:59:00Z",
+          activeSeconds: 1,
+          depth: 0,
+        }),
+        link(shortView, "https://example.com/after-view"),
+      ]),
+    ).toBe(0);
+    expect(await typeOf(shortView)).toBeNull();
+  });
 });

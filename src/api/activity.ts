@@ -1,6 +1,7 @@
 import { createRoute, OpenAPIHono, z } from "@hono/zod-openapi";
 import {
   ACTIVITY_BATCH_LIMIT,
+  ACTIVITY_RETENTION_MS,
   type ArticleView,
   type LinkOpen,
   recordArticleViews,
@@ -112,9 +113,16 @@ export function activityApi(platform: Platform) {
   app.openAPIRegistry.register("LinkOpenedEvent", LinkOpenedEventSchema);
   app.openAPIRegistry.register("LegacyArticleOpenEvent", LegacyArticleOpenEventSchema);
   return app.openapi(route, async (c) => {
+    const now = platform.now();
+    const earliest = now.getTime() - ACTIVITY_RETENTION_MS;
+    const latest = now.getTime() + FIXED_VALUES.activityFutureOffsetMinutes.value * 60 * 1000;
+    const inWindow = (time: string) => {
+      const at = Date.parse(time);
+      return at >= earliest && at <= latest;
+    };
     const views: ArticleView[] = [];
     const links: LinkOpen[] = [];
-    // 同じイベント ID の項目は、最初の項目の種類だけを残す。リンクは最初の項目だけを使い、閲覧は
+    // 時刻を含めて確かめを通った項目の中で、同じイベント ID の項目は、最初の項目の種類だけを残す。リンクは最初の項目だけを使い、閲覧は
     // 記録する側で値ごとに大きいほうにまとめる（docs/decisions/activity.md の 3）
     const firstTypes = new Map<string, "article_opened" | "link_opened">();
     for (const item of c.req.valid("json").events) {
@@ -122,6 +130,7 @@ export function activityApi(platform: Platform) {
       if (!parsed.success) continue;
       const event = parsed.data;
       if (!("type" in event)) continue;
+      if (!inWindow(event.type === "article_opened" ? event.startedAt : event.openedAt)) continue;
       const id = event.id.toLowerCase();
       const firstType = firstTypes.get(id);
       if (firstType !== undefined && (firstType !== event.type || event.type === "link_opened")) {
@@ -137,7 +146,8 @@ export function activityApi(platform: Platform) {
           depth: event.depth,
         });
       } else {
-        // URL は整えた形で数えて置く（あとで読むページと同じ。日本語などは % の形になる）
+        // URL は整えた形で数えて置く（整え方と長さの数え方は、あとで読むページと同じ。日本語などは
+        // % の形になる）
         const url = new URL(event.url).href;
         if (url.length > FIXED_VALUES.activityLinkUrlChars.value) continue;
         firstTypes.set(id, event.type);
@@ -151,7 +161,6 @@ export function activityApi(platform: Platform) {
       }
     }
     const userId = c.get("user").id;
-    const now = platform.now();
     const recorded =
       (await recordArticleViews(platform.db, {
         userId,
