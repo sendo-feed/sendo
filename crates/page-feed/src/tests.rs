@@ -561,3 +561,49 @@ fn does_not_parse_too_deeply_nested_pages() {
     assert!(find_cards(huge.as_bytes(), None, BASE).unwrap().too_deep);
     assert!(started.elapsed() < std::time::Duration::from_secs(2));
 }
+
+#[test]
+fn counts_self_closing_html_elements_but_not_svg_ones() {
+    let list: String = (1..=3)
+        .map(|i| card(&format!("p{i}"), "記事", ""))
+        .collect();
+    // HTML の解析は <div/> の `/` を無視して入れ子にする
+    let slashes = format!(
+        "<html><body>{}{list}</body></html>",
+        "<div/>".repeat(10_000)
+    );
+    assert!(find_cards(slashes.as_bytes(), None, BASE).unwrap().too_deep);
+    // SVG の中の <path/> は閉じる。アイコンの多いページを深すぎるとみなさない
+    let icons = format!(
+        "<html><body>{}{list}</body></html>",
+        "<span><svg viewBox=\"0 0 1 1\"><g><path d=\"M0\"/><path d=\"M1\"/></g></svg></span>"
+            .repeat(5_000)
+    );
+    let found = find_cards(icons.as_bytes(), None, BASE).unwrap();
+    assert!(!found.too_deep);
+    assert_eq!(found.cards.len(), 3);
+    // 閉じ忘れた span は、外側の閉じタグで閉じる
+    let unclosed = format!(
+        "<html><body>{}{list}</body></html>",
+        "<div><span>文字</div>".repeat(5_000)
+    );
+    assert!(
+        !find_cards(unclosed.as_bytes(), None, BASE)
+            .unwrap()
+            .too_deep
+    );
+}
+
+#[test]
+fn estimates_nesting_in_linear_time() {
+    // 深さ 1,000 の上で、開いていない名前の閉じタグと、開いて閉じるタグを大量に並べる
+    let html = format!(
+        "{}{}{}",
+        "<div>".repeat(1_000),
+        "</nope>".repeat(300_000),
+        "<b></b>".repeat(200_000)
+    );
+    let started = std::time::Instant::now();
+    assert!(nesting_depth(html.as_bytes()) <= MAX_NESTING);
+    assert!(started.elapsed() < std::time::Duration::from_secs(2));
+}
