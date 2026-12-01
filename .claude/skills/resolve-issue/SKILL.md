@@ -67,7 +67,8 @@ gh api "repos/{owner}/{repo}/issues/<サブ Issue の番号>/timeline?per_page=1
 
 ### 3. 次のサブ Issue を選ぶ
 
-範囲のうち、一覧の順番で最初の開いているサブ Issue。すべて閉じていれば[手順 8](#8-最後の確認をして親-issue-を閉じる)へ。
+- **親 Issue**：範囲のうち、一覧の順番で最初の開いているサブ Issue。すべて閉じていれば[手順 8](#8-最後の確認をして親-issue-を閉じる)へ。
+- **単独の Issue**：渡された Issue そのものを、この手順のあとの「サブ Issue」として扱う（決定の Issue なら手順 4、そうでなければ手順 5 へ）。手順 8 には進まず、マージしたら手順 7 の単独の Issue の終わり方で終える。開いた PR がないまま Issue が閉じていれば、何もせずに人間に伝える。
 
 ### 4. 決定のサブ Issue は、子に任せる前に中身を合意する
 
@@ -142,9 +143,10 @@ gh api "repos/{owner}/{repo}/commits/<SHA>/status" --jq '{state, statuses: [.sta
 - 確かめた SHA と結果（両レビュー、CI、却下した指摘）を PR のコメントに記録する。未公開のセキュリティ指摘は、却下したものも含めて対応状況だけを書く。進行記録に、「マージする予定」として PR と SHA を書く（「マージした PR」の欄には、マージを確かめてから書く）。そのあとで、最新 HEAD がその SHA と一致することを確かめ、その SHA を指定してスカッシュマージする。
 
 ```sh
-gh pr merge <番号> --squash --match-head-commit <確認済みのSHA> \
+gh pr merge <番号> --repo {owner}/{repo} --squash --match-head-commit <確認済みのSHA> \
   --subject "<PR のタイトル> (#<番号>)" --body-file <PR の説明のファイル>
 
+# --repo は省かない（省くと、今いるディレクトリのリポジトリの同じ番号の PR を指す）
 # gh pr merge が使えない環境では REST で。sha を渡すと --match-head-commit と同じく、HEAD が違えば失敗する
 gh api -X PUT repos/{owner}/{repo}/pulls/<番号>/merge \
   -f sha=<確認済みのSHA> -f merge_method=squash \
