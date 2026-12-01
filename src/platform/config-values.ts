@@ -475,6 +475,19 @@ export const CONFIG_VALUES = {
       "1 か月あれば、積み残しや容量の傾きを見られる。標本は 10 分に 1 行で、30 日で約 4,300 行",
     whenToChange: "長い傾きを見たいときは延ばす",
   },
+  healthEventRetentionDays: {
+    env: "HEALTH_EVENT_RETENTION_DAYS",
+    default: 30,
+    min: 1,
+    max: 90,
+    unit: "days",
+    decision: { file: "system-status.md", item: "4" },
+    summary: "終えた健全性の記録を残す日数（続いている記録は消さない）",
+    reason:
+      "標本と同じ 1 か月で、記録の行を時間の変化のグラフと並べて見返せる。悪い状態 1 回に 1 行なので、ふつうは 30 日で数十行",
+    whenToChange:
+      "詰まりの記録を長く見返したいときは延ばす。標本より長くすると、記録だけが残り、その間のグラフは見られない",
+  },
   translationLongThresholdChars: {
     env: "TRANSLATION_LONG_THRESHOLD_CHARS",
     default: 3000,

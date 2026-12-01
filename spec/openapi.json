@@ -2546,6 +2546,83 @@
           "finishedAt"
         ]
       },
+      "AdminHealthEvent": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "metric": {
+            "type": "string",
+            "description": "指標の名前（英語の固定の名前。今は backlog-delay だけ）。指標は今後増えるので、知らない値も文字のまま扱う"
+          },
+          "target": {
+            "type": "string",
+            "description": "指標の中の対象（backlog-delay なら積み残しの仕組みの名前）。分けない指標は空文字"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "warning",
+              "critical"
+            ],
+            "description": "この 1 回でいちばん悪かった状態。warning（注意）か critical（危険）"
+          },
+          "lastState": {
+            "type": "string",
+            "enum": [
+              "warning",
+              "critical"
+            ],
+            "description": "最後に当てた悪い標本の状態。warning か critical"
+          },
+          "startedAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "悪い状態になった最初の標本の時刻"
+          },
+          "lastBadAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "最後に悪かった標本の時刻"
+          },
+          "endedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "悪い状態でなくなった最初の標本の時刻。続いている間は null"
+          },
+          "worstValue": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "description": "いちばん悪かった値（悪いほど大きい）。求められなければ null"
+          },
+          "unit": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "値の単位（英語の固定の名前。backlog-delay は minutes）。値がなければ null。単位は今後増えうる"
+          }
+        },
+        "required": [
+          "id",
+          "metric",
+          "target",
+          "state",
+          "lastState",
+          "startedAt",
+          "lastBadAt",
+          "endedAt",
+          "worstValue",
+          "unit"
+        ]
+      },
       "AdminJobRunBucket": {
         "type": "object",
         "properties": {
@@ -6363,6 +6440,87 @@
                   },
                   "required": [
                     "runs",
+                    "nextCursor"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "入力が正しくない",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "管理者でない（ADMIN_EMAILS にメールがない）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/health-events": {
+      "get": {
+        "summary": "健全性の記録（管理者だけ）",
+        "description": "10 分ごとの標本で判定した、管理者が対処すべき健全性の指標の悪い状態を、1 回ごとに 1 行で、新しい順（始めた時刻の降順）に返す（docs/decisions/system-status.md の 8〜10）。次のページがあれば nextCursor を返す。",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "maxLength": 128,
+              "description": "前の応答の nextCursor"
+            },
+            "required": false,
+            "description": "前の応答の nextCursor",
+            "name": "cursor",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "description": "1 回に返す行の数（既定 20）"
+            },
+            "required": false,
+            "description": "1 回に返す行の数（既定 20）",
+            "name": "limit",
+            "in": "query"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "健全性の記録",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "events": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/AdminHealthEvent"
+                      }
+                    },
+                    "nextCursor": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "events",
                     "nextCursor"
                   ]
                 }

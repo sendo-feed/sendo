@@ -1478,6 +1478,52 @@ export const systemSamples = sqliteTable("system_samples", {
   heapUsedBytes: integer("heap_used_bytes").notNull(),
 });
 
+/** 健全性の指標の状態（docs/decisions/system-status.md の 8）。悪い状態は warning と critical */
+export const HEALTH_STATES = ["ok", "warning", "critical"] as const;
+export type HealthState = (typeof HEALTH_STATES)[number];
+export type BadHealthState = Exclude<HealthState, "ok">;
+
+/**
+ * 健全性の記録（docs/decisions/system-status.md の 9）。指標と対象ごとに、悪い状態の標本が続く間を 1 行に
+ * する。時刻はどれも標本の時刻（予定された区切りの時刻）。終えた時刻のない行（続いている行）は、指標と対象
+ * ごとに 1 つだけ。保存容量には含めず、1 日 1 回の片付けが、終えてから残す日数より古い行を消す（同じく
+ * 4）。同期に載せない
+ */
+export const healthEvents = sqliteTable(
+  "health_events",
+  {
+    id: text("id").primaryKey(),
+    /** 指標の名前（英語の固定の名前。backlog-delay など） */
+    metric: text("metric").notNull(),
+    /** 指標の中の対象（積み残しなら仕組みの名前）。分けない指標は空文字 */
+    target: text("target").notNull(),
+    /** いちばん悪かった状態（warning から critical に上げ、下げない） */
+    state: text("state", { enum: ["warning", "critical"] }).notNull(),
+    /** 最後に当てた悪い標本の状態 */
+    lastState: text("last_state", { enum: ["warning", "critical"] }).notNull(),
+    startedAt: integer("started_at", { mode: "timestamp_ms" }).notNull(),
+    /** 最後に悪かった標本の時刻。同じ時刻の標本を二度当てないための印も兼ねる */
+    lastBadAt: integer("last_bad_at", { mode: "timestamp_ms" }).notNull(),
+    /** 終えた標本の時刻。続いている間は null */
+    endedAt: integer("ended_at", { mode: "timestamp_ms" }),
+    /** いちばん悪かった値（悪いほど大きい 0 以上の整数）。求められなければ null */
+    worstValue: integer("worst_value"),
+    /** 値の単位（英語の固定の名前。minutes など）。値がなければ null */
+    unit: text("unit"),
+    /** 危険（critical）が続けて何回か。warning の標本で 0 に戻す */
+    criticalStreak: integer("critical_streak").notNull(),
+  },
+  (table) => [
+    uniqueIndex("health_events_ongoing_idx")
+      .on(table.metric, table.target)
+      .where(sql`${table.endedAt} is null`),
+    // 新しい順の一覧
+    index("health_events_started_idx").on(table.startedAt, table.id),
+    // 片付け
+    index("health_events_ended_idx").on(table.endedAt).where(sql`${table.endedAt} is not null`),
+  ],
+);
+
 export type User = typeof users.$inferSelect;
 export type PageContent = typeof pageContents.$inferSelect;
 export type Identity = typeof identities.$inferSelect;

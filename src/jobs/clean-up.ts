@@ -9,6 +9,7 @@ import {
   deleteContentNotes,
   readOldContentNotes,
 } from "../db/content";
+import { collectOldHealthEvents } from "../db/health-events";
 import { collectExpiredPushRegistrations } from "../db/push-registrations";
 import { collectRemovals, REMOVAL_RETENTION_MS, raiseRemovalHorizons } from "../db/retention";
 import { collectDeletedSavedPages, SAVED_PAGE_REMOVAL_RETENTION_MS } from "../db/saved";
@@ -46,6 +47,10 @@ export const SWEEP_ROUNDS = {
   jobRuns: 20,
   // 標本は 1 日 144 行。残す日数を縮めた直後の分は、翌日以降に回す
   systemSamples: 4,
+  // 健全性の記録はふつう 1 日に数行。待ちが 1 回に拾える数の前後を行き来すると、対象ごとに標本のたびに
+  // 行ができうる（10 の対象で 1 日 720 行まで）。文の行の数の下限（100）でも、対象が増えても追いつくよう、
+  // その 2 倍ほど消せる回数にする（消すものがなければ、すぐ抜ける）
+  healthEvents: 16,
 } as const;
 
 export type CleanUpOutcome = {
@@ -72,6 +77,8 @@ export type CleanUpOutcome = {
   jobRuns: number;
   /** 残す日数より古い、裏の仕組みの標本 */
   systemSamples: number;
+  /** 終えてから残す日数より古い、健全性の記録 */
+  healthEvents: number;
 };
 
 /** 消し切るか、文の数の上限に届くまで、消すのを繰り返す */
@@ -252,6 +259,13 @@ export async function runCleanUp(
     collectOldSystemSamples(db, { before: new Date(now - sampleRetentionMs), limit: batch }),
   );
 
+  // 終えてから残す日数より古い健全性の記録（docs/decisions/system-status.md の 4）。ちょうどその日数の
+  // ものと、続いている記録は残す
+  const healthEventRetentionMs = platform.configValues.healthEventRetentionDays * DAY_MS;
+  const healthEvents = await repeat(SWEEP_ROUNDS.healthEvents, batch, () =>
+    collectOldHealthEvents(db, { before: new Date(now - healthEventRetentionMs), limit: batch }),
+  );
+
   return {
     inbox,
     articles,
@@ -268,5 +282,6 @@ export async function runCleanUp(
     candidates,
     jobRuns,
     systemSamples,
+    healthEvents,
   };
 }

@@ -382,12 +382,17 @@ type JobQueueJson = Omit<JobQueueTypeCounts, "oldestUnclaimedDueAt"> & {
   oldestUnclaimedDueAt: number | null;
 };
 
+/** 標本に残す項目だけを書く（今の状態の値は、標本に残さない項目も持つ） */
 function backlogToJson(row: SampledBacklog): BacklogJson {
   return {
-    ...row,
+    name: row.name,
+    pending: row.pending,
     oldestPendingAt: row.oldestPendingAt?.getTime() ?? null,
     lastProgressAt: row.lastProgressAt?.getTime() ?? null,
+    perRunCount: row.perRunCount,
+    delayAfterMinutes: row.delayAfterMinutes,
     waitedSince: row.waitedSince?.getTime() ?? null,
+    state: row.state,
   };
 }
 

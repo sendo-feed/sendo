@@ -8,7 +8,12 @@
 import { createRoute, OpenAPIHono, z } from "@hono/zod-openapi";
 import type { MiddlewareHandler } from "hono";
 import { BACKLOG_NAMES, BACKLOG_STATES, type SampledBacklog } from "../db/backlogs";
-import { JOB_RUN_RESULTS, type User } from "../db/schema";
+import {
+  decodeHealthEventCursor,
+  encodeHealthEventCursor,
+  listHealthEvents,
+} from "../db/health-events";
+import { HEALTH_STATES, JOB_RUN_RESULTS, type User } from "../db/schema";
 import { readStorageUsage } from "../db/storage";
 import {
   decodeJobRunCursor,
@@ -47,6 +52,10 @@ export const STATUS_CACHE_MS = FIXED_VALUES.systemStatusReuseSeconds.value * 100
 /** 実行の記録の一覧で、1 回に返す行の数の既定と上限 */
 export const JOB_RUN_PAGE_DEFAULT = 50;
 export const JOB_RUN_PAGE_MAX = 200;
+
+/** 健全性の記録の一覧で、1 回に返す行の数の既定と上限 */
+export const HEALTH_EVENT_PAGE_DEFAULT = 20;
+export const HEALTH_EVENT_PAGE_MAX = 100;
 
 /** 集計の区切り */
 const BUCKETS = { "10m": 10 * 60 * 1000, "1h": 60 * 60 * 1000, "1d": 24 * 60 * 60 * 1000 } as const;
@@ -351,6 +360,77 @@ const summaryRoute = createRoute({
   },
 });
 
+const badHealthStates = HEALTH_STATES.filter((state) => state !== "ok") as ["warning", "critical"];
+
+const HealthEventSchema = z
+  .object({
+    id: z.string(),
+    metric: z.string().openapi({
+      description:
+        "指標の名前（英語の固定の名前。今は backlog-delay だけ）。指標は今後増えるので、知らない値も文字のまま扱う",
+    }),
+    target: z.string().openapi({
+      description:
+        "指標の中の対象（backlog-delay なら積み残しの仕組みの名前）。分けない指標は空文字",
+    }),
+    state: z.enum(badHealthStates).openapi({
+      description: "この 1 回でいちばん悪かった状態。warning（注意）か critical（危険）",
+    }),
+    lastState: z.enum(badHealthStates).openapi({
+      description: "最後に当てた悪い標本の状態。warning か critical",
+    }),
+    startedAt: dateTime.openapi({ description: "悪い状態になった最初の標本の時刻" }),
+    lastBadAt: dateTime.openapi({ description: "最後に悪かった標本の時刻" }),
+    endedAt: dateTime.nullable().openapi({
+      description: "悪い状態でなくなった最初の標本の時刻。続いている間は null",
+    }),
+    worstValue: z.int().nonnegative().nullable().openapi({
+      description: "いちばん悪かった値（悪いほど大きい）。求められなければ null",
+    }),
+    unit: z.string().nullable().openapi({
+      description:
+        "値の単位（英語の固定の名前。backlog-delay は minutes）。値がなければ null。単位は今後増えうる",
+    }),
+  })
+  .openapi("AdminHealthEvent");
+
+const healthEventsRoute = createRoute({
+  method: "get",
+  path: "/admin/health-events",
+  summary: "健全性の記録（管理者だけ）",
+  description:
+    "10 分ごとの標本で判定した、管理者が対処すべき健全性の指標の悪い状態を、1 回ごとに 1 行で、新しい順（始めた時刻の降順）に返す（docs/decisions/system-status.md の 8〜10）。次のページがあれば nextCursor を返す。",
+  request: {
+    query: z.object({
+      cursor: z.string().max(128).optional().openapi({ description: "前の応答の nextCursor" }),
+      limit: z.coerce
+        .number()
+        .int()
+        .min(1)
+        .max(HEALTH_EVENT_PAGE_MAX)
+        .optional()
+        .openapi({
+          description: `1 回に返す行の数（既定 ${HEALTH_EVENT_PAGE_DEFAULT}）`,
+        }),
+    }),
+  },
+  responses: {
+    200: {
+      description: "健全性の記録",
+      content: {
+        "application/json": {
+          schema: z.object({
+            events: z.array(HealthEventSchema),
+            nextCursor: z.string().nullable(),
+          }),
+        },
+      },
+    },
+    400: badRequest,
+    403: adminRequired,
+  },
+});
+
 /**
  * 重い読み取りで集めた値の使い回し（決定の 6）。集めている途中は、同じ集計を待たせて 1 回にまとめる。
  * 15 秒は集め終えた時刻から数える。アプリを組み立て直しても使い回せるよう、Platform ごとに持つ
@@ -494,6 +574,33 @@ export function adminApi(platform: Platform) {
             finishedAt: run.finishedAt.toISOString(),
           })),
           nextCursor: next === null ? null : encodeJobRunCursor(next),
+        },
+        200,
+      );
+    })
+    .openapi(healthEventsRoute, async (c) => {
+      const query = c.req.valid("query");
+      const cursor = query.cursor === undefined ? undefined : decodeHealthEventCursor(query.cursor);
+      if (cursor === null) return c.json(errorBody("invalid_cursor", "cursor is invalid"), 400);
+      const { events, next } = await listHealthEvents(platform.db, {
+        cursor,
+        limit: query.limit ?? HEALTH_EVENT_PAGE_DEFAULT,
+      });
+      return c.json(
+        {
+          events: events.map((event) => ({
+            id: event.id,
+            metric: event.metric,
+            target: event.target,
+            state: event.state,
+            lastState: event.lastState,
+            startedAt: event.startedAt.toISOString(),
+            lastBadAt: event.lastBadAt.toISOString(),
+            endedAt: event.endedAt?.toISOString() ?? null,
+            worstValue: event.worstValue,
+            unit: event.unit,
+          })),
+          nextCursor: next === null ? null : encodeHealthEventCursor(next),
         },
         200,
       );
