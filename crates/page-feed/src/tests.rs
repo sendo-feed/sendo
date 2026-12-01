@@ -573,6 +573,28 @@ fn counts_self_closing_html_elements_but_not_svg_ones() {
         "<div/>".repeat(10_000)
     );
     assert!(find_cards(slashes.as_bytes(), None, BASE).unwrap().too_deep);
+    // 自己終了した <svg/> と <math/> のあとの <div/> も数える
+    for opener in ["<svg/>", "<math/>", "<SVG />"] {
+        let after = format!(
+            "<html><body>{opener}{}{list}</body></html>",
+            "<div/>".repeat(10_000)
+        );
+        assert!(
+            find_cards(after.as_bytes(), None, BASE).unwrap().too_deep,
+            "{opener}"
+        );
+    }
+    // SVG の中でも、HTML の要素（div）が来ると SVG の外に出る。foreignObject の中は HTML として読む
+    for opener in ["<svg>", "<svg><foreignObject>", "<math><mi>"] {
+        let inside = format!(
+            "<html><body>{opener}{}{list}</body></html>",
+            "<div/>".repeat(10_000)
+        );
+        assert!(
+            find_cards(inside.as_bytes(), None, BASE).unwrap().too_deep,
+            "{opener}"
+        );
+    }
     // SVG の中の <path/> は閉じる。アイコンの多いページを深すぎるとみなさない
     let icons = format!(
         "<html><body>{}{list}</body></html>",

@@ -128,10 +128,72 @@ const RAW_TEXT: &[&str] = &[
     "script", "style", "textarea", "title", "xmp", "noembed", "iframe",
 ];
 
+/// SVG と MathML の中に来ると、SVG と MathML を閉じて HTML に戻るタグ（HTML の解析の決まり）
+const FOREIGN_BREAKOUT: &[&str] = &[
+    "b",
+    "big",
+    "blockquote",
+    "body",
+    "br",
+    "center",
+    "code",
+    "dd",
+    "div",
+    "dl",
+    "dt",
+    "em",
+    "embed",
+    "font",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "head",
+    "hr",
+    "i",
+    "img",
+    "li",
+    "listing",
+    "menu",
+    "meta",
+    "nobr",
+    "ol",
+    "p",
+    "pre",
+    "ruby",
+    "s",
+    "small",
+    "span",
+    "strong",
+    "strike",
+    "sub",
+    "sup",
+    "table",
+    "tt",
+    "u",
+    "ul",
+    "var",
+];
+/// SVG と MathML の中で、中身を HTML として読む要素
+const INTEGRATION_POINTS: &[&str] = &[
+    "foreignobject",
+    "desc",
+    "title",
+    "annotation-xml",
+    "mi",
+    "mo",
+    "mn",
+    "ms",
+    "mtext",
+];
+
 /// 開いた要素の名前を積み、閉じタグでその要素まで戻して、入れ子のいちばん深いところを見積もる
 /// （HTML の解析と同じく、閉じ忘れた内側の要素は外側の閉じタグで閉じる）。自己終了の `/` は、HTML の
-/// 解析と同じく SVG と MathML の中でだけ認める（`<div/>` は閉じない）。バイト列を 1 回たどり、
-/// MAX_NESTING を超えたところでやめる
+/// 解析と同じく SVG と MathML の中の要素（`<svg/>` そのものを含む）でだけ認める（`<div/>` は閉じない）。
+/// SVG と MathML の中に HTML の要素が来たら、解析と同じく SVG と MathML を閉じる。バイト列を 1 回
+/// たどり、MAX_NESTING を超えたところでやめる
 fn nesting_depth(bytes: &[u8]) -> usize {
     let find = |from: usize, needle: &[u8]| {
         bytes
@@ -142,12 +204,21 @@ fn nesting_depth(bytes: &[u8]) -> usize {
             })
             .map(|position| from + position)
     };
-    let mut open: Vec<String> = Vec::new();
-    // 開いている要素の名前ごとの数（閉じタグで、開いていない名前を探さないため）と、SVG と MathML の数
+    // 開いた要素の名前と、SVG と MathML の中の要素か
+    let mut open: Vec<(String, bool)> = Vec::new();
+    // 開いている要素の名前ごとの数（閉じタグで、開いていない名前を探さないため）
     let mut opened: HashMap<String, usize> = HashMap::new();
-    let mut foreign = 0usize;
     let mut deepest = 0;
     let mut i = 0;
+    let pop = |open: &mut Vec<(String, bool)>, opened: &mut HashMap<String, usize>| {
+        let closed = open.pop();
+        if let Some((name, _)) = &closed
+            && let Some(count) = opened.get_mut(name)
+        {
+            *count -= 1;
+        }
+        closed
+    };
     while i < bytes.len() && deepest <= MAX_NESTING {
         if bytes[i] != b'<' {
             i += 1;
@@ -177,13 +248,7 @@ fn nesting_depth(bytes: &[u8]) -> usize {
             // 開いている同じ名前の要素まで戻す。探すのは開いているときだけで、探した分だけ取り除くので、
             // 全体でたどる量はタグの数に比例する
             if opened.get(&name).copied().unwrap_or(0) > 0 {
-                while let Some(closed) = open.pop() {
-                    if let Some(count) = opened.get_mut(&closed) {
-                        *count -= 1;
-                    }
-                    if closed == "svg" || closed == "math" {
-                        foreign -= 1;
-                    }
+                while let Some((closed, _)) = pop(&mut open, &mut opened) {
                     if closed == name {
                         break;
                     }
@@ -191,25 +256,34 @@ fn nesting_depth(bytes: &[u8]) -> usize {
             }
             continue;
         }
-        if NOT_NESTED.contains(&name.as_str()) {
-            continue;
+        // 今いる場所が SVG と MathML の中（HTML として読む要素の中を除く）か
+        let mut in_foreign = open.last().is_some_and(|(parent, foreign)| {
+            *foreign && !INTEGRATION_POINTS.contains(&parent.as_str())
+        });
+        if in_foreign && FOREIGN_BREAKOUT.contains(&name.as_str()) {
+            // SVG と MathML を閉じて、HTML に戻る
+            while open.last().is_some_and(|(_, foreign)| *foreign) {
+                pop(&mut open, &mut opened);
+            }
+            in_foreign = false;
         }
+        let foreign = in_foreign || name == "svg" || name == "math";
         let self_closing = tag_end > 0 && bytes.get(tag_end - 1) == Some(&b'/');
-        if self_closing && foreign > 0 {
+        if foreign && self_closing {
             continue;
         }
-        if RAW_TEXT.contains(&name.as_str()) {
+        if !foreign && NOT_NESTED.contains(&name.as_str()) {
+            continue;
+        }
+        if !foreign && RAW_TEXT.contains(&name.as_str()) {
             // 中身は HTML として読まないので、閉じタグまで飛ばす（中の `<` を数えない）
             let mut close = b"</".to_vec();
             close.extend_from_slice(name.as_bytes());
             i = find(i, &close).unwrap_or(bytes.len());
             continue;
         }
-        if name == "svg" || name == "math" {
-            foreign += 1;
-        }
         *opened.entry(name.clone()).or_default() += 1;
-        open.push(name);
+        open.push((name, foreign));
         deepest = deepest.max(open.len());
     }
     deepest
