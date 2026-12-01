@@ -32,6 +32,74 @@
       }
     },
     "schemas": {
+      "ArticleViewEvent": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "閲覧ごとのイベント ID。同じ閲覧を送り直すときも同じ値"
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "article_opened"
+            ]
+          },
+          "articleId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "startedAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "閲覧を始めた時刻"
+          },
+          "activeSeconds": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "読んでいた時間（秒）"
+          },
+          "depth": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 100,
+            "description": "どこまで読んだか（0〜100）"
+          }
+        },
+        "required": [
+          "id",
+          "type",
+          "articleId",
+          "startedAt",
+          "activeSeconds",
+          "depth"
+        ]
+      },
+      "LegacyArticleOpenEvent": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "articleId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "occurredAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "id",
+          "articleId",
+          "occurredAt"
+        ]
+      },
       "Error": {
         "type": "object",
         "properties": {
@@ -3992,8 +4060,8 @@
     },
     "/activity": {
       "post": {
-        "summary": "reader で記事を開いた記録を受け取る",
-        "description": "イベント ID は、同じ開封を送り直すときも同じ値を使う。応答はこのリクエストで新しく記録した件数を返す。",
+        "summary": "reader での記事の閲覧を記録する",
+        "description": "同じ閲覧は同じイベント ID で送り直し、読んでいた時間とどこまで読んだかを、それぞれ大きいほうに更新する。読んでいた時間が短い閲覧は記録しない。形の合わない項目は、その項目だけを記録しない。応答は、作った行と値を大きくした行の数。",
         "requestBody": {
           "required": true,
           "content": {
@@ -4004,26 +4072,13 @@
                   "events": {
                     "type": "array",
                     "items": {
-                      "type": "object",
-                      "properties": {
-                        "id": {
-                          "type": "string",
-                          "format": "uuid"
+                      "oneOf": [
+                        {
+                          "$ref": "#/components/schemas/ArticleViewEvent"
                         },
-                        "articleId": {
-                          "type": "string",
-                          "minLength": 1,
-                          "maxLength": 64
-                        },
-                        "occurredAt": {
-                          "type": "string",
-                          "format": "date-time"
+                        {
+                          "$ref": "#/components/schemas/LegacyArticleOpenEvent"
                         }
-                      },
-                      "required": [
-                        "id",
-                        "articleId",
-                        "occurredAt"
                       ]
                     },
                     "minItems": 1,
@@ -4039,7 +4094,7 @@
         },
         "responses": {
           "200": {
-            "description": "このリクエストで新しく記録した件数",
+            "description": "作った行と値を大きくした行の数",
             "content": {
               "application/json": {
                 "schema": {
@@ -4058,7 +4113,7 @@
             }
           },
           "400": {
-            "description": "入力が正しくない",
+            "description": "events が 1〜50 件の項目の並びになっていない",
             "content": {
               "application/json": {
                 "schema": {
