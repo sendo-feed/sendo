@@ -123,7 +123,8 @@ gh api "repos/{owner}/{repo}/pulls/<番号>/comments" --paginate \
 - **却下するもの**：その指摘に理由を返信する。
 
 ```sh
-gh api -X POST "repos/{owner}/{repo}/pulls/<番号>/comments/<コメントID>/replies" -f body="<却下の理由>"
+# 理由はファイルに書いて渡す（指摘のコード片のバッククォートや $(...) を、コマンドの文に書き写さない）
+gh api -X POST "repos/{owner}/{repo}/pulls/<番号>/comments/<コメントID>/replies" -F body=@<却下の理由のファイル>
 ```
 
 - 指摘に応えるために `docs/decisions/` の決定を変える必要が出たら、直さずにそこで止め、2人に相談する。
@@ -153,8 +154,15 @@ gh api -X POST "repos/{owner}/{repo}/pulls/<番号>/comments/<コメントID>/re
 - 対象 SHA と確認した両レビュー・CI の結果を PR に記録する。人間のマージ指示を受けたときだけ（「#N を resolve して」も指示で、範囲とマージの条件は CONTRIBUTING.md の「渡された Issue をエージェントが最後まで進める」に従う。`/resolve-issue` の子はマージせず、親に報告する）、確認済みの SHA を指定してスカッシュマージし、[マージ後の片付け](#マージ後の片付け)まで行う。
 
 ```sh
-gh pr merge <番号> --squash --match-head-commit <確認済みのSHA> \
-  --subject "<PR のタイトル> (#<番号>)" --body "<PR の説明>"
+# PR のタイトルと説明は、コマンドの文に書き写さない（$(...) などを含むタイトルが、シェルで命令として評価されるため）。
+# API から変数とファイルに読み、1 回のシェルの呼び出しの中で使う（変数は次の呼び出しに残らない）
+set -euo pipefail
+title=$(gh api "repos/{owner}/{repo}/pulls/<番号>" --jq .title)
+gh api "repos/{owner}/{repo}/pulls/<番号>" --jq '.body // ""' > <PR の説明のファイル>
+# --repo の {owner}/{repo} は gh api と違って置き換わらないので、実際の owner/repo を書く。
+# 確認済みの SHA は、上で PR に記録した SHA。40 桁の 16 進であることを確かめてから渡す
+gh pr merge <番号> --repo <owner>/<repo> --squash --match-head-commit <確認済みのSHA> \
+  --subject "$title (#<番号>)" --body-file <PR の説明のファイル>
 ```
 
 ## マージ後の片付け
