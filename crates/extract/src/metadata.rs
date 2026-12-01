@@ -239,7 +239,8 @@ fn comparable(url: &url::Url) -> String {
     url.set_fragment(None);
     let path = url.path().trim_end_matches('/').to_owned();
     url.set_path(&path);
-    url.as_str().trim_end_matches('/').to_owned()
+    // パスの末尾の `/` だけを除く（クエリの末尾は除かない。`?id=one` と `?id=one/` は別のページ）
+    url.as_str().to_owned()
 }
 
 /// `datePublished` の値（文字だけを読む）
@@ -501,6 +502,24 @@ mod tests {
             "",
         );
         assert_eq!(none.published_at_ms, Some(ms("2026-11-28T00:00:00Z")));
+
+        // クエリで記事を見分けるページでは、クエリの末尾の `/` を除かない
+        let query_page = |related: &str, own: &str| {
+            let html = format!(
+                "<!doctype html><html><head>{}{}</head><body></body></html>",
+                json_ld(related),
+                json_ld(own)
+            );
+            read(
+                &Document::from(html),
+                &url::Url::parse("https://example.com/article?id=one").unwrap(),
+            )
+        };
+        let by_query = query_page(
+            r#"{"@type":"Article","url":"https://example.com/article?id=one/","datePublished":"2020-01-01T00:00:00Z"}"#,
+            r#"{"@type":"Article","url":"https://example.com/article/?id=one","datePublished":"2026-11-25T00:00:00Z"}"#,
+        );
+        assert_eq!(by_query.published_at_ms, Some(ms("2026-11-25T00:00:00Z")));
 
         // 相対の URL も、ページの URL を基準に比べる
         let relative =
