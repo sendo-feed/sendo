@@ -431,6 +431,33 @@ export const CONFIG_VALUES = {
     whenToChange:
       "うるさいときは延ばす（最大の 7 日なら、ほぼ始めの 1 通だけ）。早く思い出したいときは縮める（最小の 60 分）",
   },
+  jobQueueDelayMinutes: {
+    env: "JOB_QUEUE_DELAY_MINUTES",
+    default: 30,
+    min: 5,
+    max: 10080,
+    unit: "minutes",
+    decision: { file: "system-status.md", item: "12" },
+    summary:
+      "ジョブの表の遅れ（job-queue-delay）を危険とする長さ。取り出したことのない、時期の来た仕事のいちばん古いもの（取得に失敗した Discord の購読の、待機の行を除く）が、これを超えて待ったら critical。仕事の種類ごとに見る",
+    reason:
+      "仕事はふつう時期が来てから数秒で動く。多くのフィードを一度に購読した直後の、ページの本文の抽出の山のような一時の待ちは、たいてい 30 分で片付く",
+    whenToChange:
+      "遅いサーバーや、一度に多くの仕事を積む使い方で、正常なのに鳴るときは延ばす。早く気づきたいときは縮める",
+  },
+  memoryRssCriticalMib: {
+    env: "MEMORY_RSS_CRITICAL_MIB",
+    default: 1536,
+    min: 1280,
+    max: 1048576,
+    unit: "mib",
+    decision: { file: "system-status.md", item: "12" },
+    summary: "メモリ（memory）を危険とする RSS。これを超えたら critical",
+    reason:
+      "計測では、sendo はふだん約 870MiB〜1.2GiB を使う（container.md の 2）。その最大に余裕を足し、2GB のサーバーで OS と reader のコンテナの分を残せる量",
+    whenToChange:
+      "メモリの大きいサーバーで、余裕があるときは増やす。ほかのコンテナを多く並べて、早く気づきたいときは減らす（ふだんの量より小さくすると、いつも危険になる）",
+  },
   tagJudgePerJobCount: {
     env: "TAG_JUDGE_PER_JOB_COUNT",
     default: 500,

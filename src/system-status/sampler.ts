@@ -60,6 +60,7 @@ export async function takeSystemSample(
     jobQueue: heavy.jobQueue,
     storageUsedBytes: usage.bytes,
     storageLimitBytes: usage.limitBytes,
+    storageMeasured: usage.unmeasured === 0,
     databaseBytes: heavy.databaseBytes,
     rssBytes: memory.rssBytes,
     heapUsedBytes: memory.heapUsedBytes,
@@ -71,6 +72,14 @@ export async function takeSystemSample(
     const judgements = judgeHealth(options.metrics ?? HEALTH_METRICS, {
       at: heavy.at,
       backlogs: heavy.backlogs,
+      jobQueue: heavy.jobQueue,
+      storage: {
+        usedBytes: usage.bytes,
+        limitBytes: usage.limitBytes,
+        measured: usage.unmeasured === 0,
+      },
+      rssBytes: memory.rssBytes,
+      configValues: platform.configValues,
     });
     const { resolved } = await recordHealthJudgements(platform.db, scheduledTime, judgements);
     // 管理者への知らせ（決定の 11）。失敗しても記録は残し、ログに出す

@@ -22,6 +22,8 @@ const DEFAULTS = {
   healthEventRetentionDays: 30,
   healthAlertSamplesCount: 3,
   healthAlertRepeatMinutes: 360,
+  jobQueueDelayMinutes: 30,
+  memoryRssCriticalMib: 1536,
   translationLongThresholdChars: 3000,
   feedLeaseRoundsPerScheduleCount: 20,
   backgroundIntervalMinutes: 10,

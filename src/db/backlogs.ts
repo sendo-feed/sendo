@@ -73,7 +73,7 @@ export interface BacklogStatus extends BacklogReport {
   waitedSince: Date | null;
   /**
    * 起点を sendo が起動した時刻にしたか（最後に進んだ時刻から測る仕組みで、待ちがあり、最後に進んだ時刻が空か
-   * 起動した時刻より前のとき）。健全性の指標が、起動し直した直後を「分からない」とするのに使う（決定の 8）。
+   * 起動した時刻より前のとき）。健全性の指標が、起動し直した直後を「分からない」とするのに使う（決定の 12）。
    * API と標本には出さない
    */
   measuredFromStartup: boolean;

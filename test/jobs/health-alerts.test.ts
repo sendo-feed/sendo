@@ -72,7 +72,12 @@ function fakeMetric() {
  * @param options.adminEmails 省くと、作った管理者のメールだけ
  */
 async function createWorld(
-  options: { adminEmails?: (adminEmail: string) => string[]; overrides?: Partial<Platform> } = {},
+  options: {
+    adminEmails?: (adminEmail: string) => string[];
+    overrides?: Partial<Platform>;
+    /** 判定する指標。省くとテスト用の指標だけ */
+    metrics?: readonly HealthMetric[];
+  } = {},
 ) {
   const clock = { now: new Date(Math.ceil(Date.now() / SLOT_MS) * SLOT_MS) };
   const service = createPushService();
@@ -104,7 +109,7 @@ async function createWorld(
     /** 本番と同じく、10 分の区切りの定期実行で標本を取り、終わるまで待つ */
     async sample(i: number) {
       clock.now = new Date(start + i * SLOT_MS);
-      const sampler = createSystemSampler(platform, { metrics: [fake2.metric] });
+      const sampler = createSystemSampler(platform, { metrics: options.metrics ?? [fake2.metric] });
       await runScheduled(platform, clock.now, { sampler });
       await sampler.stop();
     },
@@ -414,6 +419,27 @@ describe("管理者への健全性の知らせ（docs/decisions/system-status.md
   });
 });
 
+describe("決定の 12 の指標の知らせ", () => {
+  it("メモリが目安を続けて 3 回超えると、呼び名と値の書き方で知らせる", async () => {
+    const { memoryMetric } = await import("../../src/system-status/health");
+    const world = await createWorld({
+      metrics: [memoryMetric],
+      overrides: { memory: () => ({ rssBytes: 1600 * 1024 * 1024, heapUsedBytes: 0 }) },
+    });
+    const phone = await world.register();
+    for (const i of [0, 1]) await world.sample(i);
+    expect(await world.queued()).toEqual([]);
+    await world.sample(2);
+    await world.drain();
+    expect(payloads(world.service, phone).map((payload) => payload.notification)).toEqual([
+      expect.objectContaining({
+        title: "Memory",
+        body: "悪い状態が 20 分続き、危険です（RSS は最大 1,600 MiB）",
+      }),
+    ]);
+  });
+});
+
 describe("知らせの中身", () => {
   it("積み残しの遅れは、呼び名と、待った長さで書く。対象のない指標は呼び名だけ", async () => {
     const { buildHealthAlertPayload } = await import("../../src/notify/health-payload");
@@ -444,6 +470,50 @@ describe("知らせの中身", () => {
     expect(plain.notification).toMatchObject({
       title: "gone",
       body: "悪い状態が 2 時間 30 分続き、危険です",
+    });
+  });
+
+  it("保存容量・メモリ・ジョブの表の遅れは、決定の 12 の呼び名と値の書き方で書く", async () => {
+    const { buildHealthAlertPayload } = await import("../../src/notify/health-payload");
+    const base = {
+      id: "e1",
+      state: "critical" as const,
+      lastState: "critical" as const,
+      startedAt: new Date(0),
+      lastBadAt: new Date(20 * MINUTE),
+      endedAt: null,
+    };
+    const notification = (event: Parameters<typeof buildHealthAlertPayload>[0]) =>
+      JSON.parse(buildHealthAlertPayload(event, { unread: 0, readerOrigin: READER })).notification;
+    expect(
+      notification({
+        ...base,
+        metric: "storage-usage",
+        target: "",
+        worstValue: 91,
+        unit: "percent",
+      }),
+    ).toMatchObject({
+      title: "Storage usage",
+      body: "悪い状態が 20 分続き、危険です（使用量は最大で上限の 91%）",
+    });
+    expect(
+      notification({ ...base, metric: "memory", target: "", worstValue: 1600, unit: "mebibytes" }),
+    ).toMatchObject({
+      title: "Memory",
+      body: "悪い状態が 20 分続き、危険です（RSS は最大 1,600 MiB）",
+    });
+    expect(
+      notification({
+        ...base,
+        metric: "job-queue-delay",
+        target: "extract-page",
+        worstValue: 45,
+        unit: "minutes",
+      }),
+    ).toMatchObject({
+      title: "Job queue delay · extract-page",
+      body: "悪い状態が 20 分続き、危険です（待った長さは最大 45 分）",
     });
   });
 });

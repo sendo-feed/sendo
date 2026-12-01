@@ -89,6 +89,10 @@ const JobQueueTypeSchema = z
     oldestUnclaimedDueAt: dateTime.nullable().openapi({
       description: "取り出したことのない、時期の来た行のうち、いちばん古い時期",
     }),
+    oldestRunnableDueAt: dateTime.nullable().openapi({
+      description:
+        "そのうち、Discord の待機の行（取得に失敗した Discord の購読のフィードの、次に取りにいってよい時刻がまだ来ていないために取り出さない行）を除いたもののいちばん古い時期。健全性の指標 job-queue-delay の材料。前の版の sendo が取った標本では null",
+    }),
     unclaimedScheduled: z.int().nonnegative().openapi({
       description: "取り出したことのない行のうち、時期の来ていないもの（時刻を指定して積んだ仕事）",
     }),
@@ -200,6 +204,10 @@ const statusRoute = createRoute({
                 description: "保存容量の見積もりの使用量（docs/decisions/retention.md の 2）",
               }),
               limitBytes: z.int().nonnegative().openapi({ description: "保存容量の上限" }),
+              measured: z.boolean().openapi({
+                description:
+                  "使用量の集計が終わったか（docs/decisions/retention.md の 2。終わる前の使用量は小さく見える）",
+              }),
               databaseBytes: z.int().nonnegative().openapi({
                 description: "DB ファイルの大きさ（空きのページを含み、WAL は含まない）",
               }),
@@ -227,6 +235,9 @@ const SampleSchema = z
     storage: z.object({
       usedBytes: z.int().nonnegative(),
       limitBytes: z.int().nonnegative(),
+      measured: z.boolean().nullable().openapi({
+        description: "使用量の集計が終わったか。前の版の sendo が取った標本では null",
+      }),
       databaseBytes: z.int().nonnegative(),
     }),
     memory: z.object({ rssBytes: z.int().nonnegative(), heapUsedBytes: z.int().nonnegative() }),
@@ -367,11 +378,11 @@ const HealthEventSchema = z
     id: z.string(),
     metric: z.string().openapi({
       description:
-        "指標の名前（英語の固定の名前。今は backlog-delay だけ）。指標は今後増えるので、知らない値も文字のまま扱う",
+        "指標の名前（英語の固定の名前。docs/decisions/system-status.md の 12 の backlog-delay、storage-usage、memory、job-queue-delay など）。指標は今後増えるので、知らない値も文字のまま扱う",
     }),
     target: z.string().openapi({
       description:
-        "指標の中の対象（backlog-delay なら積み残しの仕組みの名前）。分けない指標は空文字",
+        "指標の中の対象（backlog-delay なら積み残しの仕組みの名前、job-queue-delay なら仕事の種類）。分けない指標は空文字",
     }),
     state: z.enum(badHealthStates).openapi({
       description: "この 1 回でいちばん悪かった状態。warning（注意）か critical（危険）",
@@ -389,7 +400,7 @@ const HealthEventSchema = z
     }),
     unit: z.string().nullable().openapi({
       description:
-        "値の単位（英語の固定の名前。backlog-delay は minutes）。値がなければ null。単位は今後増えうる",
+        "値の単位（英語の固定の名前。minutes、percent、mebibytes など）。値がなければ null。単位は今後増えうる",
     }),
   })
   .openapi("AdminHealthEvent");
@@ -481,13 +492,19 @@ export function adminApi(platform: Platform) {
           jobQueue: jobQueue.map((row) => ({
             ...row,
             oldestUnclaimedDueAt: row.oldestUnclaimedDueAt?.toISOString() ?? null,
+            oldestRunnableDueAt: row.oldestRunnableDueAt?.toISOString() ?? null,
           })),
           running: platform.jobs.running().map((job) => ({
             type: job.type,
             attempt: job.attempt,
             startedAt: job.startedAt.toISOString(),
           })),
-          storage: { usedBytes: usage.bytes, limitBytes: usage.limitBytes, databaseBytes },
+          storage: {
+            usedBytes: usage.bytes,
+            limitBytes: usage.limitBytes,
+            measured: usage.unmeasured === 0,
+            databaseBytes,
+          },
           memory: platform.memory(),
           // 主キーの最大を引くだけで軽いので、主の接続で読む
           lastSampleAt: (await readLastSampleAt(platform.db))?.toISOString() ?? null,
@@ -536,10 +553,12 @@ export function adminApi(platform: Platform) {
             jobQueue: sample.jobQueue.map((row) => ({
               ...row,
               oldestUnclaimedDueAt: row.oldestUnclaimedDueAt?.toISOString() ?? null,
+              oldestRunnableDueAt: row.oldestRunnableDueAt?.toISOString() ?? null,
             })),
             storage: {
               usedBytes: sample.storageUsedBytes,
               limitBytes: sample.storageLimitBytes,
+              measured: sample.storageMeasured,
               databaseBytes: sample.databaseBytes,
             },
             memory: { rssBytes: sample.rssBytes, heapUsedBytes: sample.heapUsedBytes },

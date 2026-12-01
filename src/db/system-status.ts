@@ -7,6 +7,7 @@ import { type SQL, sql } from "drizzle-orm";
 import type { HeavyRead } from "../platform";
 import { type Database, getRow } from ".";
 import type { BacklogState, SampledBacklog } from "./backlogs";
+import { discordDueAt } from "./discord";
 import type { JobRunResult } from "./schema";
 
 /** 実行の記録の 1 行 */
@@ -206,6 +207,12 @@ export interface JobQueueTypeCounts {
   unclaimedDue: number;
   /** そのいちばん古い時期 */
   oldestUnclaimedDueAt: Date | null;
+  /**
+   * そのうち、Discord の待機の行（取得に失敗した Discord の購読のフィードの、次に取りにいってよい時刻がまだ
+   * 来ていないために取り出さない行）を除いたもののいちばん古い時期（決定の 3。健全性の指標の
+   * job-queue-delay が使う）。前の版の sendo が取った標本の行は持たない（null）
+   */
+  oldestRunnableDueAt: Date | null;
   /** 取り出したことのない行のうち、時期の来ていないもの（時刻を指定して積んだ仕事） */
   unclaimedScheduled: number;
   /** 一度取り出した行のうち、時期の来ていないもの（借りの途中か、やり直しを待つもの） */
@@ -227,6 +234,7 @@ export async function countJobQueue(
     type: string;
     unclaimed_due: number;
     oldest_unclaimed_due_at: number | null;
+    oldest_runnable_due_at: number | null;
     unclaimed_scheduled: number;
     claimed_pending: number;
     claimed_due: number;
@@ -239,6 +247,11 @@ export async function countJobQueue(
       ) as type,
       sum(attempts = 0 and run_at <= ${at}) as unclaimed_due,
       min(case when attempts = 0 and run_at <= ${at} then run_at end) as oldest_unclaimed_due_at,
+      min(case when attempts = 0 and run_at <= ${at} and not exists (
+        select 1 from feeds
+        where feeds.id = job_queue.discord_feed_id and feeds.discord_connection_id is not null
+          and feeds.last_error_code is not null and ${discordDueAt} > ${at}
+      ) then run_at end) as oldest_runnable_due_at,
       sum(attempts = 0 and run_at > ${at}) as unclaimed_scheduled,
       sum(attempts > 0 and run_at > ${at}) as claimed_pending,
       sum(attempts > 0 and run_at <= ${at}) as claimed_due
@@ -251,6 +264,8 @@ export async function countJobQueue(
     unclaimedDue: row.unclaimed_due,
     oldestUnclaimedDueAt:
       row.oldest_unclaimed_due_at === null ? null : new Date(row.oldest_unclaimed_due_at),
+    oldestRunnableDueAt:
+      row.oldest_runnable_due_at === null ? null : new Date(row.oldest_runnable_due_at),
     unclaimedScheduled: row.unclaimed_scheduled,
     claimedPending: row.claimed_pending,
     claimedDue: row.claimed_due,
@@ -275,6 +290,8 @@ export interface SystemSample {
   jobQueue: JobQueueTypeCounts[];
   storageUsedBytes: number;
   storageLimitBytes: number;
+  /** 使用量の集計が終わったか。前の版の sendo が取った行は null */
+  storageMeasured: boolean | null;
   databaseBytes: number;
   rssBytes: number;
   heapUsedBytes: number;
@@ -284,10 +301,12 @@ export interface SystemSample {
 export async function insertSystemSample(db: Database, sample: SystemSample): Promise<boolean> {
   const rows = await db.all<{ takenAt: number }>(sql`
     insert into system_samples (taken_at, backlogs, job_queue, storage_used_bytes, storage_limit_bytes,
-      database_bytes, rss_bytes, heap_used_bytes)
+      storage_measured, database_bytes, rss_bytes, heap_used_bytes)
     values (${sample.takenAt.getTime()}, ${JSON.stringify(sample.backlogs.map(backlogToJson))},
       ${JSON.stringify(sample.jobQueue.map(jobQueueToJson))}, ${sample.storageUsedBytes},
-      ${sample.storageLimitBytes}, ${sample.databaseBytes}, ${sample.rssBytes}, ${sample.heapUsedBytes})
+      ${sample.storageLimitBytes},
+      ${sample.storageMeasured === null ? null : sample.storageMeasured ? 1 : 0},
+      ${sample.databaseBytes}, ${sample.rssBytes}, ${sample.heapUsedBytes})
     on conflict (taken_at) do nothing
     returning taken_at as takenAt
   `);
@@ -334,12 +353,13 @@ export async function listSystemSamples(
     job_queue: string;
     storage_used_bytes: number;
     storage_limit_bytes: number;
+    storage_measured: number | null;
     database_bytes: number;
     rss_bytes: number;
     heap_used_bytes: number;
   }>(sql`
-    select taken_at, backlogs, job_queue, storage_used_bytes, storage_limit_bytes, database_bytes,
-      rss_bytes, heap_used_bytes
+    select taken_at, backlogs, job_queue, storage_used_bytes, storage_limit_bytes, storage_measured,
+      database_bytes, rss_bytes, heap_used_bytes
     from system_samples
     where taken_at in (
       select min(taken_at) from system_samples
@@ -355,6 +375,7 @@ export async function listSystemSamples(
     jobQueue: (JSON.parse(row.job_queue) as JobQueueJson[]).map(jobQueueFromJson),
     storageUsedBytes: row.storage_used_bytes,
     storageLimitBytes: row.storage_limit_bytes,
+    storageMeasured: row.storage_measured === null ? null : row.storage_measured !== 0,
     databaseBytes: row.database_bytes,
     rssBytes: row.rss_bytes,
     heapUsedBytes: row.heap_used_bytes,
@@ -378,8 +399,10 @@ type BacklogJson = Omit<
   delayAfterMinutes?: number | null;
   state?: BacklogState | null;
 };
-type JobQueueJson = Omit<JobQueueTypeCounts, "oldestUnclaimedDueAt"> & {
+type JobQueueJson = Omit<JobQueueTypeCounts, "oldestUnclaimedDueAt" | "oldestRunnableDueAt"> & {
   oldestUnclaimedDueAt: number | null;
+  // 前の版の sendo が取った行にはない
+  oldestRunnableDueAt?: number | null;
 };
 
 /** 標本に残す項目だけを書く（今の状態の値は、標本に残さない項目も持つ） */
@@ -412,7 +435,11 @@ function backlogFromJson(row: BacklogJson): SampledBacklog {
 }
 
 function jobQueueToJson(row: JobQueueTypeCounts): JobQueueJson {
-  return { ...row, oldestUnclaimedDueAt: row.oldestUnclaimedDueAt?.getTime() ?? null };
+  return {
+    ...row,
+    oldestUnclaimedDueAt: row.oldestUnclaimedDueAt?.getTime() ?? null,
+    oldestRunnableDueAt: row.oldestRunnableDueAt?.getTime() ?? null,
+  };
 }
 
 function jobQueueFromJson(row: JobQueueJson): JobQueueTypeCounts {
@@ -420,5 +447,9 @@ function jobQueueFromJson(row: JobQueueJson): JobQueueTypeCounts {
     ...row,
     oldestUnclaimedDueAt:
       row.oldestUnclaimedDueAt === null ? null : new Date(row.oldestUnclaimedDueAt),
+    oldestRunnableDueAt:
+      row.oldestRunnableDueAt === null || row.oldestRunnableDueAt === undefined
+        ? null
+        : new Date(row.oldestRunnableDueAt),
   };
 }
