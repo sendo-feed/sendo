@@ -48,6 +48,57 @@ describe("Rust のモジュール（記事のページから本文を抜く）",
       }),
     ).rejects.toThrow();
   });
+  it("記事のページから、本文と同じ呼び出しでタイトル・公開日時・要約を読む", async () => {
+    const page = articlePage().replace(
+      "<head>",
+      `<head><meta property="og:title" content="記事の見出し"><meta name="description" content="記事の要約">
+       <script type="application/ld+json">{"@type":"BlogPosting","datePublished":"2026-11-30T09:00:00+09:00"}</script>`,
+    );
+    const input = {
+      bytes: new TextEncoder().encode(page),
+      contentType: "text/html; charset=utf-8",
+      url: "https://news.example.com/posts/1",
+    };
+    const result = await extractor.readArticlePage(input);
+    expect(result.metadata).toEqual({
+      title: "記事の見出し",
+      publishedAt: Date.parse("2026-11-30T00:00:00Z"),
+      description: "記事の要約",
+    });
+    // 本文は extract と同じものを返す
+    expect(result.content).toEqual(await extractor.extract(input));
+  });
+
+  it("本文が見つからないページでも、読めたタイトル・公開日時・要約を返す", async () => {
+    const result = await extractor.readArticlePage({
+      bytes: new TextEncoder().encode(
+        `<html><head><title>短いページ</title><meta property="article:published_time" content="2026-11-30T00:00:00.5Z"></head><body></body></html>`,
+      ),
+      contentType: "text/html",
+      url: "https://news.example.com/empty",
+    });
+    expect(result).toEqual({
+      metadata: {
+        title: "短いページ",
+        publishedAt: Date.parse("2026-11-30T00:00:00.500Z"),
+        description: null,
+      },
+      content: null,
+    });
+    const nothing = await extractor.readArticlePage({
+      bytes: new TextEncoder().encode("<html><body></body></html>"),
+      contentType: null,
+      url: "https://news.example.com/empty",
+    });
+    expect(nothing).toEqual({
+      metadata: { title: null, publishedAt: null, description: null },
+      content: null,
+    });
+    await expect(
+      extractor.readArticlePage({ bytes: new Uint8Array(), contentType: null, url: "not a url" }),
+    ).rejects.toThrow();
+  });
+
   it("本文の画像リンク、HTML の候補、置き換えを Rust の仕事として呼べる", async () => {
     const images = extractor.images;
     if (!images) throw new Error("missing image processor");

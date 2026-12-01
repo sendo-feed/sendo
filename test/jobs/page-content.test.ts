@@ -12,7 +12,14 @@ import type { PageContentExtractor, Platform } from "../../src/platform";
 import { createPageContentExtractor, loadNativeModule } from "../../src/platform/node/native";
 import { NATIVE_MODULE } from "../db";
 import { JPEG } from "../fixtures/images";
-import { createTestPlatform, createUser, fakeFetch, requestApp, subscribeFeed } from "../helpers";
+import {
+  createTestPlatform,
+  createUser,
+  fakeFetch,
+  requestApp,
+  subscribeFeed,
+  unusedReadArticlePage,
+} from "../helpers";
 
 /*
  * 記事のページの本文（docs/decisions/content.md の 10〜15）。抜く処理（Rust）は差し替えて、
@@ -35,6 +42,7 @@ function fakeExtractor(html: string | null) {
       calls.push(url);
       return html === null ? null : { title: "記事", html, textLength: html.length };
     },
+    readArticlePage: unusedReadArticlePage,
   };
   return { extractor, calls };
 }
@@ -127,6 +135,7 @@ describe("抜いている間に記事が消えたとき", () => {
       await t.platform.db.delete(articles).where(eq(articles.id, t.article.id)).run();
       return html === null ? null : { title: "記事", html, textLength: html.length };
     },
+    readArticlePage: unusedReadArticlePage,
   });
 
   it.each([

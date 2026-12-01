@@ -13,6 +13,7 @@ import {
   fakeFetch,
   requestApp,
   subscribeFeed,
+  unusedReadArticlePage,
   withStorageLimitBytes,
 } from "../helpers";
 
@@ -51,6 +52,7 @@ function extractor(html: string | null): PageContentExtractor {
     async extract() {
       return html === null ? null : { title: "記事", html, textLength: html.length };
     },
+    readArticlePage: unusedReadArticlePage,
   };
 }
 

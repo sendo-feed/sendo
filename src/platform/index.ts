@@ -133,6 +133,31 @@ export interface ExtractedPage {
   textLength: number;
 }
 
+/**
+ * 記事のページに書かれたタイトル・公開日時・要約（docs/decisions/page-feeds.md の 2、3、9）。
+ * ページに書かれた値で、一覧のページの見出しを先にすること、見つけた時刻と比べること、長さで切ることは使う側で行う
+ */
+export interface ArticlePageMetadata {
+  /** `og:title`、なければ `<title>`。空白をまとめたもの */
+  title: string | null;
+  /**
+   * 公開者が書いた公開日時（UNIX 時刻のミリ秒）。記事の種類の JSON-LD の `datePublished`、
+   * `article:published_time`、記事の種類の `itemscope` の直下の `itemprop="datePublished"` の順に、
+   * 日付と時刻と時差のある ISO 8601 だけを読む
+   */
+  publishedAt: number | null;
+  /** `<meta name="description">`。空白をまとめたもの */
+  description: string | null;
+}
+
+/** 記事のページを読んだ結果 */
+export interface ArticlePage {
+  /** 本文が見つからなくても返す */
+  metadata: ArticlePageMetadata;
+  /** 抜いた本文。見つからなければ null */
+  content: ExtractedPage | null;
+}
+
 /** 本文中の画像と、その画像だけを含むリンク */
 export interface PageImageLink {
   thumbnail: string;
@@ -172,6 +197,15 @@ export interface PageContentExtractor {
     /** ページの URL。本文の中のリンクと画像の URL の基準にする */
     url: string;
   }): Promise<ExtractedPage | null>;
+  /**
+   * 記事のページから、本文と、タイトル・公開日時・要約を一度に読む（docs/decisions/page-feeds.md の 9）。
+   * 引数は extract と同じ。本文は extract と同じものを返す
+   */
+  readArticlePage(input: {
+    bytes: Uint8Array;
+    contentType: string | null;
+    url: string;
+  }): Promise<ArticlePage>;
 }
 
 export interface LanguageDetectionResult {

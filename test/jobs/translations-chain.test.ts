@@ -15,6 +15,7 @@ import {
   recordingSyncUpdates,
   requestApp,
   subscribeFeed,
+  unusedReadArticlePage,
 } from "../helpers";
 
 /*
@@ -81,6 +82,7 @@ async function setUp(
     async extract() {
       return page === null ? null : { title: "Post", html: `<p>${page}</p>`, textLength: 999 };
     },
+    readArticlePage: unusedReadArticlePage,
   };
   const recording = recordingSyncUpdates();
   const created = createTestPlatform({

@@ -2565,6 +2565,7 @@ dependencies = [
  "encoding_rs",
  "image",
  "rs-trafilatura",
+ "serde_json",
  "url",
 ]
 

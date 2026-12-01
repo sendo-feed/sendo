@@ -30,6 +30,7 @@ import {
   setStorageLimitBytes,
   statementHook,
   subscribeFeed,
+  unusedReadArticlePage,
 } from "../helpers";
 import { createDevice, createPushService } from "../push-service";
 
@@ -336,6 +337,7 @@ describe("Discord の購読", () => {
       async extract() {
         throw new Error("Discord の投稿では実行しない");
       },
+      readArticlePage: unusedReadArticlePage,
     };
     const owner = await createUser();
     const other = await createUser();

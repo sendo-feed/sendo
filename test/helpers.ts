@@ -111,11 +111,17 @@ function databaseOf(client: Client): Database {
   return drizzle(client, { schema });
 }
 
+/** テストで呼ばれたら失敗させる、記事のページの読み取り。抜き取りだけを差し替えるテストが使う */
+export async function unusedReadArticlePage(): Promise<never> {
+  throw new Error("reading article pages is not set up in this test; pass pageContent");
+}
+
 /** テストで呼ばれたら失敗させる、ページの本文の抜き取り。使うテストは差し替える */
 const unusedPageContent: PageContentExtractor = {
   async extract() {
     throw new Error("page content extraction is not set up in this test; pass pageContent");
   },
+  readArticlePage: unusedReadArticlePage,
 };
 
 /** テストで呼ばれたら失敗させる、言語の判定。使うテストは差し替える */
