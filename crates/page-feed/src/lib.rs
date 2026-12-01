@@ -123,7 +123,8 @@ pub fn find_cards(
 pub const MAX_NESTING: usize = 1_024;
 
 /// 入れ子の深さを測る、木を作らない受け手。HTML の解析（html5ever の木の組み立て）が伝える要素の
-/// 親だけを覚え、要素を足すたびに、根までの段の数を数える
+/// 親だけを覚え、要素を足すたびに、根までの段の数を数える。解析の結果を変える問い（template の中身、
+/// MathML の annotation-xml が HTML を読むか）には、dom_query の受け手と同じに答える
 struct DepthSink {
     /// 節ごとの親と、要素の名前（要素でない節は None）
     nodes: RefCell<Vec<(Option<usize>, Option<QualName>)>>,
@@ -131,6 +132,8 @@ struct DepthSink {
     children: RefCell<Vec<Vec<usize>>>,
     /// template の中身の節
     templates: RefCell<HashMap<usize, usize>>,
+    /// 中身を HTML として読む MathML の annotation-xml（HTML の解析が要素を作るときに伝える）
+    integration_points: RefCell<HashSet<usize>>,
     /// これまでにいちばん深かった段の数（MAX_NESTING + 1 で数えるのをやめる）
     deepest: Rc<Cell<usize>>,
 }
@@ -209,6 +212,9 @@ impl TreeSink for DepthSink {
             let contents = self.new_node(None);
             self.templates.borrow_mut().insert(node, contents);
         }
+        if flags.mathml_annotation_xml_integration_point {
+            self.integration_points.borrow_mut().insert(node);
+        }
         node
     }
     fn create_comment(&self, _text: StrTendril) -> usize {
@@ -250,6 +256,9 @@ impl TreeSink for DepthSink {
     fn remove_from_parent(&self, target: &usize) {
         self.nodes.borrow_mut()[*target].0 = None;
     }
+    fn is_mathml_annotation_xml_integration_point(&self, handle: &usize) -> bool {
+        self.integration_points.borrow().contains(handle)
+    }
     fn reparent_children(&self, node: &usize, new_parent: &usize) {
         let moved = std::mem::take(&mut self.children.borrow_mut()[*node]);
         for child in moved {
@@ -273,6 +282,7 @@ fn nesting_depth(html: &str) -> usize {
         nodes: RefCell::new(vec![(None, None)]),
         children: RefCell::new(vec![Vec::new()]),
         templates: RefCell::new(HashMap::new()),
+        integration_points: RefCell::new(HashSet::new()),
         deepest: Rc::clone(&deepest),
     };
     let mut opts = ParseOpts::default();

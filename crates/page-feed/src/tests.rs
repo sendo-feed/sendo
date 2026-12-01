@@ -595,6 +595,22 @@ fn counts_self_closing_html_elements_but_not_svg_ones() {
             "{opener}"
         );
     }
+    // HTML を読む MathML の annotation-xml の中は、`<x/>` を閉じない
+    let annotation = format!(
+        "<html><body><math><annotation-xml encoding=\"text/html\">{}{list}</body></html>",
+        "<x/>".repeat(2_000)
+    );
+    assert!(
+        find_cards(annotation.as_bytes(), None, BASE)
+            .unwrap()
+            .too_deep
+    );
+    // HTML を読まない annotation-xml の中は MathML なので、`<x/>` は閉じる
+    let plain = format!(
+        "<html><body><math><annotation-xml>{}</annotation-xml></math>{list}</body></html>",
+        "<x/>".repeat(2_000)
+    );
+    assert!(!find_cards(plain.as_bytes(), None, BASE).unwrap().too_deep);
     // 表のセルは、外の閉じタグを効かせない（`</div>` は無視され、入れ子が深くなる）
     let cells = format!(
         "<html><body>{}{list}</body></html>",
