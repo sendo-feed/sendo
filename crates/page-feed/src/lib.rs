@@ -10,14 +10,12 @@ mod dates;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::rc::Rc;
 
 use dom_query::{Document, NodeId, NodeRef};
-use html5ever::TokenizerResult;
-use html5ever::tendril::StrTendril;
-use html5ever::tokenizer::states::RawKind;
-use html5ever::tokenizer::{
-    BufferQueue, EndTag, TagToken, Token, TokenSink, TokenSinkResult, Tokenizer, TokenizerOpts,
-};
+use html5ever::tendril::{StrTendril, TendrilSink};
+use html5ever::tree_builder::{ElemName, ElementFlags, NodeOrText, QuirksMode, TreeSink};
+use html5ever::{Attribute, ParseOpts, QualName, parse_document};
 
 pub use dates::parse_card_date;
 
@@ -124,180 +122,177 @@ pub fn find_cards(
 /// すぐに終わる
 pub const MAX_NESTING: usize = 1_024;
 
-/// 閉じタグを省ける要素（数えない）と、中身のない要素（数えない）
-const NOT_NESTED: &[&str] = &[
-    "p", "li", "dt", "dd", "option", "optgroup", "tr", "td", "th", "thead", "tbody", "tfoot",
-    "colgroup", "rb", "rt", "rp", "area", "base", "br", "col", "embed", "hr", "img", "input",
-    "link", "meta", "source", "track", "wbr", "param", "keygen",
-];
-
-/// SVG と MathML の中に来ると、SVG と MathML を閉じて HTML に戻るタグ（HTML の解析の決まり）
-const FOREIGN_BREAKOUT: &[&str] = &[
-    "b",
-    "big",
-    "blockquote",
-    "body",
-    "br",
-    "center",
-    "code",
-    "dd",
-    "div",
-    "dl",
-    "dt",
-    "em",
-    "embed",
-    "font",
-    "h1",
-    "h2",
-    "h3",
-    "h4",
-    "h5",
-    "h6",
-    "head",
-    "hr",
-    "i",
-    "img",
-    "li",
-    "listing",
-    "menu",
-    "meta",
-    "nobr",
-    "ol",
-    "p",
-    "pre",
-    "ruby",
-    "s",
-    "small",
-    "span",
-    "strong",
-    "strike",
-    "sub",
-    "sup",
-    "table",
-    "tt",
-    "u",
-    "ul",
-    "var",
-];
-/// SVG と MathML の中で、中身を HTML として読む要素
-const INTEGRATION_POINTS: &[&str] = &[
-    "foreignobject",
-    "desc",
-    "title",
-    "annotation-xml",
-    "mi",
-    "mo",
-    "mn",
-    "ms",
-    "mtext",
-];
-
-/// 入れ子の深さを見積もる、字句解析の受け手
-struct NestingSink {
-    /// 開いた要素の名前と、SVG と MathML の中の要素か
-    open: RefCell<Vec<(String, bool)>>,
-    /// 開いている要素の名前ごとの数（閉じタグで、開いていない名前を探さないため）
-    opened: RefCell<HashMap<String, usize>>,
-    deepest: Cell<usize>,
+/// 入れ子の深さを測る、木を作らない受け手。HTML の解析（html5ever の木の組み立て）が伝える要素の
+/// 親だけを覚え、要素を足すたびに、根までの段の数を数える
+struct DepthSink {
+    /// 節ごとの親と、要素の名前（要素でない節は None）
+    nodes: RefCell<Vec<(Option<usize>, Option<QualName>)>>,
+    /// 節ごとの子（親が変わった子は、使うときに除く）
+    children: RefCell<Vec<Vec<usize>>>,
+    /// template の中身の節
+    templates: RefCell<HashMap<usize, usize>>,
+    /// これまでにいちばん深かった段の数（MAX_NESTING + 1 で数えるのをやめる）
+    deepest: Rc<Cell<usize>>,
 }
 
-impl NestingSink {
-    fn pop(&self) -> Option<String> {
-        let (name, _) = self.open.borrow_mut().pop()?;
-        if let Some(count) = self.opened.borrow_mut().get_mut(&name) {
-            *count -= 1;
-        }
-        Some(name)
+/// 受け手が返す要素の名前
+#[derive(Debug)]
+struct OwnedName(QualName);
+
+impl ElemName for OwnedName {
+    fn ns(&self) -> &html5ever::Namespace {
+        &self.0.ns
+    }
+    fn local_name(&self) -> &html5ever::LocalName {
+        &self.0.local
     }
 }
 
-impl TokenSink for NestingSink {
-    type Handle = ();
+impl DepthSink {
+    fn new_node(&self, name: Option<QualName>) -> usize {
+        let mut nodes = self.nodes.borrow_mut();
+        nodes.push((None, name));
+        self.children.borrow_mut().push(Vec::new());
+        nodes.len() - 1
+    }
 
-    fn process_token(&self, token: Token, _line: u64) -> TokenSinkResult<()> {
-        let TagToken(tag) = token else {
-            return TokenSinkResult::Continue;
-        };
-        // 深すぎると分かったら、残りは数えない（字句解析は最後まで線形の時間で進む）
-        if self.deepest.get() > MAX_NESTING {
-            return TokenSinkResult::Continue;
+    fn set_parent(&self, child: usize, parent: Option<usize>) {
+        self.nodes.borrow_mut()[child].0 = parent;
+        if let Some(parent) = parent {
+            self.children.borrow_mut()[parent].push(child);
+            self.measure(child);
         }
-        // 字句解析は、タグの名前を小文字にしてある
-        let name = tag.name.to_string();
-        if tag.kind == EndTag {
-            // 開いている同じ名前の要素まで戻す。探すのは開いているときだけで、探した分だけ取り除くので、
-            // 全体でたどる量はタグの数に比例する
-            if self.opened.borrow().get(&name).copied().unwrap_or(0) > 0 {
-                while let Some(closed) = self.pop() {
-                    if closed == name {
-                        break;
-                    }
-                }
+    }
+
+    /// 根までの段の数を数える。MAX_NESTING を超えたら、そこでやめる
+    fn measure(&self, node: usize) {
+        let nodes = self.nodes.borrow();
+        let mut depth = 0;
+        let mut current = Some(node);
+        // 文書の節（0）は数えない
+        while let Some(position) = current.filter(|position| *position != 0) {
+            depth += 1;
+            if depth > MAX_NESTING {
+                break;
             }
-            return TokenSinkResult::Continue;
+            current = nodes[position].0;
         }
-        // 今いる場所が SVG と MathML の中（HTML として読む要素の中を除く）か
-        let mut in_foreign = self.open.borrow().last().is_some_and(|(parent, foreign)| {
-            *foreign && !INTEGRATION_POINTS.contains(&parent.as_str())
-        });
-        if in_foreign && FOREIGN_BREAKOUT.contains(&name.as_str()) {
-            // SVG と MathML を閉じて、HTML に戻る
-            while self
-                .open
-                .borrow()
-                .last()
-                .is_some_and(|(_, foreign)| *foreign)
-            {
-                self.pop();
-            }
-            in_foreign = false;
+        self.deepest.set(self.deepest.get().max(depth));
+    }
+
+    fn insert(&self, parent: Option<usize>, child: NodeOrText<usize>) {
+        if let NodeOrText::AppendNode(child) = child {
+            self.set_parent(child, parent);
         }
-        let foreign = in_foreign || name == "svg" || name == "math";
-        if foreign && tag.self_closing {
-            return TokenSinkResult::Continue;
-        }
-        if !foreign {
-            // 中身を HTML として読まない要素は、字句解析をその読み方に切り替える（中の `<` を数えない）
-            let raw = match name.as_str() {
-                "title" | "textarea" => Some(RawKind::Rcdata),
-                "style" | "xmp" | "iframe" | "noembed" | "noframes" => Some(RawKind::Rawtext),
-                "script" => Some(RawKind::ScriptData),
-                "plaintext" => return TokenSinkResult::Plaintext,
-                _ => None,
-            };
-            if let Some(raw) = raw {
-                return TokenSinkResult::RawData(raw);
-            }
-            if NOT_NESTED.contains(&name.as_str()) {
-                return TokenSinkResult::Continue;
-            }
-        }
-        *self.opened.borrow_mut().entry(name.clone()).or_default() += 1;
-        let mut open = self.open.borrow_mut();
-        open.push((name, foreign));
-        self.deepest.set(self.deepest.get().max(open.len()));
-        TokenSinkResult::Continue
     }
 }
 
-/// 開いた要素の名前を積み、閉じタグでその要素まで戻して、入れ子のいちばん深いところを見積もる
-/// （HTML の解析と同じく、閉じ忘れた内側の要素は外側の閉じタグで閉じる）。タグの切り出しは HTML の
-/// 解析と同じ字句解析（html5ever）で行うので、属性値の中の `>` やコメントを取り違えない。自己終了の
-/// `/` は、HTML の解析と同じく SVG と MathML の中の要素（`<svg/>` そのものを含む）でだけ認める
-/// （`<div/>` は閉じない）。SVG と MathML の中に HTML の要素が来たら、解析と同じく SVG と MathML を
-/// 閉じる。文字列を 1 回たどる
+impl TreeSink for DepthSink {
+    type Handle = usize;
+    type Output = ();
+    type ElemName<'a> = OwnedName;
+
+    fn finish(self) {}
+    fn parse_error(&self, _message: std::borrow::Cow<'static, str>) {}
+    fn get_document(&self) -> usize {
+        0
+    }
+    fn elem_name<'a>(&'a self, target: &'a usize) -> OwnedName {
+        let nodes = self.nodes.borrow();
+        OwnedName(nodes[*target].1.clone().unwrap_or_else(|| {
+            QualName::new(None, html5ever::ns!(html), html5ever::local_name!(""))
+        }))
+    }
+    fn create_element(&self, name: QualName, _attrs: Vec<Attribute>, flags: ElementFlags) -> usize {
+        let node = self.new_node(Some(name));
+        if flags.template {
+            let contents = self.new_node(None);
+            self.templates.borrow_mut().insert(node, contents);
+        }
+        node
+    }
+    fn create_comment(&self, _text: StrTendril) -> usize {
+        self.new_node(None)
+    }
+    fn create_pi(&self, _target: StrTendril, _data: StrTendril) -> usize {
+        self.new_node(None)
+    }
+    fn append(&self, parent: &usize, child: NodeOrText<usize>) {
+        self.insert(Some(*parent), child);
+    }
+    fn append_based_on_parent_node(
+        &self,
+        element: &usize,
+        prev_element: &usize,
+        child: NodeOrText<usize>,
+    ) {
+        let parent = self.nodes.borrow()[*element].0;
+        self.insert(Some(parent.unwrap_or(*prev_element)), child);
+    }
+    fn append_doctype_to_document(&self, _: StrTendril, _: StrTendril, _: StrTendril) {}
+    fn get_template_contents(&self, target: &usize) -> usize {
+        // template でない要素を聞かれることはないが、聞かれても落ちないよう、その要素自身を返す
+        self.templates
+            .borrow()
+            .get(target)
+            .copied()
+            .unwrap_or(*target)
+    }
+    fn same_node(&self, x: &usize, y: &usize) -> bool {
+        x == y
+    }
+    fn set_quirks_mode(&self, _mode: QuirksMode) {}
+    fn append_before_sibling(&self, sibling: &usize, new_node: NodeOrText<usize>) {
+        let parent = self.nodes.borrow()[*sibling].0;
+        self.insert(parent, new_node);
+    }
+    fn add_attrs_if_missing(&self, _target: &usize, _attrs: Vec<Attribute>) {}
+    fn remove_from_parent(&self, target: &usize) {
+        self.nodes.borrow_mut()[*target].0 = None;
+    }
+    fn reparent_children(&self, node: &usize, new_parent: &usize) {
+        let moved = std::mem::take(&mut self.children.borrow_mut()[*node]);
+        for child in moved {
+            // 親が変わったあとの古い記録は飛ばす
+            if self.nodes.borrow()[child].0 == Some(*node) {
+                self.set_parent(child, Some(*new_parent));
+            }
+        }
+    }
+}
+
+/// HTML の解析（html5ever。dom_query と同じ設定）を、木を作らずに走らせ、入れ子のいちばん深いところを
+/// 測る。閉じタグの効く範囲、表、SVG と MathML、属性値の引用符などは、本物の解析そのものなので食い違わ
+/// ない。少しずつ流し込み、MAX_NESTING を超えたら、そこで解析をやめる（解析は、開いている要素の数に
+/// 比例する手間をタグごとにかけるので、深さを抑えれば全体はページの大きさに比例する）
 fn nesting_depth(html: &str) -> usize {
-    let sink = NestingSink {
-        open: RefCell::new(Vec::new()),
-        opened: RefCell::new(HashMap::new()),
-        deepest: Cell::new(0),
+    // 小さく区切るほど、深すぎると分かるまでに解析する量が減る
+    const CHUNK_BYTES: usize = 4 * 1024;
+    let deepest = Rc::new(Cell::new(0));
+    let sink = DepthSink {
+        nodes: RefCell::new(vec![(None, None)]),
+        children: RefCell::new(vec![Vec::new()]),
+        templates: RefCell::new(HashMap::new()),
+        deepest: Rc::clone(&deepest),
     };
-    let tokenizer = Tokenizer::new(sink, TokenizerOpts::default());
-    let input = BufferQueue::default();
-    input.push_back(StrTendril::from(html));
-    while !matches!(tokenizer.feed(&input), TokenizerResult::Done) {}
-    tokenizer.end();
-    tokenizer.sink.deepest.get()
+    let mut opts = ParseOpts::default();
+    opts.tree_builder.scripting_enabled = false;
+    let mut parser = parse_document(sink, opts);
+    let mut rest = html;
+    while !rest.is_empty() {
+        let mut cut = rest.len().min(CHUNK_BYTES);
+        while !rest.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        let (chunk, tail) = rest.split_at(cut);
+        parser.process(StrTendril::from(chunk));
+        if deepest.get() > MAX_NESTING {
+            return deepest.get();
+        }
+        rest = tail;
+    }
+    parser.finish();
+    deepest.get()
 }
 
 /// 一覧のページの名前（決定の 1）。同じサイトの別の一覧のページを見分けられるよう、`<title>` を先にする

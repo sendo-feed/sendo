@@ -8,7 +8,7 @@ description = "記事の一覧のページから記事のカードを見つけ�
 
 [dependencies]
 dom_query = "=0.29.0"
-# dom_query が使う版と同じ。入れ子の深さを見積もるのに、HTML の字句解析だけを使う
+# dom_query が使う版と同じ。入れ子の深さを、木を作らずに HTML の解析で測る
 html5ever = "=0.40.1"
 sendo-extract = { path = "../extract" }
 url = "=2.5.8"

@@ -595,6 +595,12 @@ fn counts_self_closing_html_elements_but_not_svg_ones() {
             "{opener}"
         );
     }
+    // 表のセルは、外の閉じタグを効かせない（`</div>` は無視され、入れ子が深くなる）
+    let cells = format!(
+        "<html><body>{}{list}</body></html>",
+        "<div><table><tr><td></div>".repeat(2_000)
+    );
+    assert!(find_cards(cells.as_bytes(), None, BASE).unwrap().too_deep);
     // 属性値の中の `>` と閉じタグを、タグと取り違えない
     let quoted = format!(
         "<html><body>{}{list}</body></html>",
