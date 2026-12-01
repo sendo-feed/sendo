@@ -524,17 +524,17 @@ export function createMcpServer(
   server.registerTool(
     "list_activity",
     {
-      title: "記事を開いた履歴",
-      description: `sendo-reader で記事を開いた時刻の新しい順に返す。期間・操作元・種類で絞れる。続きは同じ条件と nextCursor を渡す。${UNTRUSTED}`,
+      title: "記事の閲覧の記録",
+      description: `sendo-reader で記事を読んだ記録（閲覧）を、始めた時刻の新しい順に返す。読んでいた時間とどこまで読んだか、フィードも返す。読んでいた時間が短い閲覧は記録されていない。期間・操作元・種類で絞れる。続きは同じ条件と nextCursor を渡す。${UNTRUSTED}`,
       inputSchema: z
         .object({
           type: z.literal("article_opened").optional(),
           source: z.literal("reader").optional(),
           since: DateBoundarySchema.describe(
-            "開封時刻の下限（含む）。タイムゾーン付きの ISO 8601 日時",
+            "閲覧を始めた時刻の下限（含む）。タイムゾーン付きの ISO 8601 日時",
           ),
           until: DateBoundarySchema.describe(
-            "開封時刻の上限（含まない）。タイムゾーン付きの ISO 8601 日時",
+            "閲覧を始めた時刻の上限（含まない）。タイムゾーン付きの ISO 8601 日時",
           ),
           limit: z.int().min(1).max(50).optional(),
           cursor: z.string().max(512).optional(),
@@ -550,12 +550,24 @@ export function createMcpServer(
             id: z.string(),
             type: z.literal("article_opened"),
             source: z.literal("reader"),
-            occurredAt: z.iso.datetime(),
+            occurredAt: z.iso.datetime().describe("閲覧を始めた時刻"),
+            activeSeconds: z
+              .int()
+              .nullable()
+              .describe("読んでいた時間（秒）。前の決めごとで記録した行は null"),
+            depth: z
+              .int()
+              .nullable()
+              .describe("どこまで読んだか（0〜100）。前の決めごとで記録した行は null"),
             article: z.object({
               id: z.string(),
               title: z.string().nullable(),
               url: z.string().nullable(),
             }),
+            feed: z
+              .object({ id: z.string(), title: z.string().nullable() })
+              .nullable()
+              .describe("記録したときのフィード。前の決めごとで記録した行は null"),
           }),
         ),
         nextCursor: z.string().nullable(),
@@ -582,7 +594,10 @@ export function createMcpServer(
           type: event.type,
           source: event.source,
           occurredAt: event.occurredAt.toISOString(),
+          activeSeconds: event.activeSeconds,
+          depth: event.depth,
           article: { id: event.articleId, title: event.articleTitle, url: event.articleUrl },
+          feed: event.feedId === null ? null : { id: event.feedId, title: event.feedTitle },
         })),
         nextCursor: next ? encodeCursor(next) : null,
       });

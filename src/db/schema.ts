@@ -937,7 +937,10 @@ export const settingHorizons = sqliteTable("setting_horizons", {
   seq: integer("seq").notNull(),
 });
 
-/** 開封時に受信箱にあった記事の履歴。記事の片付け後も期限までは表示できる。 */
+/**
+ * 記事の閲覧の記録（docs/decisions/activity.md）。行を作ったときに受信箱にあった記事の名前を写し、
+ * 記事の片付け後も期限までは表示できる。読んでいた時間を持たない行は、前の決めごとで記録したもの
+ */
 export const articleActivity = sqliteTable(
   "article_activity",
   {
@@ -948,6 +951,14 @@ export const articleActivity = sqliteTable(
     articleId: text("article_id").notNull(),
     articleTitle: text("article_title"),
     articleUrl: text("article_url"),
+    /** 行を作ったときのフィード。前の決めごとの行は null */
+    feedId: text("feed_id"),
+    /** 行を作ったときのフィードの名前（購読の表示名、なければ配信元の名前） */
+    feedTitle: text("feed_title"),
+    /** 読んでいた時間（秒）。前の決めごとの行は null */
+    activeSeconds: integer("active_seconds"),
+    /** どこまで読んだか（0〜100）。前の決めごとの行は null */
+    depth: integer("depth"),
     occurredAt: integer("occurred_at", { mode: "timestamp_ms" }).notNull(),
     type: text("type", { enum: ["article_opened"] }).notNull(),
     source: text("source", { enum: ["reader"] }).notNull(),
