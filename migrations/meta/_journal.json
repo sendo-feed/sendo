@@ -736,6 +736,13 @@
       "when": 1796090622853,
       "tag": "0104_next_rogue",
       "breakpoints": true
+    },
+    {
+      "idx": 105,
+      "version": "6",
+      "when": 1796098064773,
+      "tag": "0105_loose_frank_castle",
+      "breakpoints": true
     }
   ]
 }

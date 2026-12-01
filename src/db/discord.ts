@@ -6,6 +6,13 @@ import { nextSeq } from "./seq";
 import { activeFolderId, getSubscription } from "./subscriptions";
 import { defaultWorkspaceId } from "./workspaces";
 
+/**
+ * Discord の購読のフィードを、次に取りにいってよい時刻（再開期限があればそれ、なければ次の取得の時刻）。
+ * 取得に失敗したフィードは、この時刻まで新着で積んだ仕事も取り出さない（docs/decisions/jobs.md の 8、9、
+ * discord.md の 3）。ジョブの表の取り出しと、その待ちを数える側（docs/decisions/system-status.md の 3）で同じものを使う
+ */
+export const discordDueAt = sql`coalesce(${feeds.discordRetryAt}, ${feeds.nextFetchAt})`;
+
 export async function getDiscordConnection(db: Database, userId: string) {
   return db.select().from(discordConnections).where(eq(discordConnections.userId, userId)).get();
 }

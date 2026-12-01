@@ -1473,6 +1473,11 @@ export const systemSamples = sqliteTable("system_samples", {
   jobQueue: text("job_queue").notNull(),
   storageUsedBytes: integer("storage_used_bytes").notNull(),
   storageLimitBytes: integer("storage_limit_bytes").notNull(),
+  /**
+   * 使用量の集計が終わったか（docs/decisions/retention.md の 2。終わる前の使用量は小さく見える）。前の版の
+   * sendo が取った行は null
+   */
+  storageMeasured: integer("storage_measured", { mode: "boolean" }),
   databaseBytes: integer("database_bytes").notNull(),
   rssBytes: integer("rss_bytes").notNull(),
   heapUsedBytes: integer("heap_used_bytes").notNull(),

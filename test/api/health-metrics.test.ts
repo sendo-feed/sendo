@@ -1,0 +1,363 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { runScheduled } from "../../src/jobs/schedule";
+import type { Platform } from "../../src/platform";
+import { defaultConfigValues } from "../../src/platform/resolve-config-values";
+import { createSystemSampler } from "../../src/system-status/sampler";
+import { testDb } from "../db";
+import { TEST_USER } from "../fixtures/user";
+import { createTestPlatform, requestApp } from "../helpers";
+
+/*
+ * 健全性の指標のうち、標本にある値から決めるもの（docs/decisions/system-status.md の 12 の storage-usage、
+ * memory、job-queue-delay）。標本は本番と同じく 10 分の区切りの定期実行で取り、記録の行で確かめる。
+ * 保存容量の使用量、RSS、ジョブの表の待った長さは、作るのに時間や量が要るので、表とメモリを直接決める。
+ */
+
+const MINUTE = 60 * 1000;
+const MIB = 1024 * 1024;
+const SLOT_MS = 10 * MINUTE;
+/** 保存容量の上限（STORAGE_LIMIT_MIB を 250 にする。80% と 90% がちょうど整数のバイトになる） */
+const LIMIT_BYTES = 250 * MIB;
+
+function slots() {
+  const base = Math.ceil(Date.now() / SLOT_MS) * SLOT_MS;
+  return (i: number) => new Date(base + i * SLOT_MS);
+}
+
+/** 管理者として使う Platform。時計は clock.now、RSS は memory.rssBytes で決める */
+function admin(overrides: Partial<Platform> = {}) {
+  const clock = { now: new Date() };
+  const memory = { rssBytes: 100 * MIB };
+  const base = createTestPlatform().platform;
+  const { platform } = createTestPlatform({
+    now: () => clock.now,
+    memory: () => ({ rssBytes: memory.rssBytes, heapUsedBytes: 40 * MIB }),
+    configValues: defaultConfigValues({ storageLimitMib: 250 }),
+    ...overrides,
+    auth: { ...base.auth, adminEmails: new Set([TEST_USER.email]) },
+  });
+  return { platform, clock, memory };
+}
+
+/** 本番と同じく、10 分の区切りの定期実行で標本を取り、終わるまで待つ */
+async function sample(platform: Platform, clock: { now: Date }, at: Date) {
+  clock.now = at;
+  const sampler = createSystemSampler(platform);
+  await runScheduled(platform, at, { sampler });
+  await sampler.stop();
+}
+
+type EventRow = {
+  metric: string;
+  target: string;
+  state: string;
+  last_state: string;
+  started_at: number;
+  last_bad_at: number;
+  ended_at: number | null;
+  worst_value: number | null;
+  unit: string | null;
+  critical_streak: number;
+};
+
+const events = async (metric: string) =>
+  (
+    await testDb
+      .prepare("SELECT * FROM health_events WHERE metric = ? ORDER BY started_at, target")
+      .bind(metric)
+      .all<EventRow>()
+  ).results;
+
+const setUsedBytes = (bytes: number) =>
+  testDb.exec(
+    `UPDATE storage_usage SET bytes = ${bytes}, limit_bytes = ${LIMIT_BYTES} WHERE id = 1`,
+  );
+
+/** ジョブの表に、取り出したことのない行を直接入れる（時期を過去にするため） */
+async function queueRow(input: {
+  id: string;
+  type: string;
+  runAt: Date;
+  attempts?: number;
+  discordFeedId?: string;
+  slot?: string;
+}) {
+  await testDb
+    .prepare(
+      "INSERT INTO job_queue (id, job, discord_feed_id, slot, attempts, run_at) VALUES (?, ?, ?, ?, ?, ?)",
+    )
+    .bind(
+      input.id,
+      JSON.stringify({ type: input.type, feedId: "f" }),
+      input.discordFeedId ?? null,
+      input.slot ?? null,
+      input.attempts ?? 0,
+      input.runAt.getTime(),
+    )
+    .run();
+}
+
+/** Discord の購読のフィード。failedUntil を渡すと、その時刻まで取得を待つ、失敗したフィードにする */
+async function discordFeed(id: string, failedUntil: Date | null) {
+  await testDb
+    .prepare(
+      "INSERT OR IGNORE INTO discord_connections (id, user_id, discord_user_id) VALUES ('conn', ?, 'discord-user')",
+    )
+    .bind(TEST_USER.id)
+    .run();
+  await testDb
+    .prepare(
+      `INSERT INTO feeds (id, url, discord_connection_id, discord_cursor, next_fetch_at, last_error_code, created_at)
+       VALUES (?, ?, 'conn', '0', ?, ?, 0)`,
+    )
+    .bind(
+      id,
+      `https://discord.com/channels/1/${id}`,
+      (failedUntil ?? new Date(0)).getTime(),
+      failedUntil === null ? null : "http_error",
+    )
+    .run();
+}
+
+let savedUsage: { bytes: number; limit_bytes: number } | null = null;
+
+beforeEach(async () => {
+  await testDb.exec("DELETE FROM health_events");
+  await testDb.exec("DELETE FROM system_samples");
+  await testDb.exec("DELETE FROM job_queue");
+  await testDb.exec("DELETE FROM content_sizes");
+  await testDb.exec("DELETE FROM feeds WHERE discord_connection_id = 'conn'");
+  await testDb.exec("DELETE FROM discord_connections WHERE id = 'conn'");
+  savedUsage = await testDb
+    .prepare("SELECT bytes, limit_bytes FROM storage_usage WHERE id = 1")
+    .first<{ bytes: number; limit_bytes: number }>();
+  await setUsedBytes(0);
+});
+
+afterEach(async () => {
+  vi.restoreAllMocks();
+  if (savedUsage !== null) {
+    await testDb.exec(
+      `UPDATE storage_usage SET bytes = ${savedUsage.bytes}, limit_bytes = ${savedUsage.limit_bytes} WHERE id = 1`,
+    );
+  }
+});
+
+describe("保存容量（storage-usage）", () => {
+  it("ちょうど 80% は ok、80% を 1 バイト超えると warning、ちょうど 90% で critical。値は切り捨てた百分率", async () => {
+    const { platform, clock } = admin();
+    const slot = slots();
+
+    await setUsedBytes(LIMIT_BYTES * 0.8);
+    await sample(platform, clock, slot(0));
+    expect(await events("storage-usage")).toEqual([]);
+
+    await setUsedBytes(LIMIT_BYTES * 0.8 + 1);
+    await sample(platform, clock, slot(1));
+    expect(await events("storage-usage")).toEqual([
+      expect.objectContaining({
+        target: "",
+        state: "warning",
+        started_at: slot(1).getTime(),
+        worst_value: 80,
+        unit: "percent",
+      }),
+    ]);
+
+    await setUsedBytes(LIMIT_BYTES * 0.9);
+    await sample(platform, clock, slot(2));
+    expect(await events("storage-usage")).toEqual([
+      expect.objectContaining({
+        state: "critical",
+        last_state: "critical",
+        worst_value: 90,
+        critical_streak: 1,
+        ended_at: null,
+      }),
+    ]);
+
+    // 片付けで 80% 以下に戻れば終える
+    await setUsedBytes(LIMIT_BYTES * 0.5);
+    await sample(platform, clock, slot(3));
+    expect((await events("storage-usage"))[0]?.ended_at).toBe(slot(3).getTime());
+  });
+
+  it("使用量の集計が終わっていない間は分からないとして、行を作らず、続いている行も変えない", async () => {
+    const { platform, clock } = admin();
+    const slot = slots();
+    await setUsedBytes(LIMIT_BYTES * 0.95);
+    await sample(platform, clock, slot(0));
+    expect(await events("storage-usage")).toHaveLength(1);
+
+    // 大きさを測っていない本文がある（集計の途中）。使用量が小さく見えても終えない
+    await testDb.exec("INSERT INTO content_sizes (key, bytes) VALUES ('feed/unmeasured', NULL)");
+    await setUsedBytes(0);
+    await sample(platform, clock, slot(1));
+    expect(await events("storage-usage")).toEqual([
+      expect.objectContaining({
+        last_bad_at: slot(0).getTime(),
+        ended_at: null,
+        critical_streak: 1,
+      }),
+    ]);
+
+    // 集計が終わっていない標本は、標本にもそう残る
+    const samples = await testDb
+      .prepare("SELECT storage_measured FROM system_samples ORDER BY taken_at")
+      .all<{ storage_measured: number }>();
+    expect(samples.results.map((row) => row.storage_measured)).toEqual([1, 0]);
+  });
+});
+
+describe("メモリ（memory）", () => {
+  it("RSS がちょうど目安なら ok、1 バイト超えると critical。値は MiB の切り捨て。目安は環境変数で変わる", async () => {
+    const { platform, clock, memory } = admin();
+    const slot = slots();
+    memory.rssBytes = 1536 * MIB;
+    await sample(platform, clock, slot(0));
+    expect(await events("memory")).toEqual([]);
+
+    memory.rssBytes = 1536 * MIB + 1;
+    await sample(platform, clock, slot(1));
+    expect(await events("memory")).toEqual([
+      expect.objectContaining({
+        target: "",
+        state: "critical",
+        worst_value: 1536,
+        unit: "mebibytes",
+      }),
+    ]);
+
+    const raised = admin({ configValues: defaultConfigValues({ memoryRssCriticalMib: 2048 }) });
+    raised.memory.rssBytes = 2000 * MIB;
+    await sample(raised.platform, raised.clock, slot(2));
+    expect((await events("memory"))[0]?.ended_at).toBe(slot(2).getTime());
+  });
+});
+
+describe("ジョブの表の遅れ（job-queue-delay）", () => {
+  it("種類ごとに、時期の来た取り出したことのない行のいちばん古い時期から測り、30 分ちょうどは ok、超えると critical", async () => {
+    const { platform, clock } = admin();
+    const slot = slots();
+    const at = slot(0);
+    await queueRow({ id: "a", type: "extract-page", runAt: new Date(at.getTime() - 30 * MINUTE) });
+    await queueRow({ id: "b", type: "extract-page", runAt: new Date(at.getTime() - MINUTE) });
+    await queueRow({
+      id: "c",
+      type: "send-bell-notification",
+      runAt: new Date(at.getTime() - 30 * MINUTE - 1),
+    });
+    // 時期の来ていない行と、一度取り出した行は数えない
+    await queueRow({ id: "d", type: "clean-up", runAt: new Date(at.getTime() + MINUTE) });
+    await queueRow({
+      id: "e",
+      type: "clean-up",
+      runAt: new Date(at.getTime() - 60 * MINUTE),
+      attempts: 1,
+    });
+    // 枠で待つ行は数える
+    await queueRow({
+      id: "f",
+      type: "backfill-article-analyses",
+      runAt: new Date(at.getTime() - 45 * MINUTE),
+      slot: "article-analysis-backfill",
+    });
+
+    await sample(platform, clock, at);
+    const rows = await events("job-queue-delay");
+    expect(rows.map((row) => [row.target, row.state, row.worst_value, row.unit])).toEqual([
+      ["backfill-article-analyses", "critical", 45, "minutes"],
+      ["send-bell-notification", "critical", 30, "minutes"],
+    ]);
+
+    // 片付けば、判定に出なくなった種類の行は終える
+    await testDb.exec("DELETE FROM job_queue");
+    await sample(platform, clock, slot(1));
+    expect(
+      (await events("job-queue-delay")).every((row) => row.ended_at === slot(1).getTime()),
+    ).toBe(true);
+  });
+
+  it("取得に失敗した Discord の購読の、待機の行は除き、待機の明けた行と、失敗していない購読の行は数える", async () => {
+    const { platform, clock } = admin();
+    const slot = slots();
+    const at = slot(0);
+    const old = new Date(at.getTime() - 2 * 60 * MINUTE);
+    // 失敗して、次の取得の時刻（stalled なら 7 日先）まで待つフィード
+    await discordFeed("waiting", new Date(at.getTime() + 7 * 24 * 60 * MINUTE));
+    await queueRow({ id: "w", type: "fetch-discord", runAt: old, discordFeedId: "waiting" });
+
+    await sample(platform, clock, at);
+    expect(await events("job-queue-delay")).toEqual([]);
+    // 今の状態の API では、待機の行も時期の来た行に数えたまま、除いた時期は null
+    const status = await requestApp(platform, "/api/v1/admin/status");
+    const body = (await status.json()) as {
+      jobQueue: {
+        type: string;
+        oldestUnclaimedDueAt: string | null;
+        oldestRunnableDueAt: string | null;
+      }[];
+    };
+    expect(body.jobQueue).toEqual([
+      expect.objectContaining({
+        type: "fetch-discord",
+        oldestUnclaimedDueAt: old.toISOString(),
+        oldestRunnableDueAt: null,
+      }),
+    ]);
+
+    // 待機の明けたフィードの行は数える
+    await discordFeed("resumed", new Date(at.getTime() - MINUTE));
+    await queueRow({ id: "r", type: "fetch-discord", runAt: old, discordFeedId: "resumed" });
+    await sample(platform, clock, slot(1));
+    expect(await events("job-queue-delay")).toEqual([
+      expect.objectContaining({ target: "fetch-discord", state: "critical" }),
+    ]);
+  });
+});
+
+describe("標本の API", () => {
+  it("使用量の集計が終わったかと、Discord の待機の行を除いた時期を返す。前の版の行は null", async () => {
+    const { platform, clock } = admin();
+    const slot = slots();
+    await queueRow({ id: "a", type: "extract-page", runAt: new Date(slot(0).getTime() - MINUTE) });
+    await sample(platform, clock, slot(0));
+    // 前の版の sendo が取った行（列も JSON の項目もない）
+    await testDb
+      .prepare(
+        `INSERT INTO system_samples (taken_at, backlogs, job_queue, storage_used_bytes, storage_limit_bytes,
+          database_bytes, rss_bytes, heap_used_bytes)
+         VALUES (?, '[]', ?, 0, 0, 0, 0, 0)`,
+      )
+      .bind(
+        slot(1).getTime(),
+        JSON.stringify([
+          {
+            type: "extract-page",
+            unclaimedDue: 1,
+            oldestUnclaimedDueAt: slot(0).getTime(),
+            unclaimedScheduled: 0,
+            claimedPending: 0,
+            claimedDue: 0,
+          },
+        ]),
+      )
+      .run();
+    const response = await requestApp(
+      platform,
+      `/api/v1/admin/samples?since=${slot(0).toISOString()}&until=${slot(2).toISOString()}`,
+    );
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as {
+      samples: {
+        storage: { measured: boolean | null };
+        jobQueue: { oldestRunnableDueAt: string | null }[];
+      }[];
+    };
+    expect(body.samples.map((row) => row.storage.measured)).toEqual([true, null]);
+    expect(body.samples.map((row) => row.jobQueue[0]?.oldestRunnableDueAt)).toEqual([
+      new Date(slot(0).getTime() - MINUTE).toISOString(),
+      null,
+    ]);
+  });
+});

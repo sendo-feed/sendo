@@ -30,6 +30,7 @@ import {
 } from "drizzle-orm";
 import { alias } from "drizzle-orm/sqlite-core";
 import type { Database } from "../../db";
+import { discordDueAt } from "../../db/discord";
 import {
   discordConnections,
   feeds,
@@ -64,7 +65,6 @@ const POLL_INTERVAL_MS = FIXED_VALUES.jobPollIntervalSeconds.value * 1000;
 
 /** 1 つの文で積む仕事の数 */
 const ENQUEUE_CHUNK_SIZE = 100;
-const discordDueAt = sql`coalesce(${feeds.discordRetryAt}, ${feeds.nextFetchAt})`;
 
 export type JobRunner = (job: Job) => Promise<void>;
 

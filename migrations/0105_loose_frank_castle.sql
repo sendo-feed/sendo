@@ -1,0 +1,1 @@
+ALTER TABLE `system_samples` ADD `storage_measured` integer;

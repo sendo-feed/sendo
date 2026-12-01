@@ -1,11 +1,13 @@
 /**
- * 健全性の指標（docs/decisions/system-status.md の 8）。指標ごとに、標本で集めた値から、対象ごとの状態と値を
- * 決める。指標を足すときは、判定の処理を HEALTH_METRICS に足すだけで、記録（db/health-events.ts）と記録の
- * API に載る。扱うのは、管理者が対処すべき、仕組み全体の指標だけ。合計の数と固定の名前だけから決め、誰の
- * ものかが分かる中身は使わない
+ * 健全性の指標（docs/decisions/system-status.md の 8、12）。指標ごとに、標本で集めた値から、対象ごとの状態と
+ * 値を決める。指標を足すときは、判定の処理を HEALTH_METRICS に足すだけで、記録（db/health-events.ts）と記録の
+ * API と管理者への知らせに載る。扱うのは、管理者が対処すべき、仕組み全体の指標だけ。合計の数と固定の名前だけ
+ * から決め、誰のものかが分かる中身は使わない。状態は切り捨てる前の値で比べ、記録の値だけを切り捨てる（12）
  */
 import type { BacklogStatus } from "../db/backlogs";
 import type { HealthState } from "../db/schema";
+import type { JobQueueTypeCounts } from "../db/system-status";
+import { type ConfigValues, FIXED_VALUES } from "../platform/config-values";
 
 /** 判定の材料。標本で集めた値 */
 export interface HealthInput {
@@ -13,6 +15,14 @@ export interface HealthInput {
   at: Date;
   /** 積み残しの口の値と、2 で決めた遅れの状態 */
   backlogs: readonly BacklogStatus[];
+  /** ジョブの表の種類ごとの数 */
+  jobQueue: readonly JobQueueTypeCounts[];
+  /** 保存容量の見積もりの使用量と上限、使用量の集計が終わったか */
+  storage: { usedBytes: number; limitBytes: number; measured: boolean };
+  /** sendo のプロセスの RSS（バイト） */
+  rssBytes: number;
+  /** 目安の数の値 */
+  configValues: Pick<ConfigValues, "jobQueueDelayMinutes" | "memoryRssCriticalMib">;
 }
 
 /** 判定の 1 件。状態を決められない対象は unknown（記録では、その標本を数えない） */
@@ -71,6 +81,85 @@ export const backlogDelayMetric: HealthMetric = {
   },
 };
 
+const MINUTE_MS = 60_000;
+const MIB = 1024 * 1024;
+
+/**
+ * 保存容量。上限の 90% 以上（片付けが始まり、自動の行を書かなくなる）を critical、80% を超える（索引と解析の
+ * 拾い直し・遡及を後回しにする）を warning にする。割合は retention.md の 3 と article-search.md の 3 の値を
+ * そのまま使う。集計が終わる前の使用量は小さく見えるので、分からないとする
+ */
+export const storageUsageMetric: HealthMetric = {
+  name: "storage-usage",
+  label: "Storage usage",
+  describeWorst: (value) => `使用量は最大で上限の ${value}%`,
+  judge({ storage }) {
+    if (!storage.measured || storage.limitBytes <= 0) {
+      return [{ metric: "storage-usage", target: "", state: "unknown", value: null, unit: null }];
+    }
+    const ratio = storage.usedBytes / storage.limitBytes;
+    const state: HealthJudgement["state"] =
+      ratio >= FIXED_VALUES.storageReclaimStartRatio.value
+        ? "critical"
+        : ratio > FIXED_VALUES.searchIndexStorageRatio.value
+          ? "warning"
+          : "ok";
+    return [
+      {
+        metric: "storage-usage",
+        target: "",
+        state,
+        value: Math.max(0, Math.floor((storage.usedBytes * 100) / storage.limitBytes)),
+        unit: "percent",
+      },
+    ];
+  },
+};
+
+/** メモリ。RSS が目安（MEMORY_RSS_CRITICAL_MIB）を超えれば critical。値は MiB の切り捨て */
+export const memoryMetric: HealthMetric = {
+  name: "memory",
+  label: "Memory",
+  describeWorst: (value) => `RSS は最大 ${value.toLocaleString("en-US")} MiB`,
+  judge({ rssBytes, configValues }) {
+    return [
+      {
+        metric: "memory",
+        target: "",
+        state: rssBytes > configValues.memoryRssCriticalMib * MIB ? "critical" : "ok",
+        value: Math.floor(rssBytes / MIB),
+        unit: "mebibytes",
+      },
+    ];
+  },
+};
+
+/**
+ * ジョブの表の遅れ。仕事の種類ごとに、取り出したことのない、時期の来た行のいちばん古い時期（Discord の待機の
+ * 行を除く）から、値を集め始めた時刻までの長さが目安（JOB_QUEUE_DELAY_MINUTES）を超えれば critical。そういう
+ * 行のない種類は判定に出さない（続いている行は記録の側で終える）
+ */
+export const jobQueueDelayMetric: HealthMetric = {
+  name: "job-queue-delay",
+  label: "Job queue delay",
+  describeWorst: (value) => `待った長さは最大 ${formatMinutes(value)}`,
+  judge({ at, jobQueue, configValues }) {
+    return jobQueue.flatMap((row): HealthJudgement[] => {
+      if (row.oldestRunnableDueAt === null) return [];
+      const waitedMs = Math.max(0, at.getTime() - row.oldestRunnableDueAt.getTime());
+      return [
+        {
+          metric: "job-queue-delay",
+          target: row.type,
+          state: waitedMs > configValues.jobQueueDelayMinutes * MINUTE_MS ? "critical" : "ok",
+          value: Math.floor(waitedMs / MINUTE_MS),
+          unit: "minutes",
+        },
+      ];
+    });
+  },
+};
+
 /** 分を「1 日 2 時間」「3 時間 20 分」「45 分」の形にする（0 の部分は書かない。0 分は「0 分」） */
 export function formatMinutes(minutes: number): string {
   const days = Math.floor(minutes / (24 * 60));
@@ -82,7 +171,12 @@ export function formatMinutes(minutes: number): string {
 }
 
 /** 判定する指標の一覧 */
-export const HEALTH_METRICS: readonly HealthMetric[] = [backlogDelayMetric];
+export const HEALTH_METRICS: readonly HealthMetric[] = [
+  backlogDelayMetric,
+  storageUsageMetric,
+  memoryMetric,
+  jobQueueDelayMetric,
+];
 
 /** 一覧の指標をすべて判定する */
 export function judgeHealth(
