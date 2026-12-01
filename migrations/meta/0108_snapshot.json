@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "b78bd5e6-007f-4699-9414-0edf20090e7d",
+  "id": "4753fec1-b975-4534-b0eb-1278e7c014ce",
   "prevId": "81248218-0cf8-4518-bd3f-7c782f2e269b",
   "tables": {
     "access_tokens": {
@@ -166,6 +166,34 @@
         "article_url": {
           "name": "article_url",
           "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "feed_id": {
+          "name": "feed_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "feed_title": {
+          "name": "feed_title",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "active_seconds": {
+          "name": "active_seconds",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "depth": {
+          "name": "depth",
+          "type": "integer",
           "primaryKey": false,
           "notNull": false,
           "autoincrement": false
@@ -3914,13 +3942,6 @@
         "fetch_failed": {
           "name": "fetch_failed",
           "type": "integer",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "external_calls": {
-          "name": "external_calls",
-          "type": "text",
           "primaryKey": false,
           "notNull": false,
           "autoincrement": false

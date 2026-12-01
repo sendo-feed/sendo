@@ -7,6 +7,12 @@ import type { Platform } from "../platform";
 const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 
 /**
+ * 状態を変えても、差分同期に載らないものだけを受ける入口。知らせると、閲覧の途中で送るたびに
+ * 端末が空の差分を取るので、知らせない（docs/decisions/sync.md の 9、activity.md の 10）
+ */
+const UNSYNCED_PATHS = new Set(["/api/v1/activity"]);
+
+/**
  * 利用者の状態を変えるリクエストが成功したら、その利用者の通知の接続に知らせる
  * （docs/decisions/sync.md の 9）。認証のミドルウェアの後ろに 1 つだけ置く。
  *
@@ -20,6 +26,7 @@ export function notifyChanges(
   return async (c, next) => {
     await next();
     if (SAFE_METHODS.has(c.req.method) || c.res.status < 200 || c.res.status >= 300) return;
+    if (UNSYNCED_PATHS.has(c.req.path)) return;
     const user = c.get("user");
     if (user !== undefined) await notifySync(platform.syncUpdates.notify, [user.id]);
   };

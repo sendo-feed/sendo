@@ -14,6 +14,7 @@
 
 /** 値の単位。名前の最後の単位（_MINUTES など）と合わせる */
 export type ConfigValueUnit =
+  | "seconds"
   | "minutes"
   | "days"
   | "mib"
@@ -533,6 +534,19 @@ export const CONFIG_VALUES = {
       "ベル 100 個 × 8 語の文字列の検索を、1 回の取得の仕事の中で短く終える。1 回の取得で 50 件を超える新しい記事は少ない",
     whenToChange:
       "一度に多くの記事を出すフィードで、通知が届かない記事が出るときは増やす。取得の仕事が遅れるときは減らす",
+  },
+  activityMinViewSeconds: {
+    env: "ACTIVITY_MIN_VIEW_SECONDS",
+    default: 3,
+    min: 0,
+    max: 60,
+    unit: "seconds",
+    decision: { file: "activity.md", item: "2" },
+    summary: "記事の閲覧を記録する、読んでいた時間の下限（これより短い閲覧は記録しない）",
+    reason:
+      "j/k で送っただけの記事を残さず、見出しを流し見るより長く、短い記事でも読めば超える長さ",
+    whenToChange:
+      "記事を開いてすぐ閉じる閲覧まで残したいときは縮める（0 なら捨てない）。流し読みが記録に混ざるときは延ばす",
   },
   jobRunRetentionDays: {
     env: "JOB_RUN_RETENTION_DAYS",
@@ -1181,9 +1195,10 @@ export const FIXED_VALUES = {
     unit: "days",
     decision: { file: "saved.md", item: "5" },
   },
-  // 記事を開いた履歴（docs/decisions/activity.md）
-  activityBatchCount: { value: 50, unit: "count", decision: { file: "activity.md", item: "1" } },
-  activityRetentionDays: { value: 90, unit: "days", decision: { file: "activity.md", item: "3" } },
+  // 記事の閲覧の記録（docs/decisions/activity.md）
+  activityBatchCount: { value: 50, unit: "count", decision: { file: "activity.md", item: "6" } },
+  activityRetentionDays: { value: 90, unit: "days", decision: { file: "activity.md", item: "6" } },
+  /** 先の時刻を受ける幅。読んでいた時間を切り詰めるときも同じ */
   activityFutureOffsetMinutes: {
     value: 5,
     unit: "minutes",
@@ -1192,7 +1207,7 @@ export const FIXED_VALUES = {
   activityPerUserCount: {
     value: 20000,
     unit: "count",
-    decision: { file: "activity.md", item: "3" },
+    decision: { file: "activity.md", item: "6" },
   },
   // ワークスペース（docs/decisions/workspaces.md）
   workspaceNameChars: { value: 200, unit: "chars", decision: { file: "workspaces.md", item: "4" } },

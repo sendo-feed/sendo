@@ -4,115 +4,621 @@ import { createApp } from "../../src/app";
 import { insertArticles } from "../../src/db/articles";
 import { createAccessToken } from "../../src/db/tokens";
 import { runCleanUp } from "../../src/jobs/clean-up";
+import type { Platform } from "../../src/platform";
+import { defaultConfigValues } from "../../src/platform/resolve-config-values";
 import { testDb } from "../db";
-import { addToInbox, createTestPlatform, createUser, requestApp, subscribeFeed } from "../helpers";
+import {
+  addToInbox,
+  createTestPlatform,
+  createUser,
+  recordingSyncUpdates,
+  requestApp,
+  subscribeFeed,
+} from "../helpers";
 
-describe("記事を開いた履歴", () => {
-  it("再送を重ねず、本人が開いた記事を MCP から取得する。記事が消えても履歴が残る", async () => {
+type TestUser = Awaited<ReturnType<typeof createUser>>;
+
+/** 利用者が購読するフィードに記事を入れ、受信箱に配る */
+async function inboxArticles(
+  platform: Platform,
+  user: TestUser,
+  titles: string[],
+  now: Date,
+  feedTitle = "Example Feed",
+) {
+  const feed = await subscribeFeed(platform, { userId: user.id });
+  await testDb.prepare("UPDATE feeds SET title = ? WHERE id = ?").bind(feedTitle, feed.id).run();
+  const rows = titles.map((title) => ({
+    id: crypto.randomUUID(),
+    guid: crypto.randomUUID(),
+    feedId: feed.id,
+    title,
+    url: `https://example.com/${encodeURIComponent(title)}`,
+    summary: null,
+    author: null,
+    publishedAt: now,
+    createdAt: now,
+  }));
+  await insertArticles(platform.db, rows);
+  await addToInbox(
+    platform,
+    rows.map((row) => ({
+      articleId: row.id,
+      userId: user.id,
+      feedId: feed.id,
+      publishedAt: now,
+      receivedAt: now,
+    })),
+  );
+  return { feed, articles: rows };
+}
+
+function view(
+  articleId: string,
+  values: { id?: string; startedAt: string; activeSeconds: number; depth: number },
+) {
+  return { id: values.id ?? crypto.randomUUID(), type: "article_opened", articleId, ...values };
+}
+
+async function send(platform: Platform, user: TestUser, events: unknown[]) {
+  return requestApp(platform, "/api/v1/activity", {
+    token: user.token,
+    method: "POST",
+    json: { events },
+  });
+}
+
+async function recorded(platform: Platform, user: TestUser, events: unknown[]) {
+  const response = await send(platform, user, events);
+  expect(response.status).toBe(200);
+  return ((await response.json()) as { recorded: number }).recorded;
+}
+
+async function storedRow(userId: string, id: string) {
+  return testDb
+    .prepare(
+      "SELECT active_seconds, depth, occurred_at, feed_title FROM article_activity WHERE user_id = ? AND id = ?",
+    )
+    .bind(userId, id)
+    .first<{
+      active_seconds: number;
+      depth: number;
+      occurred_at: number;
+      feed_title: string | null;
+    }>();
+}
+
+async function connect(platform: Platform, userId: string, now: Date) {
+  const { token } = await createAccessToken(platform.db, {
+    userId,
+    name: "activity test",
+    now,
+    purpose: "mcp",
+    scopes: ["read"],
+  });
+  const client = new Client({ name: "activity test", version: "0.0.0" });
+  await client.connect(
+    new StreamableHTTPClientTransport(new URL("https://sendo.example.com/mcp"), {
+      fetch: async (input, init) =>
+        createApp(platform).request(input instanceof Request ? input : String(input), init),
+      requestInit: { headers: { authorization: `Bearer ${token}` } },
+    }),
+  );
+  return client;
+}
+
+describe("記事の閲覧の記録（docs/decisions/activity.md）", () => {
+  it("短い閲覧は作らず、送り直しで長さを超えたら作り、値はそれぞれ大きいほうに更新する", async () => {
+    const now = new Date("2026-12-01T03:00:00Z");
+    const { platform } = createTestPlatform({ now: () => now });
+    const user = await createUser();
+    const { articles } = await inboxArticles(platform, user, ["記事"], now);
+    const articleId = articles[0]?.id ?? "";
+    const id = crypto.randomUUID();
+    const startedAt = "2026-12-01T02:59:00Z";
+
+    expect(
+      await recorded(platform, user, [
+        view(articleId, { id, startedAt, activeSeconds: 2, depth: 10 }),
+      ]),
+    ).toBe(0);
+    expect(await storedRow(user.id, id)).toBeNull();
+
+    expect(
+      await recorded(platform, user, [
+        view(articleId, { id, startedAt, activeSeconds: 5, depth: 40 }),
+      ]),
+    ).toBe(1);
+    expect(await storedRow(user.id, id)).toMatchObject({ active_seconds: 5, depth: 40 });
+
+    // 読んでいた時間は小さく、どこまで読んだかは大きい送り直し
+    expect(
+      await recorded(platform, user, [
+        view(articleId, { id, startedAt, activeSeconds: 4, depth: 80 }),
+      ]),
+    ).toBe(1);
+    expect(await storedRow(user.id, id)).toMatchObject({ active_seconds: 5, depth: 80 });
+
+    // 何も大きくならない送り直しは、数に入れない
+    expect(
+      await recorded(platform, user, [
+        view(articleId, { id, startedAt, activeSeconds: 5, depth: 80 }),
+      ]),
+    ).toBe(0);
+  });
+
+  it("下限ちょうどは記録し、下限を 0 にすると 0 秒の閲覧も記録する", async () => {
+    const now = new Date("2026-12-01T03:00:00Z");
+    const startedAt = "2026-12-01T02:59:00Z";
+    const user = await createUser();
+    const { platform } = createTestPlatform({ now: () => now });
+    const { articles } = await inboxArticles(platform, user, ["a", "b"], now);
+    expect(
+      await recorded(platform, user, [
+        view(articles[0]?.id ?? "", { startedAt, activeSeconds: 3, depth: 0 }),
+      ]),
+    ).toBe(1);
+
+    const { platform: everything } = createTestPlatform({
+      now: () => now,
+      configValues: defaultConfigValues({ activityMinViewSeconds: 0 }),
+    });
+    expect(
+      await recorded(everything, user, [
+        view(articles[1]?.id ?? "", { startedAt, activeSeconds: 0, depth: 0 }),
+      ]),
+    ).toBe(1);
+  });
+
+  it("読んでいた時間を、行の始めた時刻から受けた時刻の 5 分先までに切り詰める", async () => {
+    let now = new Date("2026-12-01T03:00:00Z");
+    const { platform } = createTestPlatform({ now: () => now });
+    const user = await createUser();
+    const { articles } = await inboxArticles(platform, user, ["記事"], now);
+    const articleId = articles[0]?.id ?? "";
+    const id = crypto.randomUUID();
+    expect(
+      await recorded(platform, user, [
+        view(articleId, { id, startedAt: "2026-12-01T02:00:00Z", activeSeconds: 7200, depth: 50 }),
+      ]),
+    ).toBe(1);
+    expect(await storedRow(user.id, id)).toMatchObject({ active_seconds: 3900 });
+
+    // 始めた時刻を早めて送り直しても、行の始めた時刻で切り詰めるので伸びない
+    now = new Date("2026-12-01T03:01:00Z");
+    await recorded(platform, user, [
+      view(articleId, { id, startedAt: "2026-12-01T00:00:00Z", activeSeconds: 7200, depth: 50 }),
+    ]);
+    expect(await storedRow(user.id, id)).toMatchObject({
+      active_seconds: 3960,
+      occurred_at: Date.parse("2026-12-01T02:00:00Z"),
+    });
+
+    // 始めた時刻を遅らせて送り直しても、行の始めた時刻で切り詰めるので小さく削らない
+    const later = crypto.randomUUID();
+    await recorded(platform, user, [
+      view(articleId, {
+        id: later,
+        startedAt: "2026-12-01T02:00:00Z",
+        activeSeconds: 10,
+        depth: 0,
+      }),
+    ]);
+    await recorded(platform, user, [
+      view(articleId, {
+        id: later,
+        startedAt: "2026-12-01T03:01:00Z",
+        activeSeconds: 1000,
+        depth: 0,
+      }),
+    ]);
+    expect(await storedRow(user.id, later)).toMatchObject({
+      active_seconds: 1000,
+      occurred_at: Date.parse("2026-12-01T02:00:00Z"),
+    });
+  });
+
+  it("受けた時刻がちょうどの秒でなくても、切り詰めた読んでいた時間は整数で残り、list_activity が読める", async () => {
+    const now = new Date("2026-12-01T03:00:00.123Z");
+    const { platform } = createTestPlatform({ now: () => now });
+    const user = await createUser();
+    const { articles } = await inboxArticles(platform, user, ["記事"], now);
+    const articleId = articles[0]?.id ?? "";
+    const id = crypto.randomUUID();
+    // 1 つのリクエストの中で、後ろの項目のほうが始めた時刻が早く、読んでいた時間が長い
+    await recorded(platform, user, [
+      view(articleId, { id, startedAt: "2026-12-01T03:00:00Z", activeSeconds: 10, depth: 10 }),
+      view(articleId, { id, startedAt: "2026-12-01T02:55:00Z", activeSeconds: 9999, depth: 10 }),
+    ]);
+    // 行より早い始めた時刻で、長い読んでいた時間を送り直す
+    const other = crypto.randomUUID();
+    await recorded(platform, user, [
+      view(articleId, {
+        id: other,
+        startedAt: "2026-12-01T02:59:00Z",
+        activeSeconds: 10,
+        depth: 10,
+      }),
+    ]);
+    await recorded(platform, user, [
+      view(articleId, {
+        id: other,
+        startedAt: "2026-12-01T02:00:00Z",
+        activeSeconds: 9999,
+        depth: 10,
+      }),
+    ]);
+    const types = await testDb
+      .prepare(
+        "SELECT DISTINCT typeof(active_seconds) AS type FROM article_activity WHERE user_id = ?",
+      )
+      .bind(user.id)
+      .all<{ type: string }>();
+    expect(types.results.map(({ type }) => type)).toEqual(["integer"]);
+    // 項目ごとに、その項目の始めた時刻（02:55）から受けた時刻の 5 分先までに切り詰める
+    expect(await storedRow(user.id, id)).toMatchObject({ active_seconds: 600 });
+    expect(await storedRow(user.id, other)).toMatchObject({ active_seconds: 360 });
+
+    const client = await connect(platform, user.id, now);
+    const result = await client.callTool({ name: "list_activity", arguments: {} });
+    expect(result.isError).toBeFalsy();
+  });
+
+  it("受信箱から記事が消えたあとも、ある行への送り直しは値を大きくする", async () => {
+    const now = new Date("2026-12-01T03:00:00Z");
+    const { platform } = createTestPlatform({ now: () => now });
+    const user = await createUser();
+    const { articles } = await inboxArticles(platform, user, ["記事"], now);
+    const articleId = articles[0]?.id ?? "";
+    const id = crypto.randomUUID();
+    const startedAt = "2026-12-01T02:50:00Z";
+    expect(
+      await recorded(platform, user, [
+        view(articleId, { id, startedAt, activeSeconds: 10, depth: 10 }),
+      ]),
+    ).toBe(1);
+    await testDb
+      .prepare("DELETE FROM user_articles WHERE user_id = ? AND article_id = ?")
+      .bind(user.id, articleId)
+      .run();
+    expect(
+      await recorded(platform, user, [
+        view(articleId, { id, startedAt, activeSeconds: 60, depth: 90 }),
+      ]),
+    ).toBe(1);
+    expect(await storedRow(user.id, id)).toMatchObject({ active_seconds: 60, depth: 90 });
+    // 新しい閲覧は、受信箱にないので作らない
+    expect(
+      await recorded(platform, user, [
+        view(articleId, { startedAt, activeSeconds: 60, depth: 90 }),
+      ]),
+    ).toBe(0);
+  });
+
+  it("1 つのリクエストの中で、記事の違う同じイベント ID の 2 件目は捨てる", async () => {
+    const now = new Date("2026-12-01T03:00:00Z");
+    const { platform } = createTestPlatform({ now: () => now });
+    const user = await createUser();
+    const { articles } = await inboxArticles(platform, user, ["一つ目", "二つ目"], now);
+    const id = crypto.randomUUID();
+    const startedAt = "2026-12-01T02:50:00Z";
+    expect(
+      await recorded(platform, user, [
+        view(articles[0]?.id ?? "", { id, startedAt, activeSeconds: 10, depth: 10 }),
+        view(articles[1]?.id ?? "", { id, startedAt, activeSeconds: 99, depth: 99 }),
+      ]),
+    ).toBe(1);
+    expect(await storedRow(user.id, id)).toMatchObject({ active_seconds: 10, depth: 10 });
+  });
+
+  it("始めた時刻は、90 日前ちょうどと 5 分先ちょうどまで受ける", async () => {
+    const now = new Date("2026-12-01T03:00:00Z");
+    const { platform } = createTestPlatform({ now: () => now });
+    const user = await createUser();
+    const { articles } = await inboxArticles(platform, user, ["a"], now);
+    const articleId = articles[0]?.id ?? "";
+    const ninetyDays = new Date(now.getTime() - 90 * 24 * 60 * 60 * 1000).toISOString();
+    expect(
+      await recorded(platform, user, [
+        view(articleId, { startedAt: ninetyDays, activeSeconds: 10, depth: 0 }),
+        view(articleId, { startedAt: "2026-12-01T03:05:00Z", activeSeconds: 0, depth: 0 }),
+        view(articleId, { startedAt: "2026-12-01T03:05:00.001Z", activeSeconds: 0, depth: 0 }),
+      ]),
+    ).toBe(1);
+    const { platform: everything } = createTestPlatform({
+      now: () => now,
+      configValues: defaultConfigValues({ activityMinViewSeconds: 0 }),
+    });
+    expect(
+      await recorded(everything, user, [
+        view(articleId, { startedAt: "2026-12-01T03:05:00Z", activeSeconds: 0, depth: 0 }),
+      ]),
+    ).toBe(1);
+    // 下限を 0 にしても、5 分先を 1 ms 超える時刻と、90 日前より 1 ms 早い時刻は記録しない
+    const tooOld = new Date(now.getTime() - 90 * 24 * 60 * 60 * 1000 - 1).toISOString();
+    expect(
+      await recorded(everything, user, [
+        view(articleId, { startedAt: "2026-12-01T03:05:00.001Z", activeSeconds: 0, depth: 0 }),
+        view(articleId, { startedAt: tooOld, activeSeconds: 10, depth: 0 }),
+      ]),
+    ).toBe(0);
+  });
+
+  it("同じイベント ID を並べて送っても行は 1 つで、値はそれぞれ大きいほうになる", async () => {
+    const now = new Date("2026-12-01T03:00:00Z");
+    const { platform } = createTestPlatform({ now: () => now });
+    const user = await createUser();
+    const { articles } = await inboxArticles(platform, user, ["記事"], now);
+    const articleId = articles[0]?.id ?? "";
+    const id = crypto.randomUUID();
+    const startedAt = "2026-12-01T02:50:00Z";
+    await Promise.all([
+      send(platform, user, [view(articleId, { id, startedAt, activeSeconds: 30, depth: 20 })]),
+      send(platform, user, [view(articleId, { id, startedAt, activeSeconds: 10, depth: 90 })]),
+    ]);
+    const { count } = (await testDb
+      .prepare("SELECT count(*) AS count FROM article_activity WHERE user_id = ?")
+      .bind(user.id)
+      .first<{ count: number }>()) ?? { count: 0 };
+    expect(count).toBe(1);
+    expect(await storedRow(user.id, id)).toMatchObject({ active_seconds: 30, depth: 90 });
+
+    // 1 つのリクエストの中の重なりも、値ごとに大きいほうでまとめる
+    const other = crypto.randomUUID();
+    expect(
+      await recorded(platform, user, [
+        view(articleId, { id: other, startedAt, activeSeconds: 10, depth: 80 }),
+        view(articleId, { id: other, startedAt, activeSeconds: 20, depth: 50 }),
+      ]),
+    ).toBe(1);
+    expect(await storedRow(user.id, other)).toMatchObject({ active_seconds: 20, depth: 80 });
+  });
+
+  it("1 人 20,000 行に達したら新しい閲覧は作らず、ある行は大きくする", async () => {
+    const now = new Date("2026-12-01T03:00:00Z");
+    const { platform } = createTestPlatform({ now: () => now });
+    const user = await createUser();
+    const { articles } = await inboxArticles(platform, user, ["あり", "新しい"], now);
+    const existing = crypto.randomUUID();
+    const startedAt = "2026-12-01T02:50:00Z";
+    await recorded(platform, user, [
+      view(articles[0]?.id ?? "", { id: existing, startedAt, activeSeconds: 10, depth: 10 }),
+    ]);
+    await testDb
+      .prepare(
+        `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 19999)
+         INSERT INTO article_activity (user_id, id, article_id, occurred_at, type, source, active_seconds, depth)
+         SELECT ?, 'filler-' || i, 'gone', ?, 'article_opened', 'reader', 5, 0 FROM n`,
+      )
+      .bind(user.id, now.getTime() - 60_000)
+      .run();
+
+    expect(
+      await recorded(platform, user, [
+        view(articles[1]?.id ?? "", { startedAt, activeSeconds: 60, depth: 50 }),
+        view(articles[0]?.id ?? "", { id: existing, startedAt, activeSeconds: 40, depth: 10 }),
+      ]),
+    ).toBe(1);
+    expect(await storedRow(user.id, existing)).toMatchObject({ active_seconds: 40 });
+    const { count } = (await testDb
+      .prepare("SELECT count(*) AS count FROM article_activity WHERE user_id = ?")
+      .bind(user.id)
+      .first<{ count: number }>()) ?? { count: 0 };
+    expect(count).toBe(20_000);
+  });
+
+  it("上限まで残り 1 行のときは、作れる閲覧のうちいちばん新しいものだけを作る", async () => {
+    const now = new Date("2026-12-01T03:00:00Z");
+    const { platform } = createTestPlatform({ now: () => now });
+    const user = await createUser();
+    const { articles } = await inboxArticles(platform, user, ["a", "b", "c"], now);
+    await testDb
+      .prepare(
+        `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 19999)
+         INSERT INTO article_activity (user_id, id, article_id, occurred_at, type, source, active_seconds, depth)
+         SELECT ?, 'filler-' || i, 'gone', ?, 'article_opened', 'reader', 5, 0 FROM n`,
+      )
+      .bind(user.id, now.getTime() - 60_000)
+      .run();
+    const newest = crypto.randomUUID();
+    expect(
+      await recorded(platform, user, [
+        view(articles[0]?.id ?? "", {
+          startedAt: "2026-12-01T02:59:00Z",
+          activeSeconds: 1,
+          depth: 0,
+        }),
+        view(articles[1]?.id ?? "", {
+          startedAt: "2026-12-01T02:00:00Z",
+          activeSeconds: 30,
+          depth: 0,
+        }),
+        view(articles[2]?.id ?? "", {
+          id: newest,
+          startedAt: "2026-12-01T02:30:00Z",
+          activeSeconds: 30,
+          depth: 0,
+        }),
+      ]),
+    ).toBe(1);
+    expect(await storedRow(user.id, newest)).not.toBeNull();
+  });
+
+  it("合わない項目だけを捨て、51 件は断る。前の版の形は誤りにせず記録しない", async () => {
+    const now = new Date("2026-12-01T03:00:00Z");
+    const { platform } = createTestPlatform({ now: () => now });
+    const user = await createUser();
+    const { articles } = await inboxArticles(platform, user, ["記事"], now);
+    const articleId = articles[0]?.id ?? "";
+    const startedAt = "2026-12-01T02:59:00Z";
+    const valid = Array.from({ length: 49 }, () =>
+      view(articleId, { startedAt, activeSeconds: 5, depth: 1 }),
+    );
+    expect(
+      await recorded(platform, user, [
+        ...valid,
+        view(articleId, { startedAt, activeSeconds: 5, depth: 101 }),
+      ]),
+    ).toBe(49);
+
+    // 知らない種類と、欄の足りない項目も、その項目だけを捨てる
+    expect(
+      await recorded(platform, user, [
+        { id: crypto.randomUUID(), type: "page_scrolled", articleId, startedAt },
+        { id: crypto.randomUUID(), type: "article_opened", articleId },
+        view(articleId, { startedAt, activeSeconds: 5, depth: 1 }),
+      ]),
+    ).toBe(1);
+
+    const tooMany = await send(
+      platform,
+      user,
+      Array.from({ length: 51 }, () => view(articleId, { startedAt, activeSeconds: 5, depth: 1 })),
+    );
+    expect(tooMany.status).toBe(400);
+    expect((await send(platform, user, [])).status).toBe(400);
+
+    expect(
+      await recorded(platform, user, [
+        { id: crypto.randomUUID(), articleId, occurredAt: "2026-12-01T02:59:00Z" },
+      ]),
+    ).toBe(0);
+  });
+
+  it("ほかの人の記事、受信箱にない記事、期間の外の時刻は記録しない", async () => {
+    const now = new Date("2026-12-01T03:00:00Z");
+    const { platform } = createTestPlatform({ now: () => now });
+    const user = await createUser();
+    const other = await createUser();
+    const { articles } = await inboxArticles(platform, other, ["ほかの人の記事"], now);
+    const { articles: own } = await inboxArticles(platform, user, ["自分の記事"], now);
+    const startedAt = "2026-12-01T02:59:00Z";
+    expect(
+      await recorded(platform, user, [
+        view(articles[0]?.id ?? "", { startedAt, activeSeconds: 30, depth: 10 }),
+        view(crypto.randomUUID(), { startedAt, activeSeconds: 30, depth: 10 }),
+        view(own[0]?.id ?? "", { startedAt: "2026-08-01T00:00:00Z", activeSeconds: 30, depth: 10 }),
+        view(own[0]?.id ?? "", { startedAt: "2026-12-01T03:06:00Z", activeSeconds: 0, depth: 10 }),
+      ]),
+    ).toBe(0);
+  });
+
+  it("記録を送っても、同期の知らせを送らない", async () => {
+    const now = new Date("2026-12-01T03:00:00Z");
+    const recording = recordingSyncUpdates();
+    const { platform } = createTestPlatform({ now: () => now, syncUpdates: recording.syncUpdates });
+    const user = await createUser();
+    const { articles } = await inboxArticles(platform, user, ["記事"], now);
+    recording.notified.length = 0;
+    expect(
+      await recorded(platform, user, [
+        view(articles[0]?.id ?? "", {
+          startedAt: "2026-12-01T02:59:00Z",
+          activeSeconds: 30,
+          depth: 10,
+        }),
+      ]),
+    ).toBe(1);
+    expect(recording.notified).toEqual([]);
+  });
+
+  it("MCP の list_activity は、読んでいた時間・どこまで読んだか・フィードを返し、前の決めごとの行は null で返す。記事が消えても期限まで残る", async () => {
     let now = new Date("2026-11-18T02:00:00Z");
     const { platform } = createTestPlatform({ now: () => now });
     const user = await createUser();
     const other = await createUser();
-    const feed = await subscribeFeed(platform, { userId: user.id });
-    const titles = ["技術記事", "別の利用者の記事"];
-    const rows = titles.map((title) => ({
-      id: crypto.randomUUID(),
-      guid: crypto.randomUUID(),
-      feedId: feed.id,
-      title,
-      url: "https://example.com/read",
-      summary: null,
-      author: null,
-      publishedAt: now,
-      createdAt: now,
-    }));
-    await insertArticles(platform.db, rows);
-    const own = rows[0];
-    const foreign = rows[1];
-    if (!own || !foreign) throw new Error("articles missing");
-    await addToInbox(platform, [
-      { articleId: own.id, userId: user.id, feedId: feed.id, publishedAt: now, receivedAt: now },
-      {
-        articleId: foreign.id,
-        userId: other.id,
-        feedId: feed.id,
-        publishedAt: now,
-        receivedAt: now,
-      },
-    ]);
-    const opened = [
-      { id: crypto.randomUUID(), articleId: own.id, occurredAt: "2026-11-18T00:00:00Z" },
-      { id: crypto.randomUUID(), articleId: own.id, occurredAt: "2026-11-18T01:00:00Z" },
-      { id: crypto.randomUUID(), articleId: foreign.id, occurredAt: "2026-11-18T01:30:00Z" },
-      { id: crypto.randomUUID(), articleId: own.id, occurredAt: "2026-01-01T00:00:00Z" },
-      { id: crypto.randomUUID(), articleId: own.id, occurredAt: "2026-11-18T03:00:00Z" },
+    const { feed, articles } = await inboxArticles(platform, user, ["技術記事"], now, "Tech Blog");
+    await testDb
+      .prepare("UPDATE subscriptions SET display_name = ? WHERE user_id = ? AND feed_id = ?")
+      .bind("私の技術ブログ", user.id, feed.id)
+      .run();
+    const own = articles[0];
+    if (!own) throw new Error("article missing");
+    const viewed = [
+      view(own.id, { startedAt: "2026-11-18T00:00:00Z", activeSeconds: 120, depth: 70 }),
+      view(own.id, { startedAt: "2026-11-18T01:00:00Z", activeSeconds: 30, depth: 100 }),
     ];
-    const send = () =>
-      requestApp(platform, "/api/v1/activity", {
-        token: user.token,
-        method: "POST",
-        json: { events: opened },
-      });
-    expect(await (await send()).json()).toEqual({ recorded: 2 });
-    expect(await (await send()).json()).toEqual({ recorded: 0 });
-
+    expect(await recorded(platform, user, viewed)).toBe(2);
+    expect(await recorded(platform, user, viewed)).toBe(0);
+    // 前の決めごとで記録した行（読んでいた時間とフィードを持たない）
+    const legacy = crypto.randomUUID();
+    await testDb
+      .prepare(
+        `INSERT INTO article_activity (user_id, id, article_id, occurred_at, type, source, article_title, article_url)
+         VALUES (?, ?, ?, ?, 'article_opened', 'reader', ?, ?)`,
+      )
+      .bind(user.id, legacy, own.id, Date.parse("2026-11-18T00:30:00Z"), own.title, own.url)
+      .run();
     await testDb.prepare("DELETE FROM articles WHERE id = ?").bind(own.id).run();
 
-    async function connect(userId: string) {
-      const { token } = await createAccessToken(platform.db, {
-        userId,
-        name: "activity test",
-        now,
-        purpose: "mcp",
-        scopes: ["read"],
-      });
-      const client = new Client({ name: "activity test", version: "0.0.0" });
-      await client.connect(
-        new StreamableHTTPClientTransport(new URL("https://sendo.example.com/mcp"), {
-          fetch: async (input, init) =>
-            createApp(platform).request(input instanceof Request ? input : String(input), init),
-          requestInit: { headers: { authorization: `Bearer ${token}` } },
-        }),
-      );
-      return client;
-    }
-    const client = await connect(user.id);
-    const query = {
-      type: "article_opened",
-      source: "reader",
-      since: "2026-11-18T09:00:00+09:00",
-      until: "2026-11-18T11:00:00+09:00",
-      limit: 1,
-    };
-    const first = await client.callTool({ name: "list_activity", arguments: query });
-    expect(first.structuredContent).toMatchObject({
+    const client = await connect(platform, user.id, now);
+    const result = await client.callTool({
+      name: "list_activity",
+      arguments: {
+        since: "2026-11-18T09:00:00+09:00",
+        until: "2026-11-18T11:00:00+09:00",
+      },
+    });
+    expect(result.structuredContent).toEqual({
       events: [
         {
-          id: opened[1]?.id,
-          occurredAt: "2026-11-18T01:00:00.000Z",
+          id: viewed[1]?.id,
           type: "article_opened",
           source: "reader",
+          occurredAt: "2026-11-18T01:00:00.000Z",
+          activeSeconds: 30,
+          depth: 100,
           article: { id: own.id, title: own.title, url: own.url },
+          feed: { id: feed.id, title: "私の技術ブログ" },
+        },
+        {
+          id: legacy,
+          type: "article_opened",
+          source: "reader",
+          occurredAt: "2026-11-18T00:30:00.000Z",
+          activeSeconds: null,
+          depth: null,
+          article: { id: own.id, title: own.title, url: own.url },
+          feed: null,
+        },
+        {
+          id: viewed[0]?.id,
+          type: "article_opened",
+          source: "reader",
+          occurredAt: "2026-11-18T00:00:00.000Z",
+          activeSeconds: 120,
+          depth: 70,
+          article: { id: own.id, title: own.title, url: own.url },
+          feed: { id: feed.id, title: "私の技術ブログ" },
         },
       ],
-      nextCursor: expect.any(String),
-    });
-    const { nextCursor } = first.structuredContent as { nextCursor: string };
-    const second = await client.callTool({
-      name: "list_activity",
-      arguments: { ...query, cursor: nextCursor },
-    });
-    expect(second.structuredContent).toMatchObject({
-      events: [{ id: opened[0]?.id }],
       nextCursor: null,
     });
-    const otherClient = await connect(other.id);
+
+    // 前の決めごとの行には、同じイベント ID の送り直しが来ても何もしない
+    expect(
+      await recorded(platform, user, [
+        view(own.id, {
+          id: legacy,
+          startedAt: "2026-11-18T00:30:00Z",
+          activeSeconds: 60,
+          depth: 50,
+        }),
+      ]),
+    ).toBe(0);
+
+    const otherClient = await connect(platform, other.id, now);
     const otherHistory = await otherClient.callTool({ name: "list_activity", arguments: {} });
     expect(otherHistory.structuredContent).toEqual({ events: [], nextCursor: null });
 
     now = new Date("2027-02-17T02:00:00Z");
     const expired = await client.callTool({ name: "list_activity", arguments: {} });
     expect(expired.structuredContent).toEqual({ events: [], nextCursor: null });
-    expect(await runCleanUp(platform)).toMatchObject({ activity: 2 });
+    await runCleanUp(platform);
+    const left = await testDb
+      .prepare("SELECT count(*) AS count FROM article_activity WHERE user_id = ?")
+      .bind(user.id)
+      .first<{ count: number }>();
+    expect(left?.count).toBe(0);
   });
 });
