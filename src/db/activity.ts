@@ -32,50 +32,49 @@ export async function recordArticleViews(
   const { userId, minViewSeconds } = input;
   const now = input.now.getTime();
   const latest = now + MAX_FUTURE_OFFSET_MS;
-  // 同じイベント ID は、項目ごとに切り詰めてから、値ごとに大きいほうでまとめる。始めた時刻と
-  // 記事は、形と時刻の確かめを通った最初の項目のものを使い、記事が違う項目は捨てる
-  const merged = new Map<
-    string,
-    { id: string; articleId: string; at: number; active: number; depth: number }
-  >();
-  for (const event of input.events) {
-    const at = event.startedAt.getTime();
-    if (at < now - ACTIVITY_RETENTION_MS || at > latest) continue;
-    const active = Math.min(event.activeSeconds, Math.floor((latest - at) / 1000));
-    const previous = merged.get(event.id);
-    if (previous === undefined) {
-      merged.set(event.id, {
-        id: event.id,
-        articleId: event.articleId,
-        at,
-        active,
-        depth: event.depth,
-      });
-    } else if (previous.articleId === event.articleId) {
-      previous.active = Math.max(previous.active, active);
-      previous.depth = Math.max(previous.depth, event.depth);
-    }
-  }
-  if (merged.size === 0) return 0;
+  const items = input.events
+    .map((event) => ({
+      id: event.id,
+      articleId: event.articleId,
+      at: event.startedAt.getTime(),
+      active: event.activeSeconds,
+      depth: event.depth,
+    }))
+    .filter(({ at }) => at >= now - ACTIVITY_RETENTION_MS && at <= latest);
+  if (items.length === 0) return 0;
   const recorded = await db.all<{ id: string }>(sql`
     with events as (
-      select json_extract(value, '$.id') as id,
+      select cast(key as integer) as ord,
+        json_extract(value, '$.id') as id,
         json_extract(value, '$.articleId') as article_id,
         json_extract(value, '$.at') as started_at,
         json_extract(value, '$.active') as active,
         json_extract(value, '$.depth') as depth
-      from json_each(${JSON.stringify([...merged.values()])})
+      from json_each(${JSON.stringify(items)})
+    ),
+    -- 同じイベント ID の始めた時刻と記事は、最初の項目のものを使い、記事が違う項目は捨てる
+    firsts as (
+      select e.id, e.article_id, e.started_at from events e
+      where e.ord = (select min(f.ord) from events f where f.id = e.id)
+    ),
+    -- 項目ごとに、行があれば行の始めた時刻、なければ項目の始めた時刻から、受けた時刻の少し先まで
+    -- に切り詰めてから、値ごとに大きいほうでまとめる。libsql は数を REAL で渡すので、割り算を
+    -- 整数に切り捨てる（INTEGER の列に小数を入れない）
+    merged as (
+      select f.id, f.article_id, f.started_at, h.id as existing,
+        max(min(e.active, max(0, cast((${latest} - coalesce(h.occurred_at, e.started_at)) / 1000 as integer)))) as active,
+        max(e.depth) as depth
+      from events e
+      join firsts f on f.id = e.id and f.article_id = e.article_id
+      left join article_activity h on h.user_id = ${userId} and h.id = e.id
+      group by f.id
     ),
     candidates as (
-      select e.id, e.article_id, e.started_at, e.depth,
-        h.id as existing,
-        -- libsql は数を REAL で渡すので、割り算を整数に切り捨てる（INTEGER の列に小数を入れない）
-        min(e.active, max(0, cast((${latest} - coalesce(h.occurred_at, e.started_at)) / 1000 as integer))) as active,
+      select m.id, m.article_id, m.started_at, m.depth, m.existing, m.active,
         u.article_id is not null as in_inbox,
         a.title, a.url, u.feed_id, coalesce(s.display_name, f.title) as feed_title
-      from events e
-      left join article_activity h on h.user_id = ${userId} and h.id = e.id
-      left join user_articles u on u.user_id = ${userId} and u.article_id = e.article_id
+      from merged m
+      left join user_articles u on u.user_id = ${userId} and u.article_id = m.article_id
       left join articles a on a.id = u.article_id
       left join subscriptions s
         on s.user_id = ${userId} and s.feed_id = u.feed_id and s.deleted_at is null

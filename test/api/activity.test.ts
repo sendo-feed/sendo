@@ -193,6 +193,29 @@ describe("記事の閲覧の記録（docs/decisions/activity.md）", () => {
       active_seconds: 3960,
       occurred_at: Date.parse("2026-12-01T02:00:00Z"),
     });
+
+    // 始めた時刻を遅らせて送り直しても、行の始めた時刻で切り詰めるので小さく削らない
+    const later = crypto.randomUUID();
+    await recorded(platform, user, [
+      view(articleId, {
+        id: later,
+        startedAt: "2026-12-01T02:00:00Z",
+        activeSeconds: 10,
+        depth: 0,
+      }),
+    ]);
+    await recorded(platform, user, [
+      view(articleId, {
+        id: later,
+        startedAt: "2026-12-01T03:01:00Z",
+        activeSeconds: 1000,
+        depth: 0,
+      }),
+    ]);
+    expect(await storedRow(user.id, later)).toMatchObject({
+      active_seconds: 1000,
+      occurred_at: Date.parse("2026-12-01T02:00:00Z"),
+    });
   });
 
   it("受けた時刻がちょうどの秒でなくても、切り詰めた読んでいた時間は整数で残り、list_activity が読める", async () => {
@@ -232,7 +255,8 @@ describe("記事の閲覧の記録（docs/decisions/activity.md）", () => {
       .bind(user.id)
       .all<{ type: string }>();
     expect(types.results.map(({ type }) => type)).toEqual(["integer"]);
-    expect(await storedRow(user.id, id)).toMatchObject({ active_seconds: 300 });
+    // 項目ごとに、その項目の始めた時刻（02:55）から受けた時刻の 5 分先までに切り詰める
+    expect(await storedRow(user.id, id)).toMatchObject({ active_seconds: 600 });
     expect(await storedRow(user.id, other)).toMatchObject({ active_seconds: 360 });
 
     const client = await connect(platform, user.id, now);
