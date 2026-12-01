@@ -230,6 +230,10 @@ it("Bot の要求を、外のサービスの失敗として数える。チャン
   // Bot のトークンを付けない要求（利用者の OAuth など）は数えない
   await fetch(`${API}/users/@me`, { headers: { authorization: "Bearer user-token" } });
 
+  // 数えるのは応答を返したあと（写しの本文を読み終えてから）なので、数がそろうのを待つ
+  await vi.waitFor(() =>
+    expect(counter.snapshot().find((row) => row.service === "discord-api")?.requests).toBe(9),
+  );
   const discord = counter.snapshot().find((row) => row.service === "discord-api");
   expect(discord).toEqual({
     service: "discord-api",
@@ -279,4 +283,24 @@ it("Node の組み立てで、Discord の Bot の要求と翻訳の Claude API �
   expect(counts["discord-api"]).toMatchObject({ requests: 1, failures: {} });
   expect(counts["claude-api"]?.requests).toBeGreaterThanOrEqual(1);
   expect(counts["claude-api"]?.failures).toEqual({ "401": counts["claude-api"]?.requests });
+});
+
+it("4KB を超える本文の 403 でも、数えるために要求を止めない。呼び出し元が本文を読んだあとに数える", async () => {
+  const counter = createExternalCallCounter();
+  const upstream = fakeFetch(
+    () => new Response("x".repeat(5000), { status: 403, headers: { "content-length": "5000" } }),
+  );
+  const fetch = createDiscordBotFetch(upstream.fetch, TOKEN, () => 10_000, counter);
+  const first = await fetch(`${API}/channels/1`, bot);
+  // 後ろに並ぶ Bot の要求も止まらない
+  const second = await fetch(`${API}/channels/2`, bot);
+  expect(first.status).toBe(403);
+  expect((await first.text()).length).toBe(5000);
+  await second.body?.cancel();
+  await vi.waitFor(() =>
+    expect(counter.snapshot().find((row) => row.service === "discord-api")).toMatchObject({
+      requests: 2,
+      failures: { "403": 2 },
+    }),
+  );
 });

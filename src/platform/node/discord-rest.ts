@@ -120,7 +120,11 @@ export function createDiscordBotFetch(
       recordSafely(externalCalls, "discord-api", { failed: true, kind: NO_RESPONSE });
       throw error;
     }
-    if (response.status !== 429) await countDiscordResponse(externalCalls, response);
+    // 数えるのを待たない。写しの本文を取り消し終えるのは、呼び出し元が元の本文を読み終えるか取り消した
+    // あと（tee の決まり）で、ここで待つと、この要求と後ろに並ぶ Bot の要求が止まる
+    if (response.status !== 429) {
+      void countDiscordResponse(externalCalls, response).catch(() => undefined);
+    }
     const receivedAt = now();
     const receivedBucket = response.headers.get("x-ratelimit-bucket");
     if (receivedBucket) bucketByRoute.set(route, receivedBucket);
@@ -171,7 +175,7 @@ export function createDiscordBotFetch(
 }
 
 /**
- * Bot の要求の応答を数える。2xx 以外は失敗だが、Discord のエラーコードでチャンネル・サーバー・利用者ごとの
+ * Bot の要求の応答を数える（呼び出し元は待たない）。2xx 以外は失敗だが、Discord のエラーコードでチャンネル・サーバー・利用者ごとの
  * 権限や存在の問題と分かる 403 ／ 404 は、その購読をした利用者が直すものなので数えない（エラーコードのない
  * 403 ／ 404 は、プロキシなどが全部の要求を断ることもあるので数える）。本文は写しから読み、呼び出し元に残す
  */
