@@ -1483,6 +1483,14 @@ export const systemSamples = sqliteTable("system_samples", {
    * 取った行は null
    */
   gaveUpRuns: text("gave_up_runs"),
+  /**
+   * 記事の取り込みと、直近 60 分のフィードの取得の結果（db/system-status.ts の FeedActivity）。前の版の sendo が
+   * 取った行は、取り込みの時刻と 3 つの数が null（記事がないときは、取り込みの時刻だけが null）
+   */
+  lastArticleAt: integer("last_article_at", { mode: "timestamp_ms" }),
+  subscribedFeeds: integer("subscribed_feeds"),
+  fetchAttempted: integer("fetch_attempted"),
+  fetchFailed: integer("fetch_failed"),
   databaseBytes: integer("database_bytes").notNull(),
   rssBytes: integer("rss_bytes").notNull(),
   heapUsedBytes: integer("heap_used_bytes").notNull(),

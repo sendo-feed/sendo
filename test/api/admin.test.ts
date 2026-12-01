@@ -18,9 +18,9 @@ import { createSessionHeaders, createTestPlatform, createUser, requestApp } from
 const START = new Date("2026-11-20T00:00:00Z");
 /**
  * 今の状態を 1 回集めるときの重い読み取りの数（積み残しの口ごとに 1 つ、ジョブの表、DB ファイルの大きさ、
- * 直近に諦めた仕事の数）
+ * 直近に諦めた仕事の数、最後に記事を取り込んだ時刻、フィードの取得の結果）
  */
-const READS_PER_COLLECT = BACKLOG_NAMES.length + 3;
+const READS_PER_COLLECT = BACKLOG_NAMES.length + 5;
 const MINUTE = 60 * 1000;
 const HOUR = 60 * MINUTE;
 

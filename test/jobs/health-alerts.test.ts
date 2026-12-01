@@ -539,5 +539,29 @@ describe("知らせの中身", () => {
       title: "Job lease expired · fetch-feed",
       body: "悪い状態が 20 分続き、危険です（直近 1 時間に途中で落ちて消した仕事は最大 1 件）",
     });
+    expect(
+      notification({
+        ...base,
+        metric: "article-intake",
+        target: "",
+        worstValue: 750,
+        unit: "minutes",
+      }),
+    ).toMatchObject({
+      title: "Article intake",
+      body: "悪い状態が 20 分続き、危険です（最後の取り込みから最大 12 時間 30 分）",
+    });
+    expect(
+      notification({
+        ...base,
+        metric: "feed-fetch-failure",
+        target: "",
+        worstValue: 62,
+        unit: "percent",
+      }),
+    ).toMatchObject({
+      title: "Feed fetch failure",
+      body: "悪い状態が 20 分続き、危険です（取得を試したフィードの最大 62% が失敗）",
+    });
   });
 });
