@@ -37,7 +37,9 @@ const LinkOpenedEventSchema = z
     url: z
       .url({ protocol: /^https?$/ })
       .max(FIXED_VALUES.activityLinkUrlChars.value)
-      .openapi({ description: "開いた先の URL（http ／ https で 2,048 文字まで）" }),
+      .openapi({
+        description: "開いた先の URL（http ／ https。整えた形で 2,048 文字まで）",
+      }),
   })
   .openapi("LinkOpenedEvent");
 
@@ -112,26 +114,39 @@ export function activityApi(platform: Platform) {
   return app.openapi(route, async (c) => {
     const views: ArticleView[] = [];
     const links: LinkOpen[] = [];
+    // 同じイベント ID の項目は、最初の項目の種類だけを残す。リンクは最初の項目だけを使い、閲覧は
+    // 記録する側で値ごとに大きいほうにまとめる（docs/decisions/activity.md の 3）
+    const firstTypes = new Map<string, "article_opened" | "link_opened">();
     for (const item of c.req.valid("json").events) {
       const parsed = ActivityEventSchema.safeParse(item);
       if (!parsed.success) continue;
       const event = parsed.data;
       if (!("type" in event)) continue;
+      const id = event.id.toLowerCase();
+      const firstType = firstTypes.get(id);
+      if (firstType !== undefined && (firstType !== event.type || event.type === "link_opened")) {
+        continue;
+      }
       if (event.type === "article_opened") {
+        firstTypes.set(id, event.type);
         views.push({
-          id: event.id.toLowerCase(),
+          id,
           articleId: event.articleId,
           startedAt: new Date(event.startedAt),
           activeSeconds: event.activeSeconds,
           depth: event.depth,
         });
       } else {
+        // URL は整えた形で数えて置く（あとで読むページと同じ。日本語などは % の形になる）
+        const url = new URL(event.url).href;
+        if (url.length > FIXED_VALUES.activityLinkUrlChars.value) continue;
+        firstTypes.set(id, event.type);
         links.push({
-          id: event.id.toLowerCase(),
+          id,
           articleId: event.articleId,
           openedAt: new Date(event.openedAt),
           kind: event.kind,
-          url: event.url,
+          url,
         });
       }
     }

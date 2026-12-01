@@ -113,7 +113,7 @@
             "type": "string",
             "maxLength": 2048,
             "format": "uri",
-            "description": "開いた先の URL（http ／ https で 2,048 文字まで）"
+            "description": "開いた先の URL（http ／ https。整えた形で 2,048 文字まで）"
           }
         },
         "required": [
