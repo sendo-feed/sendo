@@ -115,6 +115,7 @@ function fakeMetric() {
   const current: { judgements: HealthJudgement[] } = { judgements: [] };
   const metric: HealthMetric = {
     name: "fake",
+    currentJudgement: "on_request",
     label: "Fake",
     judge: () => current.judgements,
     describeWorst: (value) => `値は ${value}`,
@@ -382,6 +383,7 @@ describe("健全性の記録の決まり（docs/decisions/system-status.md の 9
     const { platform, clock } = admin({ db: hook.db });
     const metric: HealthMetric = {
       name: "fake",
+      currentJudgement: "on_request",
       label: "Fake",
       describeWorst: (value) => `値は ${value}`,
       judge: () => [

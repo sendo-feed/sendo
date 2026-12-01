@@ -12,7 +12,7 @@ import { loggableError } from "../lib/log-error";
 import type { Platform } from "../platform";
 import { alertHealth } from "./alerts";
 import { collectHeavyStatus } from "./collect";
-import { HEALTH_METRICS, type HealthMetric, judgeHealth, SAMPLING_STALL } from "./health";
+import { type HealthMetric, judgeHealth, SAMPLING_STALL } from "./health";
 
 export type SamplerPlatform = Pick<
   Platform,
@@ -29,6 +29,7 @@ export type SamplerPlatform = Pick<
   | "jobs"
   | "push"
   | "auth"
+  | "health"
 >;
 
 export interface SystemSampler {
@@ -44,7 +45,7 @@ export interface SystemSampler {
 }
 
 export interface SamplerOptions {
-  /** 判定する健全性の指標（既定は HEALTH_METRICS） */
+  /** 判定する健全性の指標（既定は platform.health の一覧） */
   metrics?: readonly HealthMetric[];
   /** 標本の行を入れた直後に呼ぶ（見張りが最後に取った標本の時刻を知るため。決定の 13） */
   onInserted?: (scheduledTime: Date) => void;
@@ -84,7 +85,8 @@ export async function takeSystemSample(
   options.onInserted?.(scheduledTime);
   platform.externalCalls.subtract(externalCalls);
   try {
-    const judgements = judgeHealth(options.metrics ?? HEALTH_METRICS, {
+    const metrics = options.metrics ?? platform.health.metrics;
+    const judgements = judgeHealth(metrics, {
       at: heavy.at,
       backlogs: heavy.backlogs,
       jobQueue: heavy.jobQueue,
@@ -99,6 +101,15 @@ export async function takeSystemSample(
       rssBytes: memory.rssBytes,
       configValues: platform.configValues,
     });
+    // 最後に取った標本の判定を返す指標は、判定できたらメモリに置く（記録と知らせの成否によらない。決定の 6）
+    for (const metric of metrics) {
+      if (metric.currentJudgement !== "last_sample") continue;
+      platform.health.remember(
+        metric.name,
+        judgements.filter((judgement) => judgement.metric === metric.name),
+        scheduledTime,
+      );
+    }
     const scope = { except: [SAMPLING_STALL] };
     const { resolved } = await recordHealthJudgements(
       platform.db,

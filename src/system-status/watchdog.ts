@@ -12,7 +12,7 @@ import { type AlertPlatform, alertHealth } from "./alerts";
 import { judgeSamplingStall, SAMPLING_STALL } from "./health";
 import type { SystemSampler } from "./sampler";
 
-export type WatchdogPlatform = AlertPlatform & Pick<Platform, "startedAt">;
+export type WatchdogPlatform = AlertPlatform & Pick<Platform, "startedAt" | "health">;
 
 /**
  * 区切りの時刻 boundary で、標本の止まりを判定して記録し、知らせる。その区切りの標本は、まだ取り終えていない
@@ -28,6 +28,8 @@ export async function watchSampling(
     lastTakenAt: sampler.lastTakenBefore(boundary),
     startedAt: platform.startedAt,
   });
+  // 今の判定（決定の 6）が返す、見張りの最後の判定。記録と知らせの成否によらず置く
+  platform.health.remember(SAMPLING_STALL, [judgement], boundary);
   try {
     const scope = { only: [SAMPLING_STALL] };
     const { resolved } = await recordHealthJudgements(platform.db, boundary, [judgement], scope);

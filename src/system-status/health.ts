@@ -52,8 +52,19 @@ export interface HealthJudgement {
   unit: string | null;
 }
 
+/**
+ * 今の状態の API で返す今の判定（決定の 6）の求め方（決定の 8）。on_request は求めのたびに今の状態の値で判定し、
+ * last_sample は最後に取った標本の判定を、watchdog は見張りの最後の判定を返す
+ */
+export type CurrentJudgement = "on_request" | "last_sample" | "watchdog";
+
 export interface HealthMetric {
   name: string;
+  /**
+   * 今の判定の求め方。標本の間に数えた値（前に取った標本のあとからの数）を材料にする指標は last_sample
+   * （区切りの途中の数では決められない）、見張りが判定する指標は watchdog、ほかは on_request
+   */
+  currentJudgement: CurrentJudgement;
   /** 管理者への知らせの title に出す短い呼び名（英語。reader の Recent issues と同じ） */
   label: string;
   judge(input: HealthInput): HealthJudgement[];
@@ -68,6 +79,7 @@ export interface HealthMetric {
  */
 export const backlogDelayMetric: HealthMetric = {
   name: "backlog-delay",
+  currentJudgement: "on_request",
   label: "Backlog delay",
   describeWorst: (value) => `待った長さは最大 ${formatMinutes(value)}`,
   judge({ at, backlogs }) {
@@ -105,6 +117,7 @@ const MIB = 1024 * 1024;
  */
 export const storageUsageMetric: HealthMetric = {
   name: "storage-usage",
+  currentJudgement: "on_request",
   label: "Storage usage",
   describeWorst: (value) => `使用量は最大で上限の ${value}%`,
   judge({ storage }) {
@@ -133,6 +146,7 @@ export const storageUsageMetric: HealthMetric = {
 /** メモリ。RSS が目安（MEMORY_RSS_CRITICAL_MIB）を超えれば critical。値は MiB の切り捨て */
 export const memoryMetric: HealthMetric = {
   name: "memory",
+  currentJudgement: "on_request",
   label: "Memory",
   describeWorst: (value) => `RSS は最大 ${value.toLocaleString("en-US")} MiB`,
   judge({ rssBytes, configValues }) {
@@ -155,6 +169,7 @@ export const memoryMetric: HealthMetric = {
  */
 export const jobQueueDelayMetric: HealthMetric = {
   name: "job-queue-delay",
+  currentJudgement: "on_request",
   label: "Job queue delay",
   describeWorst: (value) => `待った長さは最大 ${formatMinutes(value)}`,
   judge({ at, jobQueue, configValues }) {
@@ -189,6 +204,7 @@ const UNCOUNTED_GAVE_UP_TYPES: ReadonlySet<string> = new Set<Job["type"]>([
  */
 export const jobGaveUpMetric: HealthMetric = {
   name: "job-gave-up",
+  currentJudgement: "on_request",
   label: "Job gave up",
   describeWorst: (value) => `直近 1 時間に諦めた仕事は最大 ${value} 件`,
   judge({ gaveUpRuns, configValues }) {
@@ -214,6 +230,7 @@ export const jobGaveUpMetric: HealthMetric = {
  */
 export const jobLeaseExpiredMetric: HealthMetric = {
   name: "job-lease-expired",
+  currentJudgement: "on_request",
   label: "Job lease expired",
   describeWorst: (value) => `直近 1 時間に途中で落ちて消した仕事は最大 ${value} 件`,
   judge({ gaveUpRuns }) {
@@ -240,6 +257,7 @@ export const jobLeaseExpiredMetric: HealthMetric = {
  */
 export const articleIntakeMetric: HealthMetric = {
   name: "article-intake",
+  currentJudgement: "on_request",
   label: "Article intake",
   describeWorst: (value) => `最後の取り込みから最大 ${formatMinutes(value)}`,
   judge({ at, feedActivity, configValues }) {
@@ -268,6 +286,7 @@ export const articleIntakeMetric: HealthMetric = {
  */
 export const feedFetchFailureMetric: HealthMetric = {
   name: "feed-fetch-failure",
+  currentJudgement: "on_request",
   label: "Feed fetch failure",
   describeWorst: (value) => `取得を試したフィードの最大 ${value}% が失敗`,
   judge({ feedActivity }) {
@@ -303,6 +322,7 @@ export const feedFetchFailureMetric: HealthMetric = {
  */
 export const externalServiceMetric: HealthMetric = {
   name: "external-service",
+  currentJudgement: "last_sample",
   label: "External service",
   describeWorst: (value) => `標本の間に失敗した要求は最大 ${value} 件`,
   judge({ externalCalls }) {
@@ -344,6 +364,7 @@ export const SAMPLING_STALL = "sampling-stall";
  */
 export const samplingStallMetric: HealthMetric = {
   name: SAMPLING_STALL,
+  currentJudgement: "watchdog",
   label: "Sampling stalled",
   describeWorst: (value) => `最後の標本から最大 ${formatMinutes(value)}`,
   judge: () => [],
@@ -391,14 +412,14 @@ export function formatMinutes(minutes: number): string {
   return `${rest} 分`;
 }
 
-/** 判定する指標の一覧 */
+/** 判定する指標の一覧。今の判定（決定の 6）は、この順（決定の 12 に挙げた順）に返す */
 export const HEALTH_METRICS: readonly HealthMetric[] = [
   backlogDelayMetric,
   storageUsageMetric,
-  memoryMetric,
   jobQueueDelayMetric,
   jobGaveUpMetric,
   jobLeaseExpiredMetric,
+  memoryMetric,
   articleIntakeMetric,
   feedFetchFailureMetric,
   externalServiceMetric,

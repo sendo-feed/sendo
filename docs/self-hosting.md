@@ -297,6 +297,7 @@ Claude.ai や ChatGPT のコネクタから `/mcp` に OAuth でつなぐには�
 - 記録、標本、健全性の記録は保存容量（`STORAGE_LIMIT_MIB`）に含めません
 - 健全性の指標が危険（`critical`）のまま続けて 3 回の標本（`HEALTH_ALERT_SAMPLES_COUNT`）になると、管理者が sendo-reader の Settings で通知を受けている端末に Web Push で知らせます（`VAPID_SUBJECT` と `READER_URL` が要ります）。続いている間は 6 時間ごと（`HEALTH_ALERT_REPEAT_MINUTES`）に知らせ直し、解けたら同じ通知を解けたことに置き換えます。押すと System の画面が開きます。止めたいときは、その端末の通知の登録を外すか、`ADMIN_EMAILS` から外します
 - 記録、標本、健全性の記録、今の状態は、管理者だけが `/api/v1/admin/` の API で読めます。管理者は、メールが `ADMIN_EMAILS` にあるユーザーです。ほかのユーザーには 403（`admin_required`）を返します。`ADMIN_EMAILS` がなければ管理者はいませんが、記録と標本は取ります
+- 今の状態の API（`GET /api/v1/admin/status`）は、健全性の指標ごとの今の判定も、`ok` と `unknown`（分からない）を含めて返します（[決定](decisions/system-status.md)の 6）。外のサービスの失敗は最後の標本の判定、標本の止まりは見張りの最後の判定で、ほかの指標は求めたときの値で判定します。どちらの判定もプロセスのメモリに持つので、起動し直すと、最初に判定するまで（最大 10 分ほど）は `unknown` です
 
 ### 外から見張る
 

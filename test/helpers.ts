@@ -26,6 +26,7 @@ import type {
 import { createFileObjectStore } from "../src/platform/node/file-store";
 import { defaultConfigValues } from "../src/platform/resolve-config-values";
 import { createSqliteArticleSearch } from "../src/platform/sqlite/article-search";
+import { createHealthRegistry } from "../src/system-status/current-health";
 import { createExternalCallCounter } from "../src/system-status/external-calls";
 import { testDatabase } from "./db";
 import { TEST_TOKEN as API_TOKEN, TEST_USER } from "./fixtures/user";
@@ -235,6 +236,7 @@ export function createTestPlatform(overrides: Partial<Platform> = {}) {
     memory: () => ({ rssBytes: 100 * 1024 * 1024, heapUsedBytes: 40 * 1024 * 1024 }),
     startedAt: new Date(),
     externalCalls: createExternalCallCounter(),
+    health: createHealthRegistry(),
     pageContent: unusedPageContent,
     languageDetection: unusedLanguageDetection,
     articleAnalysis: unusedArticleAnalysis,
