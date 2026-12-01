@@ -198,8 +198,8 @@ describe("健全性の記録：積み残しの遅れ（docs/decisions/system-sta
       ended_at: null,
       critical_streak: 1,
     });
-    // 待ちのない仕組みには、行を作らない
-    expect((await eventRows()).every((row) => row.target === "article-search")).toBe(true);
+    // 待ちのない仕組み（購読のない取得）には、行を作らない
+    expect((await eventRows()).some((row) => row.target === "feed-fetch")).toBe(false);
   });
 
   it("起点を起動した時刻にした仕組みは、起動し直した直後は分からないとして、続いている行を変えない", async () => {
