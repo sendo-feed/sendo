@@ -1,9 +1,9 @@
 # Web Push
 
 - 状態：提案中
-- 関連：[通知](notifications.md)（ベル、通知の行、通知の中身）、[コンテナ版](container.md)（3 の機能の有無、8 の接続する IP、13 のバックアップ）、[仕事の流し方](jobs.md)（5 のやり直し）、[ユーザーと認証](accounts.md)（セッション）、[画像の中継とサムネイル](images.md)（2 の sendo が持つ秘密、3 の時間切れ）
+- 関連：[通知](notifications.md)（ベル、通知の行、通知の中身）、[裏の仕事の実行状況](system-status.md)（11 の管理者への知らせ）、[コンテナ版](container.md)（3 の機能の有無、8 の接続する IP、13 のバックアップ）、[仕事の流し方](jobs.md)（5 のやり直し）、[ユーザーと認証](accounts.md)（セッション）、[画像の中継とサムネイル](images.md)（2 の sendo が持つ秘密、3 の時間切れ）
 
-[通知](notifications.md)で決めたベルの通知を、sendo が Web Push で sendo-reader の端末に届ける。ここでは、VAPID の鍵と JWT、Web Push の有無、端末の登録、送る仕事と送り先を決める。通知の中身（Declarative Web Push の JSON と、その暗号化）は[通知](notifications.md)の 14〜16 で決める。通知の許可や Service Worker など reader の側の扱いは、sendo-reader の決定で決める。
+[通知](notifications.md)で決めたベルの通知と、[裏の仕事の実行状況](system-status.md)の 11 で決めた管理者への健全性の知らせを、sendo が Web Push で sendo-reader の端末に届ける。ここでは、VAPID の鍵と JWT、Web Push の有無、端末の登録、送る仕事と送り先を決める。通知の中身（Declarative Web Push の JSON と、その暗号化）は[通知](notifications.md)の 14〜16 で決める。通知の許可や Service Worker など reader の側の扱いは、sendo-reader の決定で決める。
 
 ## 決定
 
@@ -35,6 +35,7 @@
    - 登録のときに、エンドポイントを `toFetchableUrl` で確かめ、`https:` だけを受ける。通らなければ 400
    - 送るときは緩衝層の `fetch` を使い、接続する IP も確かめる（[コンテナ版](container.md)の 8）。内部のアドレスに解決されたら、送らず、その登録を行の ID で消す
    - リダイレクトは追わず、応答の中の URL へも行かない
+7. **管理者への健全性の知らせ（[裏の仕事の実行状況](system-status.md)の 11）も、同じ鍵、登録、送り方で送る。** 送り先は管理者の端末の登録すべてで、記録の行 1 つと端末 1 つにつき 1 つの仕事にする。要求のヘッダー、時間切れ、応答ごとの扱いは 5 と、送る先の確かめは 6 と同じ。送らないとき（登録の行がない、管理者でなくなった、記録の行がない）と中身は、[裏の仕事の実行状況](system-status.md)の 11 で決める。
 
 ## 理由
 
