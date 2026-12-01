@@ -142,15 +142,21 @@ gh api "repos/{owner}/{repo}/commits/<SHA>/status" --jq '{state, statuses: [.sta
 - **この流れの子の PR かを確かめる**：PR の head が、進行記録に書いた子のブランチで、サブ Issue のリポジトリの中のブランチ（`head.repo.full_name` が同じ）であること。
 - 確かめた SHA と結果（両レビュー、CI、却下した指摘）を PR のコメントに記録する。未公開のセキュリティ指摘は、却下したものも含めて対応状況だけを書く。進行記録に、「マージする予定」として PR と SHA を書く（「マージした PR」の欄には、マージを確かめてから書く）。そのあとで、最新 HEAD がその SHA と一致することを確かめ、その SHA を指定してスカッシュマージする。
 
+PR のタイトルと説明は、コマンドの文に書き写さない（`$(...)` などを含むタイトルが、シェルで命令として評価されるため）。API から変数とファイルに読み、引用した引数として渡す。
+
 ```sh
+# タイトルは変数に、説明はファイルに読む（PR の説明のファイルは、作業用の一時ディレクトリに置く）
+title=$(gh api repos/{owner}/{repo}/pulls/<番号> --jq .title)
+gh api repos/{owner}/{repo}/pulls/<番号> --jq .body > <PR の説明のファイル>
+
 gh pr merge <番号> --repo {owner}/{repo} --squash --match-head-commit <確認済みのSHA> \
-  --subject "<PR のタイトル> (#<番号>)" --body-file <PR の説明のファイル>
+  --subject "$title (#<番号>)" --body-file <PR の説明のファイル>
 
 # --repo は省かない（省くと、今いるディレクトリのリポジトリの同じ番号の PR を指す）
 # gh pr merge が使えない環境では REST で。sha を渡すと --match-head-commit と同じく、HEAD が違えば失敗する
 gh api -X PUT repos/{owner}/{repo}/pulls/<番号>/merge \
   -f sha=<確認済みのSHA> -f merge_method=squash \
-  -f commit_title="<PR のタイトル> (#<番号>)" -F commit_message=@<PR の説明のファイル>
+  -f commit_title="$title (#<番号>)" -F commit_message=@<PR の説明のファイル>
 ```
 
 - マージしたら、サブ Issue が閉じたこと（`Closes #番号` で閉じる）を確かめ、進行記録にマージした PR と SHA を書く。却下した指摘（P2・P3）を、優先度・内容・理由と一緒に進行記録に書き足す（未公開のセキュリティ指摘は対応状況だけ）。
