@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { insertArticles } from "../../src/db/articles";
+import { subscribeMany } from "../../src/db/subscriptions";
 import { runScheduled } from "../../src/jobs/schedule";
 import type { Platform } from "../../src/platform";
 import {
@@ -140,7 +141,6 @@ beforeEach(async () => {
   await testDb.exec("DELETE FROM subscriptions");
   await testDb.exec("DELETE FROM feeds");
   await testDb.exec("DELETE FROM content_sizes");
-  await testDb.exec("DELETE FROM feeds WHERE discord_connection_id = 'conn'");
   await testDb.exec("DELETE FROM discord_connections WHERE id = 'conn'");
   savedUsage = await testDb
     .prepare("SELECT bytes, limit_bytes FROM storage_usage WHERE id = 1")
@@ -685,5 +685,39 @@ describe("取得の失敗の割合（feed-fetch-failure）", () => {
       fetchFailed: 4,
     });
     expect(text).not.toContain("secret-feed");
+  });
+
+  it("公開フィードと Discord を合わせて見る。25% ちょうどは warning。Discord の記事が入れば取り込みも終える", async () => {
+    const { platform, clock } = admin();
+    const slot = slots();
+    const at = slot(0);
+    // 公開フィード 11（失敗 2）と、失敗した Discord の購読 1：12 のうち 3 が失敗で、ちょうど 25%
+    await feedsTried(platform, at, 11, 2);
+    await discordFeed("discord-feed", new Date(at.getTime() + 60 * MINUTE));
+    await subscribeMany(platform.db, {
+      userId: TEST_USER.id,
+      rows: [{ feedId: "discord-feed", folderId: null }],
+      now: at,
+    });
+    await lastFetch("discord-feed", new Date(at.getTime() - MINUTE), "http_status");
+    // どの記事も古い（取り込みが止まっている）
+    const [first] = (
+      await testDb.prepare("SELECT feed_id FROM subscriptions LIMIT 1").all<{ feed_id: string }>()
+    ).results;
+    await article(platform, first?.feed_id ?? "", new Date(at.getTime() - 2 * 24 * 60 * MINUTE));
+
+    await sample(platform, clock, at);
+    expect(await events("feed-fetch-failure")).toEqual([
+      expect.objectContaining({ state: "warning", worst_value: 25 }),
+    ]);
+    expect((await events("article-intake"))[0]).toMatchObject({
+      state: "critical",
+      ended_at: null,
+    });
+
+    // Discord の投稿が記事として入れば、取り込みの行を終える
+    await article(platform, "discord-feed", slot(1));
+    await sample(platform, clock, slot(1));
+    expect((await events("article-intake"))[0]?.ended_at).toBe(slot(1).getTime());
   });
 });

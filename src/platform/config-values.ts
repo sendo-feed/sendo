@@ -459,6 +459,19 @@ export const CONFIG_VALUES = {
     whenToChange:
       "外のサービスが不安定で、正常なのに鳴るときは増やす。諦めた仕事を 1 件でも知らせてほしいときは 1 にする",
   },
+  memoryRssCriticalMib: {
+    env: "MEMORY_RSS_CRITICAL_MIB",
+    default: 1536,
+    min: 1280,
+    max: 1048576,
+    unit: "mib",
+    decision: { file: "system-status.md", item: "12" },
+    summary: "メモリ（memory）を危険とする RSS。これを超えたら critical",
+    reason:
+      "計測では、sendo はふだん約 870MiB〜1.2GiB を使う（container.md の 2）。その最大に余裕を足し、2GB のサーバーで OS と reader のコンテナの分を残せる量",
+    whenToChange:
+      "メモリの大きいサーバーで、余裕があるときは増やす。ほかのコンテナを多く並べて、早く気づきたいときは減らす（ふだんの量より小さくすると、いつも危険になる）",
+  },
   articleIntakeStallMinutes: {
     env: "ARTICLE_INTAKE_STALL_MINUTES",
     default: 720,
@@ -472,19 +485,6 @@ export const CONFIG_VALUES = {
       "数十のフィードを購読していれば、夜の静かな時間をまたいでも 12 時間記事が入らないことはなく、その日のうちに気づける",
     whenToChange:
       "購読が少ないか、更新のまれなフィードだけを購読していて、正常なのに鳴るときは延ばす。多くのフィードを購読していて、早く気づきたいときは縮める",
-  },
-  memoryRssCriticalMib: {
-    env: "MEMORY_RSS_CRITICAL_MIB",
-    default: 1536,
-    min: 1280,
-    max: 1048576,
-    unit: "mib",
-    decision: { file: "system-status.md", item: "12" },
-    summary: "メモリ（memory）を危険とする RSS。これを超えたら critical",
-    reason:
-      "計測では、sendo はふだん約 870MiB〜1.2GiB を使う（container.md の 2）。その最大に余裕を足し、2GB のサーバーで OS と reader のコンテナの分を残せる量",
-    whenToChange:
-      "メモリの大きいサーバーで、余裕があるときは増やす。ほかのコンテナを多く並べて、早く気づきたいときは減らす（ふだんの量より小さくすると、いつも危険になる）",
   },
   tagJudgePerJobCount: {
     env: "TAG_JUDGE_PER_JOB_COUNT",
