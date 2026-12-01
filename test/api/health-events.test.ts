@@ -335,15 +335,16 @@ describe("健全性の記録の決まり（docs/decisions/system-status.md の 9
       expect.objectContaining({ critical_streak: 2, last_bad_at: slot(1).getTime() }),
     ]);
 
-    // 終えた標本を当て直しても、新しい行はできない
+    // 終えた標本の時刻をもう一度取っても、集め直した値（critical）では記録しない
     fake.set("ok");
     clock.now = slot(2);
     await takeSystemSample(platform, slot(2), options);
+    fake.set("critical", 5);
     await takeSystemSample(platform, slot(2), options);
     expect(await eventRows()).toEqual([expect.objectContaining({ ended_at: slot(2).getTime() })]);
   });
 
-  it("同じ時刻の判定を記録に 2 回当てても（標本の行を入れたあと、記録の途中で落ちてやり直したとき）、変わらない", async () => {
+  it("記録の関数に同じ時刻の同じ判定を 2 回当てても、変わらない（文の中の守り）", async () => {
     const { platform } = admin();
     const slot = slots();
     const bad = (state: "warning" | "critical", value: number) => [
@@ -373,14 +374,17 @@ describe("健全性の記録の決まり（docs/decisions/system-status.md の 9
         throw new Error("disk I/O error");
       },
     );
-    const { platform } = admin({ db: hook.db });
-    const judgements = [
-      { metric: "fake", target: "a", state: "critical" as const, value: 1, unit: "items" },
-      { metric: "fake", target: "b", state: "critical" as const, value: 1, unit: "items" },
-    ];
-    await recordHealthJudgements(platform.db, slot(0), judgements);
+    const { platform, clock } = admin({ db: hook.db });
+    const metric: HealthMetric = {
+      name: "fake",
+      judge: () => [
+        { metric: "fake", target: "a", state: "critical", value: 1, unit: "items" },
+        { metric: "fake", target: "b", state: "critical", value: 1, unit: "items" },
+      ],
+    };
+    await sample(platform, clock, slot(0), { metrics: [metric] });
     expect((await eventRows()).map((row) => row.target)).toEqual(["b"]);
-    await recordHealthJudgements(platform.db, slot(1), judgements);
+    await sample(platform, clock, slot(1), { metrics: [metric] });
     expect(await byTarget()).toEqual([
       expect.objectContaining({ target: "a", started_at: slot(1).getTime(), critical_streak: 1 }),
       expect.objectContaining({ target: "b", started_at: slot(0).getTime(), critical_streak: 2 }),

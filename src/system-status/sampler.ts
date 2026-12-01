@@ -39,8 +39,8 @@ export interface SamplerOptions {
 }
 
 /**
- * 標本を 1 行取り、同じ値で健全性の指標を判定して記録する。取った時刻は、予定された区切りの時刻。記録に
- * 失敗しても標本の行は残し、ログに出す
+ * 標本を 1 行取り、同じ値で健全性の指標を判定して記録する。取った時刻は、予定された区切りの時刻。同じ時刻の
+ * 標本の行がもうあれば、記録しない。記録に失敗しても標本の行は残し、ログに出す
  */
 export async function takeSystemSample(
   platform: SamplerPlatform,
