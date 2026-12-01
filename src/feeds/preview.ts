@@ -39,7 +39,11 @@ export type SubscriptionPreview =
     };
 
 /** プレビューの失敗の理由（決定の 11、12） */
-export type PreviewErrorCode = "fetch_failed" | "robots_disallowed" | "no_articles";
+export type PreviewErrorCode =
+  | "fetch_failed"
+  | "robots_disallowed"
+  | "no_articles"
+  | "preview_busy";
 
 export class PreviewError extends Error {
   override readonly name = "PreviewError";
@@ -61,15 +65,32 @@ export async function previewSubscription(
   input: { url: string },
 ): Promise<SubscriptionPreview> {
   const url = toFetchableUrl(input.url);
-  try {
-    const feed = await discoverFeed(url, { fetch: platform.fetch });
-    return { kind: "feed", feed: { url: feed.url, title: feed.title } };
-  } catch (error) {
-    if (!(error instanceof DiscoverError)) throw error;
-    if (error.code !== "feed_not_found") throw new PreviewError("fetch_failed", error.message);
+  // 取ったページはプレビューが終わるまで手元に残るので、同時に進めるプレビューの数に上限を置く。
+  // 上限を超えた頼みは、取りにいく前に断る（あとで試せる）
+  if (previewsInFlight >= MAX_PREVIEWS_IN_FLIGHT) {
+    throw new PreviewError("preview_busy", "too many previews are in progress; try again later");
   }
-  return { kind: "page", page: await previewListPage(platform, url) };
+  previewsInFlight += 1;
+  try {
+    try {
+      const feed = await discoverFeed(url, { fetch: platform.fetch });
+      return { kind: "feed", feed: { url: feed.url, title: feed.title } };
+    } catch (error) {
+      if (!(error instanceof DiscoverError)) throw error;
+      if (error.code !== "feed_not_found") throw new PreviewError("fetch_failed", error.message);
+    }
+    return { kind: "page", page: await previewListPage(platform, url) };
+  } finally {
+    previewsInFlight -= 1;
+  }
 }
+
+/**
+ * 同時に進めるプレビューの数。1 つのプレビューは、取ったページ（3MB まで）をカードを読み終えるまで
+ * 持つので、手元に置くページの量をこの数の分までに抑える
+ */
+const MAX_PREVIEWS_IN_FLIGHT = 4;
+let previewsInFlight = 0;
 
 /**
  * 記事の一覧のページとして読む。一覧のページの取得には、記事のページと同じ守り（大きさと時間の上限、

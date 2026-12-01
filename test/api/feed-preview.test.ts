@@ -319,6 +319,40 @@ describe("GET /api/v1/feeds/preview", () => {
     expect(most).toBe(1);
   });
 
+  it("同時に進めるプレビューが 4 件のときは、5 件目を取りにいかずに 503（preview_busy）で断る", async () => {
+    let release!: () => void;
+    const holding = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const sites = [0, 1, 2, 3, 4].map(() =>
+      site(() => ({
+        "/blog": async () => {
+          await holding;
+          return htmlResponse(html(card("/blog/a", "記事")));
+        },
+      })),
+    );
+    const fetch: typeof globalThis.fetch = (input, init) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      const owner = sites.find((s) => s.host === url.hostname);
+      return owner ? owner.fetch(input, init) : Promise.resolve(new Response("", { status: 404 }));
+    };
+    const { platform } = createTestPlatform({ fetch, pageFeed });
+
+    const running = sites.slice(0, 4).map((s) => preview(platform, `${s.origin}/blog`));
+    await vi.waitFor(() => expect(sites.slice(0, 4).every((s) => s.calls.length > 0)).toBe(true));
+    const busy = await preview(platform, `${sites[4]?.origin}/blog`);
+    release();
+    const done = await Promise.all(running);
+
+    expect(busy.status).toBe(503);
+    expect(await busy.json()).toMatchObject({ error: { code: "preview_busy" } });
+    expect(sites[4]?.calls).toEqual([]);
+    expect(done.map((res) => res.status)).toEqual([200, 200, 200, 200]);
+    // 終わったあとは、また受ける
+    expect((await preview(platform, `${sites[4]?.origin}/blog`)).status).toBe(200);
+  });
+
   it("取得が許されていない URL は 400 を返す", async () => {
     const { platform } = createTestPlatform({ pageFeed });
 

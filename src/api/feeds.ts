@@ -147,7 +147,7 @@ const previewRoute = createRoute({
     "見つからなければ、そのページを記事の一覧のページとして読み、見つけた記事を返す（kind: page）。",
     "一覧のページの取得は、robots.txt と同じホストへの順番を守る。",
     "記事が見つからなければ 422（no_articles）、robots.txt で許されていなければ 422（robots_disallowed）、",
-    "取れなければ 422（fetch_failed）を返す。",
+    "取れなければ 422（fetch_failed）を返す。同時に進めるプレビューが多いときは、取りにいかずに 503（preview_busy）を返す。",
   ].join("\n"),
   request: { query: z.object({ url: z.string().max(2048) }) },
   responses: {
@@ -159,6 +159,7 @@ const previewRoute = createRoute({
     422: error(
       "記事が見つからない（no_articles）、robots.txt で許されていない（robots_disallowed）、取れない（fetch_failed）",
     ),
+    503: error("同時に進めるプレビューが多い（preview_busy）。あとで試せる"),
   },
 });
 
@@ -349,7 +350,9 @@ export function feedsApi(platform: Platform) {
       } catch (e) {
         if (e instanceof UrlNotAllowedError)
           return c.json(errorBody("url_not_allowed", e.message), 400);
-        if (e instanceof PreviewError) return c.json(errorBody(e.code, e.message), 422);
+        if (e instanceof PreviewError) {
+          return c.json(errorBody(e.code, e.message), e.code === "preview_busy" ? 503 : 422);
+        }
         throw e;
       }
     })
