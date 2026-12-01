@@ -77,6 +77,15 @@ export const jobSchema = z.discriminatedUnion("type", [
     registrationId: z.string().min(1),
   }),
   /**
+   * 管理者への健全性の知らせを、端末 1 つに送る（docs/decisions/system-status.md の 11）。標本が、知らせる
+   * 記録の行に印を付けたときと、知らせた行を終えたときに積む。中身は送るときに組み立てる
+   */
+  z.object({
+    type: z.literal("send-health-alert"),
+    eventId: z.string().min(1),
+    registrationId: z.string().min(1),
+  }),
+  /**
    * 1 つの窓のまとめを作って送る（docs/decisions/notifications.md の 13）。取得の仕事が、窓の最初の
    * bundled の通知の記事の行を作ったときに、窓が閉じる時刻を指定して積む。windowStart は窓の
    * 始まり（ミリ秒）

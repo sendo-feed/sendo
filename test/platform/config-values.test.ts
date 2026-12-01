@@ -20,6 +20,8 @@ const DEFAULTS = {
   jobRunRetentionDays: 7,
   systemSampleRetentionDays: 30,
   healthEventRetentionDays: 30,
+  healthAlertSamplesCount: 3,
+  healthAlertRepeatMinutes: 360,
   translationLongThresholdChars: 3000,
   feedLeaseRoundsPerScheduleCount: 20,
   backgroundIntervalMinutes: 10,

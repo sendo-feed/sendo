@@ -1,7 +1,7 @@
 import { and, eq, inArray, sql } from "drizzle-orm";
-import type { Database } from ".";
+import { type Database, getRow } from ".";
 import { DB_NOW_MS } from "./clock";
-import { pushRegistrations, sessions } from "./schema";
+import { pushRegistrations, sessions, users } from "./schema";
 
 /*
  * 端末の Web Push の登録（docs/decisions/web-push.md の 4）。ブラウザのセッションに結ぶ。
@@ -107,4 +107,63 @@ export async function collectExpiredPushRegistrations(
     returning id
   `);
   return rows.length;
+}
+
+/**
+ * 管理者（メールが emails にあるユーザー）の、期限の切れていないセッションの登録（端末）。管理者への健全性の
+ * 知らせ（docs/decisions/system-status.md の 11）を端末ごとに積むのに使う。期限は listPushRegistrations と
+ * 同じ DB の時計で比べる
+ */
+export async function listAdminPushRegistrations(
+  db: Database,
+  emails: readonly string[],
+): Promise<{ id: string; userId: string }[]> {
+  if (emails.length === 0) return [];
+  return db.all<{ id: string; userId: string }>(sql`
+    select registration.id, registration.user_id as "userId"
+    from ${pushRegistrations} as registration
+    join ${sessions} as session on session.id = registration.session_id
+    join ${users} as member on member.id = registration.user_id
+    where session.expires_at > ${DB_NOW_MS}
+      and member.email in (select value from json_each(${JSON.stringify(emails)}))
+  `);
+}
+
+/**
+ * 管理者への知らせを送る端末の登録。登録の行がないか、セッションの期限が切れていれば undefined。管理者か
+ * どうかは、送る側が今の ADMIN_EMAILS とメールで確かめる。エンドポイントと鍵は秘密なので、ログに出さない
+ */
+export async function readPushTarget(
+  db: Database,
+  input: { registrationId: string; now: Date },
+): Promise<
+  | {
+      userId: string;
+      email: string;
+      registration: { endpoint: string; p256dh: string; auth: string };
+    }
+  | undefined
+> {
+  const row = await getRow<{
+    userId: string;
+    email: string;
+    endpoint: string;
+    p256dh: string;
+    auth: string;
+  }>(
+    db,
+    sql`select registration.user_id as "userId", member.email, registration.endpoint,
+      registration.p256dh, registration.auth
+    from ${pushRegistrations} as registration
+    join ${sessions} as session on session.id = registration.session_id
+      and session.expires_at > ${input.now.getTime()}
+    join ${users} as member on member.id = registration.user_id
+    where registration.id = ${input.registrationId}`,
+  );
+  if (row === undefined) return undefined;
+  return {
+    userId: row.userId,
+    email: row.email,
+    registration: { endpoint: row.endpoint, p256dh: row.p256dh, auth: row.auth },
+  };
 }

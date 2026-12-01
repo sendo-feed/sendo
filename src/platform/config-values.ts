@@ -403,6 +403,34 @@ export const CONFIG_VALUES = {
     whenToChange:
       "正常に動いているのに delayed が出続けるとき（購読が少なく取得がまばらなときなど）は延ばす。止まったことに早く気づきたいときは縮める",
   },
+  healthAlertSamplesCount: {
+    env: "HEALTH_ALERT_SAMPLES_COUNT",
+    default: 3,
+    min: 1,
+    max: 144,
+    unit: "times",
+    decision: { file: "system-status.md", item: "11" },
+    summary:
+      "管理者に知らせるまでに、健全性の指標が続けて critical になる標本の数（取れなかった標本と、起動し直した直後で状態が分からない標本は、数えず、途切れにもしない）",
+    reason:
+      "1 回だけの critical は、区切りの直前に入った待ちのように、次の標本で片付くことがある。3 回なら、危険になってから 20〜30 分で知らせ、一時の詰まりでは鳴らない",
+    whenToChange:
+      "一時の詰まりで鳴りすぎるときは増やす。早く気づきたいときは減らす（1 なら、最初の critical の標本で知らせる）。最大の 144 回は 1 日分の標本",
+  },
+  healthAlertRepeatMinutes: {
+    env: "HEALTH_ALERT_REPEAT_MINUTES",
+    default: 360,
+    min: 60,
+    max: 10080,
+    step: 10,
+    unit: "minutes",
+    decision: { file: "system-status.md", item: "11" },
+    summary: "critical が続く間に、管理者に知らせ直す間隔（標本の時刻で比べるので、10 の倍数だけ）",
+    reason:
+      "1 日に 4 回までにし、見落としても半日のうちに目に入る。同じ tag で置き換えるので、通知センターには並ばない",
+    whenToChange:
+      "うるさいときは延ばす（最大の 7 日なら、ほぼ始めの 1 通だけ）。早く思い出したいときは縮める（最小の 60 分）",
+  },
   tagJudgePerJobCount: {
     env: "TAG_JUDGE_PER_JOB_COUNT",
     default: 500,

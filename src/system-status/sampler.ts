@@ -10,6 +10,7 @@ import { readStorageUsage } from "../db/storage";
 import { insertSystemSample } from "../db/system-status";
 import { loggableError } from "../lib/log-error";
 import type { Platform } from "../platform";
+import { alertHealth } from "./alerts";
 import { collectHeavyStatus } from "./collect";
 import { HEALTH_METRICS, type HealthMetric, judgeHealth } from "./health";
 
@@ -24,6 +25,9 @@ export type SamplerPlatform = Pick<
   | "configValues"
   | "startedAt"
   | "translator"
+  | "jobs"
+  | "push"
+  | "auth"
 >;
 
 export interface SystemSampler {
@@ -68,7 +72,16 @@ export async function takeSystemSample(
       at: heavy.at,
       backlogs: heavy.backlogs,
     });
-    await recordHealthJudgements(platform.db, scheduledTime, judgements);
+    const { resolved } = await recordHealthJudgements(platform.db, scheduledTime, judgements);
+    // 管理者への知らせ（決定の 11）。失敗しても記録は残し、ログに出す
+    try {
+      await alertHealth(platform, scheduledTime, resolved);
+    } catch (error) {
+      console.warn("could not alert administrators", {
+        scheduledTime: scheduledTime.toISOString(),
+        error: loggableError(error),
+      });
+    }
   } catch (error) {
     console.warn("could not record health events", {
       scheduledTime: scheduledTime.toISOString(),

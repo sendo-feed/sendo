@@ -3,10 +3,11 @@
  * にした記録を作る・続ける・終える。人ごとのデータではないので、ユーザーでは絞らない。指標の名前、対象、
  * 状態、時刻、値だけを持ち、誰のものかが分かる中身は持たない
  */
-import { sql } from "drizzle-orm";
+import { type SQL, sql } from "drizzle-orm";
 import { loggableError } from "../lib/log-error";
 import type { HealthJudgement } from "../system-status/health";
 import type { Database } from ".";
+import { DB_NOW_MS } from "./clock";
 import type { BadHealthState } from "./schema";
 
 /**
@@ -20,18 +21,20 @@ import type { BadHealthState } from "./schema";
  * 続いている行を変える文は、最後に悪かった時刻が takenAt より前のときだけ書き、行を作る文は、続いている行の
  * 部分一意索引で止める。同じ時刻の標本を二度当てても、記録は変わらない。標本は 1 回ずつ時刻の順に当たる
  * （system-status/sampler.ts）
+ *
+ * @returns この標本で終えた行のうち、一度でも管理者に知らせた行の ID（解けたことを知らせる。決定の 11）
  */
 export async function recordHealthJudgements(
   db: Database,
   takenAt: Date,
   judgements: readonly HealthJudgement[],
-): Promise<void> {
+): Promise<{ resolved: string[] }> {
   const at = takenAt.getTime();
   // 続いている行を残す指標と対象（悪い状態か、分からないもの）
   const kept = judgements
     .filter((judgement) => judgement.state !== "ok")
     .map((judgement) => [judgement.metric, judgement.target]);
-  await db.run(sql`
+  const ended = await db.all<{ id: string; alertedAt: number | null }>(sql`
     update health_events set ended_at = ${at}
     where ended_at is null and last_bad_at < ${at}
       and not exists (
@@ -39,6 +42,7 @@ export async function recordHealthJudgements(
         where json_extract(k.value, '$[0]') = health_events.metric
           and json_extract(k.value, '$[1]') = health_events.target
       )
+    returning id, alerted_at as "alertedAt"
   `);
   for (const judgement of judgements) {
     if (judgement.state !== "warning" && judgement.state !== "critical") continue;
@@ -53,6 +57,45 @@ export async function recordHealthJudgements(
       });
     }
   }
+  return { resolved: ended.filter((row) => row.alertedAt !== null).map((row) => row.id) };
+}
+
+/**
+ * 標本の時刻 takenAt で、管理者に知らせる行に印（最後に知らせた標本の時刻）を付け、その ID を返す（決定の
+ * 11）。知らせるのは、続いている行で、その標本で critical に当たり（最後に悪かった時刻が takenAt で、最後の
+ * 状態が critical）、危険が続けて samplesCount 回以上で、まだ知らせていないか、最後に知らせてから repeatMs
+ * 以上たったもの。送り先（管理者の、期限の切れていないセッションの端末の登録）が 1 つ以上あることも、同じ文の
+ * 中で確かめる。同じ時刻をもう一度当てても、印がその時刻なので二重に付けない
+ */
+export async function markHealthAlerts(
+  db: Database,
+  input: { takenAt: Date; samplesCount: number; repeatMs: number; adminEmails: readonly string[] },
+): Promise<string[]> {
+  const at = input.takenAt.getTime();
+  const rows = await db.all<{ id: string }>(sql`
+    update health_events set alerted_at = ${at}
+    where ended_at is null and last_bad_at = ${at} and last_state = 'critical'
+      and critical_streak >= ${input.samplesCount}
+      and (alerted_at is null or alerted_at <= ${at - input.repeatMs})
+      and exists (
+        select 1 from push_registrations registration
+        join sessions session on session.id = registration.session_id
+        join users member on member.id = registration.user_id
+        where session.expires_at > ${DB_NOW_MS}
+          and member.email in (select value from json_each(${JSON.stringify(input.adminEmails)}))
+      )
+    returning id
+  `);
+  return rows.map((row) => row.id);
+}
+
+/** 管理者への知らせを送るときに読む、記録の行の中身。行がもうなければ undefined */
+export async function readHealthEvent(
+  db: Database,
+  id: string,
+): Promise<HealthEventRow | undefined> {
+  const { events } = await listHealthEventsWhere(db, sql`where id = ${id}`, 1);
+  return events[0];
 }
 
 async function recordBad(
@@ -132,6 +175,15 @@ export async function listHealthEvents(
     input.cursor === undefined
       ? sql``
       : sql`where (started_at, id) < (${input.cursor.startedAt}, ${input.cursor.id})`;
+  return listHealthEventsWhere(db, where, input.limit);
+}
+
+async function listHealthEventsWhere(
+  db: Database,
+  where: SQL,
+  limit: number,
+): Promise<{ events: HealthEventRow[]; next: HealthEventCursor | null }> {
+  const input = { limit };
   const rows = await db.all<{
     id: string;
     metric: string;

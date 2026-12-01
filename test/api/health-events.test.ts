@@ -113,7 +113,12 @@ async function searchBacklog(platform: Platform, count: number) {
 /** 判定を外から決めるテスト用の指標（一覧に足すだけで載ることを確かめる） */
 function fakeMetric() {
   const current: { judgements: HealthJudgement[] } = { judgements: [] };
-  const metric: HealthMetric = { name: "fake", judge: () => current.judgements };
+  const metric: HealthMetric = {
+    name: "fake",
+    label: "Fake",
+    judge: () => current.judgements,
+    describeWorst: (value) => `値は ${value}`,
+  };
   const set = (state: HealthJudgement["state"], value: number | null = null) => {
     current.judgements = [
       { metric: "fake", target: "t", state, value, unit: value === null ? null : "items" },
@@ -377,6 +382,8 @@ describe("健全性の記録の決まり（docs/decisions/system-status.md の 9
     const { platform, clock } = admin({ db: hook.db });
     const metric: HealthMetric = {
       name: "fake",
+      label: "Fake",
+      describeWorst: (value) => `値は ${value}`,
       judge: () => [
         { metric: "fake", target: "a", state: "critical", value: 1, unit: "items" },
         { metric: "fake", target: "b", state: "critical", value: 1, unit: "items" },
