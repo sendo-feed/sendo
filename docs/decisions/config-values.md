@@ -20,7 +20,7 @@
    | `OPML_IMPORT_PER_JOB_COUNT` | 10 | 1〜50 | 件 | [仕事の流し方](jobs.md)の 4 |
    | `FEED_CONTENT_PER_JOB_COUNT` | 30 | 1〜100 | 件 | [記事の本文](content.md)の 4 |
    | `PAGE_ARTICLE_REPICK_PER_SCHEDULE_COUNT` | 200 | 1〜2000 | フィード | [記事の一覧のページからのフィード](page-feeds.md)の 5 |
-   | `PAGE_FEED_FETCH_INTERVAL_MINUTES` | 60 | 30〜10080 | 分 | [記事の一覧のページから記事を見つける](page-feed-discovery.md)の 10 |
+   | `PAGE_FEED_FETCH_INTERVAL_MINUTES` | 60 | 30〜10080 | 分 | [記事の一覧のページから記事を見つける](page-feed-discovery.md)の 8 |
    | `PAGE_FEED_NEW_PER_FETCH_COUNT` | 50 | 1〜500 | 件 | [記事の一覧のページから記事を見つける](page-feed-discovery.md)の 5 |
 
    **片付けと保存容量**
@@ -130,7 +130,7 @@
      - 既定の理由：一覧のページはフィードより重く、サイトが機械に読ませるために出したものではない。1 時間おきなら、新しい記事に気づくまで平均 30 分で済み、相手への取得は 1 日 24 回まで
      - 変えるとき：相手への取得を減らしたいときは延ばす。新しい記事に早く気づきたいときは縮める（30 分より短くはしない）
    - `PAGE_FEED_NEW_PER_FETCH_COUNT`（記事の一覧のページを 1 回読んだときに、待ちの行に入れる新しい URL の数。超えた分は次の取得で入れる）
-     - 既定の理由：調べた一覧のページは 7〜43 件で、50 件なら購読したときの一覧をふつうは一度に入れられる。待ちの行は、フィードごとの仕事が 10 件ずつ進める
+     - 既定の理由：調べた一覧のページは 7〜42 件で、50 件なら購読したときの一覧をふつうは一度に入れられる。待ちの行は、フィードごとの仕事が 10 件ずつ進める
      - 変えるとき：一度に多くの記事を出す一覧のページで、新しい記事が次の取得まで待たされるときは増やす
    - `STORAGE_LIMIT_MIB`（記事と本文の保存容量）
      - 既定の理由：数人で使い、数年分の記事を残せる大きさで、数十 GB のディスクの VPS でも、WAL と更新のときのバックアップ 1 組を合わせて収まる
@@ -258,7 +258,7 @@
    | [Web Push](web-push.md)の 2、4、5 | `vapidTokenReuseHours`（6 時間）、`vapidTokenLifetimeHours`（12 時間）、`vapidRenewIntervalMinutes`（60 分）、`pushEndpointChars`（2,048 文字）、`pushPublicKeyBytes`（65 バイト）、`pushAuthSecretBytes`（16 バイト）、`pushSendSeconds`（15 秒）、`pushTtlHours`（12 時間）、`pushRetryAfterSeconds`（60 秒） |
    | [記事の翻訳](translation.md)の 1、3、4、7〜9 | `translationDecideWaitMinutes`（60 分）、`translationDecideWindowDays`（1 日）、`translatedBodyChars`（60,000 文字）、`translatedBodyBytes`（256KB）、`translationBatchAttemptsCount`（3 回）、`translationBatchMarkMinutes`（60 分）、`translationRepairSeconds`（20 秒）、`translationRepairArticlesCount`（2 記事）、`translationRepairSegmentsCount`（4 断片）、`translationRepairChars`（4,000 文字）、`translationRepairOutputTokensCount`（8,192 トークン）、`staleTranslatingMinutes`（60 分）、`translateAttemptsCount`（3 回）、`translationModelRefreshDays`（1 日）、`translationInvalidRequestsCount`（3 件）、`translationOutputTokensCount`（64,000 トークン）、`translationCallMinutes`（10 分） |
    | [記事の一覧のページからのフィード](page-feeds.md)の 1、3、4 | `pageArticleGiveUpRetentionDays`（30 日。諦めた行を残す日数）、`pageArticleFutureToleranceDays`（1 日。見つけた時刻からこの長さ以上あとの公開日時は受けない）、`pageArticleRetryMinutes`（10・60・360・1440 分）、`pageArticleMaxAttemptsCount`（5 回）、`pageArticleCandidatesPerFeedCount`（1,000 行）、`pageArticleUrlChars`（2,048 文字）、`pageArticleTitleChars`（500 文字）、`pageArticleCandidateRowBytes`（256 バイト）、`pageArticlePerJobCount`（10 件。1 つの仕事が進める待ちの行） |
-   | [記事の一覧のページから記事を見つける](page-feed-discovery.md)の 7、8 | `sitemapMatchedUrlsCount`（5,000 件）、`sitemapFilesCount`（20 個）、`sitemapFileBytes`（10MB。gzip を伸ばしたあとの大きさ）、`sitemapSeenRowBytes`（128 バイト） |
+   | [記事の一覧のページから記事を見つける](page-feed-discovery.md)の 3、9、12 | `pageFeedCardsCount`（200 枚。1 つのページから読むカードと、覚える URL の集まり）、`pageLayoutMinUrlsCount`（5 件）、`pageLayoutOverlapRatio`（0.5）、`pageLayoutUrlHashBytes`（16 バイト）、`pageFeedPreviewReuseMinutes`（10 分） |
 
    - 固定の値は、決定に書いたとおりの数で持つ。係数と割合（`slotRatio`、`tagScoreThreshold` など）は小数のままで、名前に単位を付けない
    - 環境変数の範囲の両端として決定に書いた値（`FETCH_INTERVAL_MINUTES` の最小の 10 分、`JOB_RUN_RETENTION_DAYS` の 1〜30 日など）は、1 の表の範囲として持ち、この表には載せない
