@@ -3,7 +3,9 @@
 //! ページに書かれた値をそのまま返す。一覧のページの見出しを先にすること、見つけた時刻と比べること、
 //! 長さで切ることは、使う側（TypeScript）で行う。
 
-use dom_query::{Document, NodeRef, Selection};
+use std::collections::HashMap;
+
+use dom_query::{Document, NodeId, NodeRef, Selection};
 use serde_json::Value;
 
 /// 記事のページに書かれた、タイトル・公開日時・要約
@@ -44,7 +46,8 @@ const ARTICLE_TYPES: &[&str] = &[
 pub fn read(doc: &Document, url: &url::Url) -> PageMetadata {
     PageMetadata {
         title: meta_content(doc, "property", "og:title").or_else(|| {
-            doc.select("title")
+            // SVG の中の <title> を拾わないよう、head の直下だけを見る
+            doc.select("head > title")
                 .iter()
                 .next()
                 .and_then(|title| clean(&title.text()))
@@ -65,13 +68,17 @@ fn meta_values<'a>(
     key: &'a str,
     name: &'a str,
 ) -> impl Iterator<Item = String> + 'a {
-    doc.select("meta").nodes().to_vec().into_iter().filter_map(move |node| {
-        let found = node.attr(key)?;
-        if !found.trim().eq_ignore_ascii_case(name) {
-            return None;
-        }
-        node.attr("content").map(|content| content.to_string())
-    })
+    doc.select("meta")
+        .nodes()
+        .to_vec()
+        .into_iter()
+        .filter_map(move |node| {
+            let found = node.attr(key)?;
+            if !found.trim().eq_ignore_ascii_case(name) {
+                return None;
+            }
+            node.attr("content").map(|content| content.to_string())
+        })
 }
 
 /// 空でない最初の content の値
@@ -200,37 +207,48 @@ fn date_value(value: &Value) -> Option<i64> {
     value.as_str().and_then(parse_datetime)
 }
 
-/// ほかの `itemscope` の中にない記事の種類の `itemscope` の、直下の `itemprop="datePublished"`
+/// ほかの `itemscope` の中にない記事の種類の `itemscope` の、直下の `itemprop="datePublished"`。
+///
+/// 要素ごとにいちばん近い `itemscope` の祖先を、文書の順に 1 回たどって覚える（要素ごとに祖先を
+/// たどると、深い入れ子のページで二乗の時間になるため）
 fn microdata_published(doc: &Document) -> Option<i64> {
-    doc.select("[itemprop]").nodes().iter().find_map(|node| {
-        let names = node.attr("itemprop")?;
+    let mut scopes: HashMap<NodeId, Option<NodeRef>> = HashMap::new();
+    for node in doc.select("*").nodes() {
+        let scope = node.parent().and_then(|parent| {
+            if parent.is_element() && parent.has_attr("itemscope") {
+                Some(parent)
+            } else {
+                scopes.get(&parent.id).copied().flatten()
+            }
+        });
+        scopes.insert(node.id, scope);
+        let Some(names) = node.attr("itemprop") else {
+            continue;
+        };
         if !names.split_whitespace().any(|name| name == "datePublished") {
-            return None;
+            continue;
         }
-        let scope = nearest_scope(node)?;
+        let Some(scope) = scope else {
+            continue;
+        };
         let article = scope
             .attr("itemtype")
             .is_some_and(|kinds| kinds.split_whitespace().any(article_type));
-        if !article || nearest_scope(&scope).is_some() {
-            return None;
+        let nested = scopes.get(&scope.id).copied().flatten().is_some();
+        if !article || nested {
+            continue;
         }
-        let value = node
-            .attr("content")
-            .or_else(|| node.attr("datetime"))
-            .map(|value| value.to_string())
-            .unwrap_or_else(|| Selection::from(*node).text().to_string());
-        parse_datetime(&value)
-    })
-}
-
-/// node の祖先のうち、いちばん近い `itemscope` の要素
-fn nearest_scope<'a>(node: &NodeRef<'a>) -> Option<NodeRef<'a>> {
-    let mut current = node.parent();
-    while let Some(parent) = current {
-        if parent.is_element() && parent.has_attr("itemscope") {
-            return Some(parent);
+        let value = match node.attr("content").or_else(|| node.attr("datetime")) {
+            Some(value) => Some(value.to_string()),
+            // 子の要素を持つ要素の文字は読まない（入れ子の深いページで、部分木を何度もつながないため）
+            None if node.children().iter().all(|child| !child.is_element()) => {
+                Some(Selection::from(*node).text().to_string())
+            }
+            None => None,
+        };
+        if let Some(published) = value.as_deref().and_then(parse_datetime) {
+            return Some(published);
         }
-        current = parent.parent();
     }
     None
 }
@@ -395,10 +413,7 @@ mod tests {
 
     #[test]
     fn reads_the_description() {
-        let page = read_html(
-            "<meta name=\"Description\" content=\"記事の\n要約\">",
-            "",
-        );
+        let page = read_html("<meta name=\"Description\" content=\"記事の\n要約\">", "");
         assert_eq!(page.description.as_deref(), Some("記事の 要約"));
         assert_eq!(read_html("", "").description, None);
     }
@@ -424,7 +439,9 @@ mod tests {
         );
         assert_eq!(graph.published_at_ms, Some(ms("2026-11-30T00:00:00Z")));
         let array = read_html(
-            &json_ld(r#"[{"@type":"Organization"},{"@type":"schema:Article","datePublished":"2026-11-29T00:00:00Z"}]"#),
+            &json_ld(
+                r#"[{"@type":"Organization"},{"@type":"schema:Article","datePublished":"2026-11-29T00:00:00Z"}]"#,
+            ),
             "",
         );
         assert_eq!(array.published_at_ms, Some(ms("2026-11-29T00:00:00Z")));
@@ -450,7 +467,8 @@ mod tests {
         assert_eq!(none.published_at_ms, Some(ms("2026-11-28T00:00:00Z")));
 
         // 相対の URL も、ページの URL を基準に比べる
-        let relative = r#"{"@type":"Article","url":"/posts/one","datePublished":"2026-11-27T00:00:00Z"}"#;
+        let relative =
+            r#"{"@type":"Article","url":"/posts/one","datePublished":"2026-11-27T00:00:00Z"}"#;
         let page = read_html(&format!("{}{}", json_ld(related), json_ld(relative)), "");
         assert_eq!(page.published_at_ms, Some(ms("2026-11-27T00:00:00Z")));
     }
@@ -511,8 +529,73 @@ mod tests {
     }
 
     #[test]
+    fn reads_the_title_element_only_in_the_head() {
+        let page = read_html("", "<svg><title>Search icon</title></svg><h1>見出し</h1>");
+        assert_eq!(page.title, None);
+    }
+
+    #[test]
+    fn moves_on_when_json_ld_has_no_article_and_reads_a_single_article_of_another_url() {
+        let web_page = read_html(
+            &format!(
+                "{}<meta property=\"article:published_time\" content=\"2026-11-28T00:00:00Z\">",
+                json_ld(r#"{"@type":"WebPage","datePublished":"2020-01-01T00:00:00Z"}"#)
+            ),
+            "",
+        );
+        assert_eq!(web_page.published_at_ms, Some(ms("2026-11-28T00:00:00Z")));
+        // 記事の種類の物が 1 つだけなら、URL が違っても読む
+        let single = read_html(
+            &json_ld(
+                r#"{"@type":"Article","url":"https://example.com/elsewhere","datePublished":"2026-11-27T00:00:00Z"}"#,
+            ),
+            "",
+        );
+        assert_eq!(single.published_at_ms, Some(ms("2026-11-27T00:00:00Z")));
+    }
+
+    #[test]
+    fn reads_microdata_text_only_from_elements_without_child_elements() {
+        let page = read_html(
+            "",
+            "<article itemscope itemtype=\"https://schema.org/Article\">\
+               <span itemprop=\"datePublished\">2026-11-30T00:00:00Z</span>\
+             </article>",
+        );
+        assert_eq!(page.published_at_ms, Some(ms("2026-11-30T00:00:00Z")));
+        let wrapped = read_html(
+            "",
+            "<article itemscope itemtype=\"https://schema.org/Article\">\
+               <div itemprop=\"datePublished\"><span>2026-11-30T00:00:00Z</span></div>\
+             </article>",
+        );
+        assert_eq!(wrapped.published_at_ms, None);
+    }
+
+    #[test]
+    fn reads_microdata_in_deeply_nested_pages_in_linear_time() {
+        // 日時の要素が深く入れ子になったページ。外側の要素の文字は「x…x2026-…」で読めない
+        let depth = 5_000;
+        let html = format!(
+            "<html><head></head><body><article itemscope itemtype=\"https://schema.org/Article\">{}<span itemprop=\"datePublished\">2026-11-30T00:00:00Z</span>{}</article></body></html>",
+            "<div itemprop=\"datePublished\">x".repeat(depth),
+            "</div>".repeat(depth)
+        );
+        let started = std::time::Instant::now();
+        let doc = Document::from(html);
+        let parsed = started.elapsed();
+        let page = read(&doc, &url::Url::parse(PAGE_URL).unwrap());
+        assert_eq!(page.published_at_ms, Some(ms("2026-11-30T00:00:00Z")));
+        // 読むのは、HTML を解析するのと同じくらいの時間で終わる
+        assert!(started.elapsed() - parsed < parsed * 4 + std::time::Duration::from_millis(500));
+    }
+
+    #[test]
     fn does_not_read_time_elements() {
-        let page = read_html("", "<time datetime=\"2026-11-30T00:00:00Z\">11月30日</time>");
+        let page = read_html(
+            "",
+            "<time datetime=\"2026-11-30T00:00:00Z\">11月30日</time>",
+        );
         assert_eq!(page.published_at_ms, None);
     }
 

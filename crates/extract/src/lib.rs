@@ -79,7 +79,8 @@ pub fn extract(
 /// 記事のページのバイト列から、本文と、タイトル・公開日時・要約を一度に読む
 /// （docs/decisions/page-feeds.md の 9）。引数は [`extract`] と同じ。
 ///
-/// 本文が見つからないときも、読めたタイトル・公開日時・要約を返す。URL が正しくないときだけ失敗する
+/// 本文が見つからないとき（本文の抜き取りが panic したときを含む）も、読めたタイトル・公開日時・要約を返す。
+/// URL が正しくないときだけ失敗する
 pub fn read_article_page(
     bytes: &[u8],
     content_type: Option<&str>,
@@ -92,11 +93,14 @@ pub fn read_article_page(
         return Err(ExtractError::InvalidInput("expected an HTTP URL".into()));
     }
     let metadata = metadata::read(&dom_query::Document::from(html.as_str()), &base);
-    let normalized = normalize::normalize(&html, url);
-    let content = match blocks::extract(&normalized, url) {
-        Ok(extracted) => Some(extracted),
-        Err(ExtractError::NoContent) => None,
-        Err(error) => return Err(error),
+    // 本文の抜き取りが panic しても、読めたタイトル・公開日時・要約は返す（本文は抜けなかったものとする）
+    let content = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        blocks::extract(&normalize::normalize(&html, url), url)
+    }));
+    let content = match content {
+        Ok(Ok(extracted)) => Some(extracted),
+        Ok(Err(ExtractError::NoContent)) | Err(_) => None,
+        Ok(Err(error)) => return Err(error),
     };
     Ok(ArticlePage { metadata, content })
 }
