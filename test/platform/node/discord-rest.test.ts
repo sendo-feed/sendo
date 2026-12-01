@@ -4,6 +4,7 @@ import { createNodePlatform } from "../../../src/platform/node";
 import { createDiscordBotFetch } from "../../../src/platform/node/discord-rest";
 import { createSqliteJobQueue } from "../../../src/platform/node/job-queue";
 import { defaultConfigValues } from "../../../src/platform/resolve-config-values";
+import { createExternalCallCounter, NO_RESPONSE } from "../../../src/system-status/external-calls";
 import { testDatabase } from "../../db";
 import { fakeFetch, inThreadHeavyRead, unusedNative, unusedSyncUpdates } from "../../helpers";
 
@@ -177,4 +178,129 @@ it("Node の組み立てで Bot の読み取りに制限を反映し、通信失
   expect(upstream.calls).toHaveLength(2);
   expect((await platform.fetch("https://example.com/rss")).status).toBe(200);
   expect(upstream.calls).toHaveLength(3);
+});
+
+it("Bot の要求を、外のサービスの失敗として数える。チャンネルごとの 403 ／ 404 と Bot 全体でない 429 は数えない", async () => {
+  const counter = createExternalCallCounter();
+  const replies: (() => Response)[] = [
+    () => Response.json({ id: "1" }),
+    // チャンネルの権限がない（利用者が直すもの）
+    () => Response.json({ code: 50001 }, { status: 403 }),
+    () => Response.json({ code: 10003 }, { status: 404 }),
+    // エラーコードのない 403（プロキシなどが全部の要求を断る）
+    () => new Response("forbidden", { status: 403 }),
+    // トークンの失効
+    () => Response.json({ code: 0 }, { status: 401 }),
+    () => new Response(null, { status: 502 }),
+    () => {
+      throw new TypeError("fetch failed");
+    },
+  ];
+  const upstream = fakeFetch(() => (replies.shift() ?? (() => Response.json({})))());
+  let time = 10_000;
+  const fetch = createDiscordBotFetch(upstream.fetch, TOKEN, () => time, counter);
+  const responses: Response[] = [];
+  for (let i = 0; i < 6; i++) responses.push(await fetch(`${API}/channels/${i}`, bot));
+  await expect(fetch(`${API}/channels/9`, bot)).rejects.toThrow("fetch failed");
+  // 呼び出し元は、数える側が写しを読んだあとも本文を読める
+  expect(await responses[1]?.json()).toEqual({ code: 50001 });
+  expect(upstream.calls).toHaveLength(7);
+
+  // Bot 全体でない 429 は待機で扱い、Bot 全体の 429 は数える
+  const limited = createDiscordBotFetch(
+    fakeFetch((url) =>
+      Response.json(
+        { retry_after: 1, global: url.pathname.endsWith("/global") },
+        {
+          status: 429,
+          headers: url.pathname.endsWith("/global") ? { "x-ratelimit-global": "true" } : {},
+        },
+      ),
+    ).fetch,
+    TOKEN,
+    () => time,
+    counter,
+  );
+  await expect(limited(`${API}/channels/route`, bot)).rejects.toMatchObject({
+    code: "rate_limited",
+  });
+  time += 10_000;
+  await expect(limited(`${API}/global`, bot)).rejects.toMatchObject({ code: "rate_limited" });
+
+  // Bot のトークンを付けない要求（利用者の OAuth など）は数えない
+  await fetch(`${API}/users/@me`, { headers: { authorization: "Bearer user-token" } });
+
+  // 数えるのは応答を返したあと（写しの本文を読み終えてから）なので、数がそろうのを待つ
+  await vi.waitFor(() =>
+    expect(counter.snapshot().find((row) => row.service === "discord-api")?.requests).toBe(9),
+  );
+  const discord = counter.snapshot().find((row) => row.service === "discord-api");
+  expect(discord).toEqual({
+    service: "discord-api",
+    requests: 9,
+    failures: { "403": 1, "401": 1, "502": 1, [NO_RESPONSE]: 1, "429": 1 },
+    failedRegistrations: 0,
+  });
+});
+
+it("Node の組み立てで、Discord の Bot の要求と翻訳の Claude API の要求を、同じ数え手（platform.externalCalls）に数える", async () => {
+  const upstream = fakeFetch((url) => {
+    if (url.hostname === "api.anthropic.com") {
+      return Response.json(
+        { type: "error", error: { type: "authentication_error", message: "invalid x-api-key" } },
+        { status: 401 },
+      );
+    }
+    return Response.json([]);
+  });
+  const platform = createNodePlatform({
+    configValues: defaultConfigValues(),
+    db: testDatabase.db,
+    heavyRead: inThreadHeavyRead(testDatabase.db),
+    jobs: createSqliteJobQueue(testDatabase.db),
+    fetch: upstream.fetch,
+    env: {
+      DISCORD_CLIENT_ID: "101",
+      DISCORD_CLIENT_SECRET: "test-secret",
+      DISCORD_BOT_TOKEN: TOKEN,
+      READER_URL: "https://reader.example.com",
+      ANTHROPIC_API_KEY: "test-key",
+      TRANSLATION_MODEL: "claude-opus-5-5",
+    },
+    ...unusedNative,
+    syncUpdates: unusedSyncUpdates,
+  });
+  const discord = platform.discord;
+  if (!discord) throw new Error("Discord is not configured");
+  expect(await getDiscordMessages(platform.fetch, discord, "301", "0")).toEqual([]);
+  // フィードの取得のような、Bot の要求でないものは数えない
+  await platform.fetch("https://example.com/rss");
+  await expect(platform.translator?.checkBatch("msgbatch_1")).rejects.toThrow();
+
+  const counts = Object.fromEntries(
+    platform.externalCalls.snapshot().map((row) => [row.service, row]),
+  );
+  expect(counts["discord-api"]).toMatchObject({ requests: 1, failures: {} });
+  expect(counts["claude-api"]?.requests).toBeGreaterThanOrEqual(1);
+  expect(counts["claude-api"]?.failures).toEqual({ "401": counts["claude-api"]?.requests });
+});
+
+it("4KB を超える本文の 403 でも、数えるために要求を止めない。呼び出し元が本文を読んだあとに数える", async () => {
+  const counter = createExternalCallCounter();
+  const upstream = fakeFetch(
+    () => new Response("x".repeat(5000), { status: 403, headers: { "content-length": "5000" } }),
+  );
+  const fetch = createDiscordBotFetch(upstream.fetch, TOKEN, () => 10_000, counter);
+  const first = await fetch(`${API}/channels/1`, bot);
+  // 後ろに並ぶ Bot の要求も止まらない
+  const second = await fetch(`${API}/channels/2`, bot);
+  expect(first.status).toBe(403);
+  expect((await first.text()).length).toBe(5000);
+  await second.body?.cancel();
+  await vi.waitFor(() =>
+    expect(counter.snapshot().find((row) => row.service === "discord-api")).toMatchObject({
+      requests: 2,
+      failures: { "403": 2 },
+    }),
+  );
 });

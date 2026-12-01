@@ -25,6 +25,7 @@ export type SamplerPlatform = Pick<
   | "configValues"
   | "startedAt"
   | "translator"
+  | "externalCalls"
   | "jobs"
   | "push"
   | "auth"
@@ -54,6 +55,8 @@ export async function takeSystemSample(
   const heavy = await collectHeavyStatus(platform);
   const usage = await readStorageUsage(platform.db);
   const memory = platform.memory();
+  // 前に取った標本のあとからの、外のサービスへの要求と失敗の数。行を入れたら、その分を引く
+  const externalCalls = platform.externalCalls.snapshot();
   const inserted = await insertSystemSample(platform.db, {
     takenAt: scheduledTime,
     backlogs: heavy.backlogs,
@@ -63,6 +66,7 @@ export async function takeSystemSample(
     storageMeasured: usage.unmeasured === 0,
     gaveUpRuns: heavy.gaveUpRuns,
     feedActivity: heavy.feedActivity,
+    externalCalls,
     databaseBytes: heavy.databaseBytes,
     rssBytes: memory.rssBytes,
     heapUsedBytes: memory.heapUsedBytes,
@@ -70,6 +74,7 @@ export async function takeSystemSample(
   // 同じ時刻の標本の行がもうあれば、その行の値で記録してある（決定の 9。入れてから記録する前に落ちた回は
   // 数えない）。集め直した値では記録しない
   if (!inserted) return false;
+  platform.externalCalls.subtract(externalCalls);
   try {
     const judgements = judgeHealth(options.metrics ?? HEALTH_METRICS, {
       at: heavy.at,
@@ -77,6 +82,7 @@ export async function takeSystemSample(
       jobQueue: heavy.jobQueue,
       gaveUpRuns: heavy.gaveUpRuns,
       feedActivity: heavy.feedActivity,
+      externalCalls,
       storage: {
         usedBytes: usage.bytes,
         limitBytes: usage.limitBytes,

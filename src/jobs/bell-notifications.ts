@@ -193,7 +193,7 @@ async function enqueueSends(
  * のどれかなら送らない。送り方と応答の扱いは notify/deliver.ts（管理者への健全性の知らせと同じ）
  */
 export async function runSendBellNotification(
-  platform: Pick<Platform, "db" | "fetch" | "now" | "push">,
+  platform: Pick<Platform, "db" | "fetch" | "now" | "push" | "externalCalls">,
   job: { notificationId: string; registrationId: string },
 ): Promise<void> {
   const { db, push } = platform;

@@ -139,6 +139,22 @@ const FeedActivitySchema = z
   })
   .openapi("AdminFeedActivity");
 
+const ExternalCallsSchema = z
+  .object({
+    service: z.string().openapi({
+      description: "外のサービスの名前（claude-api、discord-api、web-push）。増えうる",
+    }),
+    requests: z.int().nonnegative().openapi({ description: "要求の数" }),
+    failures: z.record(z.string(), z.int().nonnegative()).openapi({
+      description:
+        "失敗の種類（応答の状態コードの文字列か、応答がないことの no_response）ごとの数。送り先とメッセージは出さない",
+    }),
+    failedRegistrations: z.int().nonnegative().openapi({
+      description: "失敗した要求の送り先の登録の数（web-push だけ。ほかは 0）",
+    }),
+  })
+  .openapi("AdminExternalCalls");
+
 const RunningJobSchema = z
   .object({
     type: z.string(),
@@ -238,6 +254,10 @@ const statusRoute = createRoute({
               description:
                 "記事の取り込みと、フィードの取得の結果。健全性の指標 article-intake と feed-fetch-failure の材料",
             }),
+            externalCalls: z.array(ExternalCallsSchema).openapi({
+              description:
+                "最後に取った標本のあとからの、外のサービスへの要求と失敗の数（プロセスのメモリ。起動し直すと 0 から数える）。健全性の指標 external-service の材料",
+            }),
             running: z.array(RunningJobSchema),
             storage: z.object({
               usedBytes: z.int().nonnegative().openapi({
@@ -279,6 +299,10 @@ const SampleSchema = z
     feedActivity: FeedActivitySchema.nullable().openapi({
       description:
         "記事の取り込みと、フィードの取得の結果（今の状態と同じ）。前の版の sendo が取った標本では null",
+    }),
+    externalCalls: z.array(ExternalCallsSchema).nullable().openapi({
+      description:
+        "前に取った標本のあとからの、外のサービスへの要求と失敗の数（区切りごとの差分）。長い期間を間引いて返すときは、返さなかった標本の数は、どの行にも足さない。前の版の sendo が取った標本では null",
     }),
     storage: z.object({
       usedBytes: z.int().nonnegative(),
@@ -549,6 +573,7 @@ export function adminApi(platform: Platform) {
           })),
           gaveUpRuns,
           feedActivity: feedActivityToResponse(feedActivity),
+          externalCalls: platform.externalCalls.snapshot(),
           running: platform.jobs.running().map((job) => ({
             type: job.type,
             attempt: job.attempt,
@@ -613,6 +638,7 @@ export function adminApi(platform: Platform) {
             gaveUpRuns: sample.gaveUpRuns,
             feedActivity:
               sample.feedActivity === null ? null : feedActivityToResponse(sample.feedActivity),
+            externalCalls: sample.externalCalls,
             storage: {
               usedBytes: sample.storageUsedBytes,
               limitBytes: sample.storageLimitBytes,

@@ -5,6 +5,7 @@
  */
 import { type SQL, sql } from "drizzle-orm";
 import type { HeavyRead } from "../platform";
+import type { ExternalCallCounts } from "../system-status/external-calls";
 import { type Database, getRow } from ".";
 import type { BacklogState, SampledBacklog } from "./backlogs";
 import { discordDueAt } from "./discord";
@@ -385,6 +386,8 @@ export interface SystemSample {
   gaveUpRuns: GaveUpRunCounts[] | null;
   /** 記事の取り込みと、直近 60 分のフィードの取得の結果。前の版の sendo が取った行は null */
   feedActivity: FeedActivity | null;
+  /** 前に取った標本のあとからの、外のサービスへの要求と失敗の数。前の版の sendo が取った行は null */
+  externalCalls: ExternalCallCounts[] | null;
   databaseBytes: number;
   rssBytes: number;
   heapUsedBytes: number;
@@ -395,7 +398,7 @@ export async function insertSystemSample(db: Database, sample: SystemSample): Pr
   const rows = await db.all<{ takenAt: number }>(sql`
     insert into system_samples (taken_at, backlogs, job_queue, storage_used_bytes, storage_limit_bytes,
       storage_measured, gave_up_runs, last_article_at, subscribed_feeds, fetch_attempted, fetch_failed,
-      database_bytes, rss_bytes, heap_used_bytes)
+      external_calls, database_bytes, rss_bytes, heap_used_bytes)
     values (${sample.takenAt.getTime()}, ${JSON.stringify(sample.backlogs.map(backlogToJson))},
       ${JSON.stringify(sample.jobQueue.map(jobQueueToJson))}, ${sample.storageUsedBytes},
       ${sample.storageLimitBytes},
@@ -404,6 +407,7 @@ export async function insertSystemSample(db: Database, sample: SystemSample): Pr
       ${sample.feedActivity?.lastArticleAt?.getTime() ?? null},
       ${sample.feedActivity?.subscribedFeeds ?? null}, ${sample.feedActivity?.fetchAttempted ?? null},
       ${sample.feedActivity?.fetchFailed ?? null},
+      ${sample.externalCalls === null ? null : JSON.stringify(sample.externalCalls)},
       ${sample.databaseBytes}, ${sample.rssBytes}, ${sample.heapUsedBytes})
     on conflict (taken_at) do nothing
     returning taken_at as takenAt
@@ -457,13 +461,14 @@ export async function listSystemSamples(
     subscribed_feeds: number | null;
     fetch_attempted: number | null;
     fetch_failed: number | null;
+    external_calls: string | null;
     database_bytes: number;
     rss_bytes: number;
     heap_used_bytes: number;
   }>(sql`
     select taken_at, backlogs, job_queue, storage_used_bytes, storage_limit_bytes, storage_measured,
-      gave_up_runs, last_article_at, subscribed_feeds, fetch_attempted, fetch_failed, database_bytes,
-      rss_bytes, heap_used_bytes
+      gave_up_runs, last_article_at, subscribed_feeds, fetch_attempted, fetch_failed, external_calls,
+      database_bytes, rss_bytes, heap_used_bytes
     from system_samples
     where taken_at in (
       select min(taken_at) from system_samples
@@ -492,6 +497,8 @@ export async function listSystemSamples(
             fetchAttempted: row.fetch_attempted,
             fetchFailed: row.fetch_failed,
           },
+    externalCalls:
+      row.external_calls === null ? null : (JSON.parse(row.external_calls) as ExternalCallCounts[]),
     databaseBytes: row.database_bytes,
     rssBytes: row.rss_bytes,
     heapUsedBytes: row.heap_used_bytes,

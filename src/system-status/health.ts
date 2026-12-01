@@ -9,6 +9,7 @@ import type { HealthState } from "../db/schema";
 import type { FeedActivity, GaveUpRunCounts, JobQueueTypeCounts } from "../db/system-status";
 import type { Job } from "../jobs/job";
 import { type ConfigValues, FIXED_VALUES } from "../platform/config-values";
+import type { ExternalCallCounts } from "./external-calls";
 
 /** 判定の材料。標本で集めた値 */
 export interface HealthInput {
@@ -22,6 +23,8 @@ export interface HealthInput {
   gaveUpRuns: readonly GaveUpRunCounts[];
   /** 記事の取り込みと、直近 60 分のフィードの取得の結果 */
   feedActivity: FeedActivity;
+  /** 前に取った標本のあとからの、外のサービスへの要求と失敗の数 */
+  externalCalls: readonly ExternalCallCounts[];
   /** 保存容量の見積もりの使用量と上限、使用量の集計が終わったか */
   storage: { usedBytes: number; limitBytes: number; measured: boolean };
   /** sendo のプロセスの RSS（バイト） */
@@ -292,6 +295,46 @@ export const feedFetchFailureMetric: HealthMetric = {
   },
 };
 
+/**
+ * 外のサービスの失敗。サービスごとに、前に取った標本のあとからの要求がなければ分からない（間が空く要求で、
+ * 続いている行を終えない）、すべて失敗なら critical、一部が失敗なら warning、失敗がなければ ok。web-push は、
+ * 失敗した要求の送り先の登録が 1 つだけなら、すべて失敗でも warning にとどめる（エンドポイントもプッシュ
+ * サービスも端末ごとに違い、1 つの端末の問題と見分けられないため）。値は失敗した要求の数
+ */
+export const externalServiceMetric: HealthMetric = {
+  name: "external-service",
+  label: "External service",
+  describeWorst: (value) => `標本の間に失敗した要求は最大 ${value} 件`,
+  judge({ externalCalls }) {
+    return externalCalls.map((calls): HealthJudgement => {
+      if (calls.requests === 0) {
+        return {
+          metric: "external-service",
+          target: calls.service,
+          state: "unknown",
+          value: null,
+          unit: null,
+        };
+      }
+      const failed = Object.values(calls.failures).reduce((sum, count) => sum + count, 0);
+      const allFailed = failed >= calls.requests;
+      const state: HealthJudgement["state"] =
+        failed === 0
+          ? "ok"
+          : allFailed && !(calls.service === "web-push" && calls.failedRegistrations <= 1)
+            ? "critical"
+            : "warning";
+      return {
+        metric: "external-service",
+        target: calls.service,
+        state,
+        value: failed,
+        unit: "requests",
+      };
+    });
+  },
+};
+
 /** 分を「1 日 2 時間」「3 時間 20 分」「45 分」の形にする（0 の部分は書かない。0 分は「0 分」） */
 export function formatMinutes(minutes: number): string {
   const days = Math.floor(minutes / (24 * 60));
@@ -312,6 +355,7 @@ export const HEALTH_METRICS: readonly HealthMetric[] = [
   jobLeaseExpiredMetric,
   articleIntakeMetric,
   feedFetchFailureMetric,
+  externalServiceMetric,
 ];
 
 /** 一覧の指標をすべて判定する */
