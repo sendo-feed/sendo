@@ -1209,6 +1209,11 @@ export const FIXED_VALUES = {
     unit: "count",
     decision: { file: "activity.md", item: "6" },
   },
+  activityLinkUrlChars: {
+    value: 2048,
+    unit: "chars",
+    decision: { file: "activity.md", item: "5" },
+  },
   // ワークスペース（docs/decisions/workspaces.md）
   workspaceNameChars: { value: 200, unit: "chars", decision: { file: "workspaces.md", item: "4" } },
   markReadIdsCount: { value: 90, unit: "count", decision: { file: "workspaces.md", item: "6" } },

@@ -1,6 +1,13 @@
 import { createRoute, OpenAPIHono, z } from "@hono/zod-openapi";
-import { ACTIVITY_BATCH_LIMIT, type ArticleView, recordArticleViews } from "../db/activity";
+import {
+  ACTIVITY_BATCH_LIMIT,
+  type ArticleView,
+  type LinkOpen,
+  recordArticleViews,
+  recordLinkOpens,
+} from "../db/activity";
 import type { Platform } from "../platform";
+import { FIXED_VALUES } from "../platform/config-values";
 import type { AuthVariables } from "./auth";
 import { defaultHook } from "./hook";
 import { ErrorSchema } from "./schemas";
@@ -17,6 +24,23 @@ const ArticleViewEventSchema = z
   })
   .openapi("ArticleViewEvent");
 
+/** 元の記事と本文のリンクを開いたこと（docs/decisions/activity.md の 5） */
+const LinkOpenedEventSchema = z
+  .object({
+    id: z.uuid().openapi({ description: "イベント ID。同じイベント ID がもうあれば何もしない" }),
+    type: z.literal("link_opened"),
+    articleId: z.string().min(1).max(64),
+    openedAt: z.iso.datetime({ offset: true }).openapi({ description: "開いた時刻" }),
+    kind: z.enum(["original", "body"]).openapi({
+      description: "元の記事を開く操作は original、本文の中のリンクは body",
+    }),
+    url: z
+      .url({ protocol: /^https?$/ })
+      .max(FIXED_VALUES.activityLinkUrlChars.value)
+      .openapi({ description: "開いた先の URL（http ／ https で 2,048 文字まで）" }),
+  })
+  .openapi("LinkOpenedEvent");
+
 /** 前の版の reader が送る形。誤りにせず、記録しない（docs/decisions/activity.md の 6） */
 const LegacyArticleOpenEventSchema = z
   .object({
@@ -30,7 +54,11 @@ const LegacyArticleOpenEventSchema = z
   });
 
 /** 1 つの項目。種類ごとに足していく */
-const ActivityEventSchema = z.union([ArticleViewEventSchema, LegacyArticleOpenEventSchema]);
+const ActivityEventSchema = z.union([
+  ArticleViewEventSchema,
+  LinkOpenedEventSchema,
+  LegacyArticleOpenEventSchema,
+]);
 
 /**
  * リクエストでは項目を確かめず、ハンドラーで 1 つずつ確かめる。形・値の範囲が合わない項目と、
@@ -41,6 +69,7 @@ const ActivityEventSchema = z.union([ArticleViewEventSchema, LegacyArticleOpenEv
 const ActivityEventInputSchema = z.unknown().openapi({
   anyOf: [
     { $ref: "#/components/schemas/ArticleViewEvent" },
+    { $ref: "#/components/schemas/LinkOpenedEvent" },
     { $ref: "#/components/schemas/LegacyArticleOpenEvent" },
   ],
 });
@@ -48,9 +77,9 @@ const ActivityEventInputSchema = z.unknown().openapi({
 const route = createRoute({
   method: "post",
   path: "/activity",
-  summary: "reader での記事の閲覧を記録する",
+  summary: "reader での記事の閲覧と、リンクを開いたことを記録する",
   description:
-    "同じ閲覧は同じイベント ID で送り直し、読んでいた時間とどこまで読んだかを、それぞれ大きいほうに更新する。読んでいた時間が短い閲覧は記録しない。形の合わない項目は、その項目だけを記録しない。応答は、作った行と値を大きくした行の数。",
+    "同じ閲覧は同じイベント ID で送り直し、読んでいた時間とどこまで読んだかを、それぞれ大きいほうに更新する。読んでいた時間が短い閲覧は記録しない。リンクを開いたことは、閲覧の長さによらず記録し、同じイベント ID がもうあれば何もしない。形の合わない項目は、その項目だけを記録しない。応答は、作った行と値を大きくした行の数。",
   request: {
     body: {
       required: true,
@@ -78,28 +107,43 @@ const route = createRoute({
 export function activityApi(platform: Platform) {
   const app = new OpenAPIHono<{ Variables: AuthVariables }>({ defaultHook });
   app.openAPIRegistry.register("ArticleViewEvent", ArticleViewEventSchema);
+  app.openAPIRegistry.register("LinkOpenedEvent", LinkOpenedEventSchema);
   app.openAPIRegistry.register("LegacyArticleOpenEvent", LegacyArticleOpenEventSchema);
   return app.openapi(route, async (c) => {
     const views: ArticleView[] = [];
+    const links: LinkOpen[] = [];
     for (const item of c.req.valid("json").events) {
       const parsed = ActivityEventSchema.safeParse(item);
       if (!parsed.success) continue;
       const event = parsed.data;
       if (!("type" in event)) continue;
-      views.push({
-        id: event.id.toLowerCase(),
-        articleId: event.articleId,
-        startedAt: new Date(event.startedAt),
-        activeSeconds: event.activeSeconds,
-        depth: event.depth,
-      });
+      if (event.type === "article_opened") {
+        views.push({
+          id: event.id.toLowerCase(),
+          articleId: event.articleId,
+          startedAt: new Date(event.startedAt),
+          activeSeconds: event.activeSeconds,
+          depth: event.depth,
+        });
+      } else {
+        links.push({
+          id: event.id.toLowerCase(),
+          articleId: event.articleId,
+          openedAt: new Date(event.openedAt),
+          kind: event.kind,
+          url: event.url,
+        });
+      }
     }
-    const recorded = await recordArticleViews(platform.db, {
-      userId: c.get("user").id,
-      now: platform.now(),
-      events: views,
-      minViewSeconds: platform.configValues.activityMinViewSeconds,
-    });
+    const userId = c.get("user").id;
+    const now = platform.now();
+    const recorded =
+      (await recordArticleViews(platform.db, {
+        userId,
+        now,
+        events: views,
+        minViewSeconds: platform.configValues.activityMinViewSeconds,
+      })) + (await recordLinkOpens(platform.db, { userId, now, events: links }));
     return c.json({ recorded }, 200);
   });
 }

@@ -570,6 +570,7 @@ describe("記事の閲覧の記録（docs/decisions/activity.md）", () => {
           depth: 100,
           article: { id: own.id, title: own.title, url: own.url },
           feed: { id: feed.id, title: "私の技術ブログ" },
+          link: null,
         },
         {
           id: legacy,
@@ -580,6 +581,7 @@ describe("記事の閲覧の記録（docs/decisions/activity.md）", () => {
           depth: null,
           article: { id: own.id, title: own.title, url: own.url },
           feed: null,
+          link: null,
         },
         {
           id: viewed[0]?.id,
@@ -590,6 +592,7 @@ describe("記事の閲覧の記録（docs/decisions/activity.md）", () => {
           depth: 70,
           article: { id: own.id, title: own.title, url: own.url },
           feed: { id: feed.id, title: "私の技術ブログ" },
+          link: null,
         },
       ],
       nextCursor: null,
@@ -620,5 +623,114 @@ describe("記事の閲覧の記録（docs/decisions/activity.md）", () => {
       .bind(user.id)
       .first<{ count: number }>();
     expect(left?.count).toBe(0);
+  });
+
+  it("元の記事と本文のリンクを開いたことを、閲覧の長さによらず一度だけ記録し、list_activity で種類と URL を返す", async () => {
+    const now = new Date("2026-12-01T03:00:00Z");
+    const { platform } = createTestPlatform({ now: () => now });
+    const user = await createUser();
+    const { feed, articles } = await inboxArticles(platform, user, ["記事"], now, "Tech Blog");
+    const articleId = articles[0]?.id ?? "";
+    const link = (values: { id?: string; kind?: string; url: string; openedAt?: string }) => ({
+      id: values.id ?? crypto.randomUUID(),
+      type: "link_opened",
+      articleId,
+      openedAt: values.openedAt ?? "2026-12-01T02:59:00Z",
+      kind: values.kind ?? "body",
+      url: values.url,
+    });
+    const id = crypto.randomUUID();
+    const startedAt = "2026-12-01T02:58:00Z";
+    // 閲覧は短くて記録しないが、リンクは記録する。閲覧とリンクを混ぜて送れる
+    expect(
+      await recorded(platform, user, [
+        view(articleId, { startedAt, activeSeconds: 1, depth: 0 }),
+        link({ id, url: "https://example.com/a" }),
+      ]),
+    ).toBe(1);
+    expect(await recorded(platform, user, [link({ id, url: "https://example.com/a" })])).toBe(0);
+
+    // 2,048 文字ちょうどは記録し、2,049 文字と http ／ https でない URL は、その項目だけを捨てる
+    const base = "https://example.com/";
+    const exact = base + "a".repeat(2048 - base.length);
+    expect(
+      await recorded(platform, user, [
+        link({ url: exact, kind: "original" }),
+        link({ url: `${exact}b` }),
+        link({ url: "mailto:someone@example.com" }),
+        link({ url: "javascript:alert(1)" }),
+        link({ url: "https://example.com/c", kind: "footer" }),
+      ]),
+    ).toBe(1);
+
+    const client = await connect(platform, user.id, now);
+    const result = await client.callTool({
+      name: "list_activity",
+      arguments: { type: "link_opened" },
+    });
+    expect(result.structuredContent).toMatchObject({
+      events: [
+        {
+          id,
+          type: "link_opened",
+          activeSeconds: null,
+          depth: null,
+          article: { id: articleId },
+          feed: { id: feed.id, title: "Tech Blog" },
+          link: { kind: "body", url: "https://example.com/a" },
+        },
+        {
+          type: "link_opened",
+          link: { kind: "original", url: exact },
+        },
+      ],
+      nextCursor: null,
+    });
+
+    // 閲覧と同じイベント ID のリンクは、閲覧の行を変えない
+    const viewed = crypto.randomUUID();
+    await recorded(platform, user, [
+      view(articleId, { id: viewed, startedAt, activeSeconds: 30, depth: 10 }),
+    ]);
+    expect(
+      await recorded(platform, user, [link({ id: viewed, url: "https://example.com/d" })]),
+    ).toBe(0);
+    expect(await storedRow(user.id, viewed)).toMatchObject({ active_seconds: 30, depth: 10 });
+  });
+
+  it("リンクも、受信箱にない記事と期間の外の時刻は記録せず、上限に達したら記録しない", async () => {
+    const now = new Date("2026-12-01T03:00:00Z");
+    const { platform } = createTestPlatform({ now: () => now });
+    const user = await createUser();
+    const other = await createUser();
+    const { articles } = await inboxArticles(platform, user, ["記事"], now);
+    const { articles: foreign } = await inboxArticles(platform, other, ["ほかの人の記事"], now);
+    const articleId = articles[0]?.id ?? "";
+    const link = (target: string, openedAt: string) => ({
+      id: crypto.randomUUID(),
+      type: "link_opened",
+      articleId: target,
+      openedAt,
+      kind: "original",
+      url: "https://example.com/",
+    });
+    expect(
+      await recorded(platform, user, [
+        link(foreign[0]?.id ?? "", "2026-12-01T02:59:00Z"),
+        link(crypto.randomUUID(), "2026-12-01T02:59:00Z"),
+        link(articleId, "2026-12-01T03:05:00.001Z"),
+        link(articleId, "2026-08-01T00:00:00Z"),
+      ]),
+    ).toBe(0);
+
+    await testDb
+      .prepare(
+        `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 20000)
+         INSERT INTO article_activity (user_id, id, article_id, occurred_at, type, source, active_seconds, depth)
+         SELECT ?, 'filler-' || i, 'gone', ?, 'article_opened', 'reader', 5, 0 FROM n`,
+      )
+      .bind(user.id, now.getTime() - 60_000)
+      .run();
+    expect(await recorded(platform, user, [link(articleId, "2026-12-01T02:59:00Z")])).toBe(0);
   });
 });

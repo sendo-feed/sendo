@@ -113,12 +113,75 @@ export async function recordArticleViews(
   return recorded.length;
 }
 
+export type LinkOpen = {
+  id: string;
+  articleId: string;
+  openedAt: Date;
+  kind: "original" | "body";
+  url: string;
+};
+
+/**
+ * 端末から届いた、元の記事と本文のリンクを開いたことを記録する（docs/decisions/activity.md の 5、6）。
+ * 閲覧の長さによらず記録し、同じイベント ID がもうあれば何もしない。受信箱にあることと件数の上限は、
+ * 行を作る文の中で確かめる。応答は作った行の数
+ */
+export async function recordLinkOpens(
+  db: Database,
+  input: { userId: string; events: readonly LinkOpen[]; now: Date },
+): Promise<number> {
+  const { userId } = input;
+  const now = input.now.getTime();
+  const items = input.events
+    .map(({ id, articleId, openedAt, kind, url }) => ({
+      id,
+      articleId,
+      at: openedAt.getTime(),
+      kind,
+      url,
+    }))
+    .filter(({ at }) => at >= now - ACTIVITY_RETENTION_MS && at <= now + MAX_FUTURE_OFFSET_MS);
+  if (items.length === 0) return 0;
+  const recorded = await db.all<{ id: string }>(sql`
+    with events as (
+      select json_extract(value, '$.id') as id,
+        json_extract(value, '$.articleId') as article_id,
+        json_extract(value, '$.at') as opened_at,
+        json_extract(value, '$.kind') as kind,
+        json_extract(value, '$.url') as url
+      from json_each(${JSON.stringify(items)})
+    )
+    insert into article_activity
+      (user_id, id, article_id, occurred_at, type, source, article_title, article_url,
+        feed_id, feed_title, link_kind, link_url)
+    select ${userId}, e.id, e.article_id, e.opened_at, 'link_opened', 'reader', a.title, a.url,
+      u.feed_id, coalesce(s.display_name, f.title), e.kind, e.url
+    from events e
+    join user_articles u on u.user_id = ${userId} and u.article_id = e.article_id
+    join articles a on a.id = u.article_id
+    left join subscriptions s
+      on s.user_id = ${userId} and s.feed_id = u.feed_id and s.deleted_at is null
+    left join feeds f on f.id = u.feed_id
+    where not exists (
+      select 1 from article_activity h where h.user_id = ${userId} and h.id = e.id
+    )
+    order by e.opened_at desc, e.id desc
+    limit (
+      select max(0, ${ACTIVITY_USER_LIMIT} - count(*))
+      from article_activity where user_id = ${userId}
+    )
+    on conflict (user_id, id) do nothing
+    returning id
+  `);
+  return recorded.length;
+}
+
 export async function listActivity(
   db: Database,
   input: {
     userId: string;
     now: Date;
-    type?: "article_opened" | undefined;
+    type?: "article_opened" | "link_opened" | undefined;
     source?: "reader" | undefined;
     since?: Date | undefined;
     until?: Date | undefined;
