@@ -77,6 +77,54 @@
           "depth"
         ]
       },
+      "LinkOpenedEvent": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "イベント ID。同じイベント ID がもうあれば何もしない"
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "link_opened"
+            ]
+          },
+          "articleId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "openedAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "開いた時刻"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "original",
+              "body"
+            ],
+            "description": "元の記事を開く操作は original、本文の中のリンクは body"
+          },
+          "url": {
+            "type": "string",
+            "maxLength": 2048,
+            "format": "uri",
+            "description": "開いた先の URL（http ／ https。整えた形で 2,048 文字まで）"
+          }
+        },
+        "required": [
+          "id",
+          "type",
+          "articleId",
+          "openedAt",
+          "kind",
+          "url"
+        ]
+      },
       "LegacyArticleOpenEvent": {
         "type": "object",
         "properties": {
@@ -4190,8 +4238,8 @@
     },
     "/activity": {
       "post": {
-        "summary": "reader での記事の閲覧を記録する",
-        "description": "同じ閲覧は同じイベント ID で送り直し、読んでいた時間とどこまで読んだかを、それぞれ大きいほうに更新する。読んでいた時間が短い閲覧は記録しない。形の合わない項目は、その項目だけを記録しない。応答は、作った行と値を大きくした行の数。",
+        "summary": "reader での記事の閲覧と、リンクを開いたことを記録する",
+        "description": "同じ閲覧は同じイベント ID で送り直し、読んでいた時間とどこまで読んだかを、それぞれ大きいほうに更新する。読んでいた時間が短い閲覧は記録しない。リンクを開いたことは、閲覧の長さによらず記録し、同じイベント ID がもうあれば何もしない。形の合わない項目は、その項目だけを記録しない。応答は、作った行と値を大きくした行の数。",
         "requestBody": {
           "required": true,
           "content": {
@@ -4205,6 +4253,9 @@
                       "anyOf": [
                         {
                           "$ref": "#/components/schemas/ArticleViewEvent"
+                        },
+                        {
+                          "$ref": "#/components/schemas/LinkOpenedEvent"
                         },
                         {
                           "$ref": "#/components/schemas/LegacyArticleOpenEvent"

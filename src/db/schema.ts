@@ -959,8 +959,11 @@ export const articleActivity = sqliteTable(
     activeSeconds: integer("active_seconds"),
     /** どこまで読んだか（0〜100）。前の決めごとの行は null */
     depth: integer("depth"),
+    /** リンクを開いた行の、リンクの種類と開いた先の URL。閲覧の行は null */
+    linkKind: text("link_kind", { enum: ["original", "body"] }),
+    linkUrl: text("link_url"),
     occurredAt: integer("occurred_at", { mode: "timestamp_ms" }).notNull(),
-    type: text("type", { enum: ["article_opened"] }).notNull(),
+    type: text("type", { enum: ["article_opened", "link_opened"] }).notNull(),
     source: text("source", { enum: ["reader"] }).notNull(),
   },
   (t) => [
