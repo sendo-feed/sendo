@@ -22,10 +22,17 @@ export interface BacklogStateInput {
 }
 
 export function judgeBacklog(report: BacklogReport, input: BacklogStateInput): BacklogStatus {
-  if (report.pending === 0) return { ...report, waitedSince: null, state: "idle" };
+  if (report.pending === 0) {
+    return { ...report, waitedSince: null, measuredFromStartup: false, state: "idle" };
+  }
+  const measuredFromStartup =
+    input.measuredFrom === "progress" &&
+    (report.lastProgressAt === null || report.lastProgressAt.getTime() < input.startedAt.getTime());
   const waitedSince =
     input.measuredFrom === "progress"
-      ? new Date(Math.max(report.lastProgressAt?.getTime() ?? 0, input.startedAt.getTime()))
+      ? measuredFromStartup
+        ? input.startedAt
+        : (report.lastProgressAt ?? input.startedAt)
       : report.oldestPendingAt;
   // 境界のちょうどは遅れにしない（超えたときだけ）
   const delayed =
@@ -37,5 +44,5 @@ export function judgeBacklog(report: BacklogReport, input: BacklogStateInput): B
     : report.perRunCount !== null && report.pending > report.perRunCount
       ? "delay_expected"
       : "on_schedule";
-  return { ...report, waitedSince, state };
+  return { ...report, waitedSince, measuredFromStartup, state };
 }

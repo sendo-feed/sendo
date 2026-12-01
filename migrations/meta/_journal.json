@@ -722,6 +722,13 @@
       "when": 1795940414803,
       "tag": "0102_subscription-auto-tagging-triggers",
       "breakpoints": true
+    },
+    {
+      "idx": 103,
+      "version": "6",
+      "when": 1796089139845,
+      "tag": "0103_chubby_skullbuster",
+      "breakpoints": true
     }
   ]
 }

@@ -19,6 +19,7 @@ const DEFAULTS = {
   storageLimitMib: 10240,
   jobRunRetentionDays: 7,
   systemSampleRetentionDays: 30,
+  healthEventRetentionDays: 30,
   translationLongThresholdChars: 3000,
   feedLeaseRoundsPerScheduleCount: 20,
   backgroundIntervalMinutes: 10,

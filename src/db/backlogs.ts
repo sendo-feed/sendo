@@ -71,6 +71,12 @@ export type BacklogState = (typeof BACKLOG_STATES)[number];
 export interface BacklogStatus extends BacklogReport {
   /** 遅れを測る起点の時刻。待ちがないか、起点が分からなければ null */
   waitedSince: Date | null;
+  /**
+   * 起点を sendo が起動した時刻にしたか（最後に進んだ時刻から測る仕組みで、待ちがあり、最後に進んだ時刻が空か
+   * 起動した時刻より前のとき）。健全性の指標が、起動し直した直後を「分からない」とするのに使う（決定の 8）。
+   * API と標本には出さない
+   */
+  measuredFromStartup: boolean;
   state: BacklogState;
 }
 
@@ -78,7 +84,10 @@ export interface BacklogStatus extends BacklogReport {
  * 標本に残した積み残し。前の版の sendo が取った行は、1 回に拾える数、遅れとみなす長さ、起点、状態を持たない
  * ので null になる（決定の 3）
  */
-export type SampledBacklog = Omit<BacklogStatus, "delayAfterMinutes" | "state"> & {
+export type SampledBacklog = Omit<
+  BacklogStatus,
+  "delayAfterMinutes" | "state" | "measuredFromStartup"
+> & {
   delayAfterMinutes: number | null;
   state: BacklogState | null;
 };

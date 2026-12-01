@@ -1,13 +1,17 @@
 /**
  * 裏の仕組みの標本（docs/decisions/system-status.md の 3）。10 分の区切りの定期実行が、始めに走らせる。
  * 定期実行は標本の終わりを待たない（標本が重い読み取りの待ちで長引いても、取得の積み込みなどを遅らせない）。
- * 前の標本がまだ終わっていなければ、その回は取らずにログに出す。取れなかった回は行を作らない
+ * 前の標本がまだ終わっていなければ、その回は取らずにログに出す。取れなかった回は行を作らない。
+ * 健全性の指標の判定と記録（同じく 8、9）も、標本の 1 回に含める
  */
+
+import { recordHealthJudgements } from "../db/health-events";
 import { readStorageUsage } from "../db/storage";
 import { insertSystemSample } from "../db/system-status";
 import { loggableError } from "../lib/log-error";
 import type { Platform } from "../platform";
 import { collectHeavyStatus } from "./collect";
+import { HEALTH_METRICS, type HealthMetric, judgeHealth } from "./health";
 
 export type SamplerPlatform = Pick<
   Platform,
@@ -29,15 +33,24 @@ export interface SystemSampler {
   stop(): Promise<void>;
 }
 
-/** 標本を 1 行取る。取った時刻は、予定された区切りの時刻 */
+export interface SamplerOptions {
+  /** 判定する健全性の指標（既定は HEALTH_METRICS） */
+  metrics?: readonly HealthMetric[];
+}
+
+/**
+ * 標本を 1 行取り、同じ値で健全性の指標を判定して記録する。取った時刻は、予定された区切りの時刻。記録に
+ * 失敗しても標本の行は残し、ログに出す
+ */
 export async function takeSystemSample(
   platform: SamplerPlatform,
   scheduledTime: Date,
+  options: SamplerOptions = {},
 ): Promise<boolean> {
   const heavy = await collectHeavyStatus(platform);
   const usage = await readStorageUsage(platform.db);
   const memory = platform.memory();
-  return insertSystemSample(platform.db, {
+  const inserted = await insertSystemSample(platform.db, {
     takenAt: scheduledTime,
     backlogs: heavy.backlogs,
     jobQueue: heavy.jobQueue,
@@ -47,9 +60,25 @@ export async function takeSystemSample(
     rssBytes: memory.rssBytes,
     heapUsedBytes: memory.heapUsedBytes,
   });
+  try {
+    const judgements = judgeHealth(options.metrics ?? HEALTH_METRICS, {
+      at: heavy.at,
+      backlogs: heavy.backlogs,
+    });
+    await recordHealthJudgements(platform.db, scheduledTime, judgements);
+  } catch (error) {
+    console.warn("could not record health events", {
+      scheduledTime: scheduledTime.toISOString(),
+      error: loggableError(error),
+    });
+  }
+  return inserted;
 }
 
-export function createSystemSampler(platform: SamplerPlatform): SystemSampler {
+export function createSystemSampler(
+  platform: SamplerPlatform,
+  options: SamplerOptions = {},
+): SystemSampler {
   /** 走っている標本（終わったかはプロセスのメモリに持つ） */
   let running: Promise<void> | undefined;
   let stopped = false;
@@ -62,7 +91,7 @@ export function createSystemSampler(platform: SamplerPlatform): SystemSampler {
         });
         return;
       }
-      running = takeSystemSample(platform, scheduledTime)
+      running = takeSystemSample(platform, scheduledTime, options)
         .then(() => undefined)
         .catch((error) => {
           console.warn("could not take a system sample", {

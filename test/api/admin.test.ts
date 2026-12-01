@@ -84,6 +84,7 @@ describe("管理者の判定（docs/decisions/system-status.md の 5）", () => 
     "/api/v1/admin/job-runs",
     "/api/v1/admin/job-runs/summary",
     "/api/v1/admin/samples",
+    "/api/v1/admin/health-events",
   ];
 
   it("管理者でないユーザーには、どの管理者の API も 403（admin_required）を返す", async () => {
@@ -101,6 +102,8 @@ describe("管理者の判定（docs/decisions/system-status.md の 5）", () => 
       "/api/v1/admin/job-runs?limit=0",
       "/api/v1/admin/job-runs?cursor=x",
       "/api/v1/admin/job-runs/summary?bucket=5m",
+      "/api/v1/admin/health-events?limit=0",
+      "/api/v1/admin/health-events?cursor=x",
     ]) {
       expect((await requestApp(platform, path)).status, path).toBe(403);
     }

@@ -33,4 +33,32 @@ describe("judgeBacklog", () => {
       ),
     ).toMatchObject({ waitedSince: null, state: "delay_expected" });
   });
+
+  it("最後に進んだ時刻から測る仕組みで、起点を起動した時刻にしたかを返す（ちょうど同じ時刻なら進んだ時刻）", () => {
+    const startedAt = new Date(at.getTime() - 60 * 60 * 1000);
+    const judge = (lastProgressAt: Date | null) =>
+      judgeBacklog(
+        { ...report, lastProgressAt },
+        { at, startedAt, translationAvailable: true, measuredFrom: "progress" },
+      );
+    expect(judge(null)).toMatchObject({ waitedSince: startedAt, measuredFromStartup: true });
+    expect(judge(new Date(startedAt.getTime() - 1))).toMatchObject({
+      waitedSince: startedAt,
+      measuredFromStartup: true,
+    });
+    expect(judge(startedAt)).toMatchObject({ waitedSince: startedAt, measuredFromStartup: false });
+    expect(
+      judgeBacklog(
+        { ...report, pending: 0, lastProgressAt: null },
+        { at, startedAt, translationAvailable: true, measuredFrom: "progress" },
+      ),
+    ).toMatchObject({ state: "idle", measuredFromStartup: false });
+    // いちばん古い待ちから測る仕組みは、起動した時刻を起点にしない
+    expect(
+      judgeBacklog(
+        { ...report, lastProgressAt: null },
+        { at, startedAt, translationAvailable: true, measuredFrom: "oldest" },
+      ),
+    ).toMatchObject({ measuredFromStartup: false });
+  });
 });
