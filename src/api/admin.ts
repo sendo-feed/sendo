@@ -302,7 +302,7 @@ const SampleSchema = z
     }),
     externalCalls: z.array(ExternalCallsSchema).nullable().openapi({
       description:
-        "前に取った標本のあとからの、外のサービスへの要求と失敗の数。前の版の sendo が取った標本では null",
+        "前に取った標本のあとからの、外のサービスへの要求と失敗の数（区切りごとの差分）。長い期間を間引いて返すときは、返さなかった標本の数は、どの行にも足さない。前の版の sendo が取った標本では null",
     }),
     storage: z.object({
       usedBytes: z.int().nonnegative(),

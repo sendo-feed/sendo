@@ -238,3 +238,45 @@ it("Bot の要求を、外のサービスの失敗として数える。チャン
     failedRegistrations: 0,
   });
 });
+
+it("Node の組み立てで、Discord の Bot の要求と翻訳の Claude API の要求を、同じ数え手（platform.externalCalls）に数える", async () => {
+  const upstream = fakeFetch((url) => {
+    if (url.hostname === "api.anthropic.com") {
+      return Response.json(
+        { type: "error", error: { type: "authentication_error", message: "invalid x-api-key" } },
+        { status: 401 },
+      );
+    }
+    return Response.json([]);
+  });
+  const platform = createNodePlatform({
+    configValues: defaultConfigValues(),
+    db: testDatabase.db,
+    heavyRead: inThreadHeavyRead(testDatabase.db),
+    jobs: createSqliteJobQueue(testDatabase.db),
+    fetch: upstream.fetch,
+    env: {
+      DISCORD_CLIENT_ID: "101",
+      DISCORD_CLIENT_SECRET: "test-secret",
+      DISCORD_BOT_TOKEN: TOKEN,
+      READER_URL: "https://reader.example.com",
+      ANTHROPIC_API_KEY: "test-key",
+      TRANSLATION_MODEL: "claude-opus-5-5",
+    },
+    ...unusedNative,
+    syncUpdates: unusedSyncUpdates,
+  });
+  const discord = platform.discord;
+  if (!discord) throw new Error("Discord is not configured");
+  expect(await getDiscordMessages(platform.fetch, discord, "301", "0")).toEqual([]);
+  // フィードの取得のような、Bot の要求でないものは数えない
+  await platform.fetch("https://example.com/rss");
+  await expect(platform.translator?.checkBatch("msgbatch_1")).rejects.toThrow();
+
+  const counts = Object.fromEntries(
+    platform.externalCalls.snapshot().map((row) => [row.service, row]),
+  );
+  expect(counts["discord-api"]).toMatchObject({ requests: 1, failures: {} });
+  expect(counts["claude-api"]?.requests).toBeGreaterThanOrEqual(1);
+  expect(counts["claude-api"]?.failures).toEqual({ "401": counts["claude-api"]?.requests });
+});
