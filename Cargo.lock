@@ -2589,6 +2589,17 @@ dependencies = [
  "sendo-analysis",
  "sendo-extract",
  "sendo-language",
+ "sendo-page-feed",
+]
+
+[[package]]
+name = "sendo-page-feed"
+version = "0.0.0"
+dependencies = [
+ "dom_query 0.29.0",
+ "html5ever 0.40.1",
+ "sendo-extract",
+ "url",
 ]
 
 [[package]]

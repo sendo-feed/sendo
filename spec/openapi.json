@@ -467,6 +467,108 @@
           "url"
         ]
       },
+      "SubscriptionPreview": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "feed",
+              "page"
+            ],
+            "description": "feed：ふつうのフィードが見つかった。page：フィードのないサイトを、記事の一覧のページとして読んだ"
+          },
+          "feed": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "url": {
+                "type": "string"
+              },
+              "title": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "url",
+              "title"
+            ],
+            "description": "kind が feed のとき、購読するフィード"
+          },
+          "page": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "url": {
+                "type": "string",
+                "description": "一覧のページの URL（リダイレクトのあと）"
+              },
+              "title": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "一覧のページの名前"
+              },
+              "articles": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "url": {
+                      "type": "string"
+                    },
+                    "title": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "description": "カードの見出し"
+                    },
+                    "publishedAt": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "format": "date-time",
+                      "description": "カードの日付。日付だけなら、その日の 0 時（UTC）"
+                    },
+                    "otherHost": {
+                      "type": "boolean",
+                      "description": "一覧のページと別のホストの記事か（www. の有無は同じとみなす）"
+                    }
+                  },
+                  "required": [
+                    "url",
+                    "title",
+                    "publishedAt",
+                    "otherHost"
+                  ]
+                },
+                "description": "ページの上から順の記事"
+              }
+            },
+            "required": [
+              "url",
+              "title",
+              "articles"
+            ],
+            "description": "kind が page のとき、一覧のページで見つかる記事"
+          }
+        },
+        "required": [
+          "kind",
+          "feed",
+          "page"
+        ]
+      },
       "UpdateFeedRequest": {
         "type": "object",
         "properties": {
@@ -3984,6 +4086,65 @@
           },
           "422": {
             "description": "取得できなかった",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/feeds/preview": {
+      "get": {
+        "summary": "購読する前に、URL を購読したときに入るものを調べる",
+        "description": "購読はしない。URL からふつうのフィードが見つかればそれを返す（kind: feed）。\n見つからなければ、そのページを記事の一覧のページとして読み、見つけた記事を返す（kind: page）。\n一覧のページの取得は、robots.txt と同じホストへの順番を守る。\n記事が見つからなければ 422（no_articles）、robots.txt で許されていなければ 422（robots_disallowed）、\n取れなければ 422（fetch_failed）を返す。同時に進めるプレビューが多いときは、取りにいかずに 503（preview_busy）を返す。",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "maxLength": 2048
+            },
+            "required": true,
+            "name": "url",
+            "in": "query"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "購読したときに入るもの",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SubscriptionPreview"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "URL が正しくない、または取得が許されていない",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "記事が見つからない（no_articles）、robots.txt で許されていない（robots_disallowed）、取れない（fetch_failed）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "同時に進めるプレビューが多い（preview_busy）。あとで試せる",
             "content": {
               "application/json": {
                 "schema": {

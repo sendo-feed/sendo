@@ -574,3 +574,78 @@ impl Task for EmbedTextTask {
 pub fn embed_text(text: String) -> AsyncTask<EmbedTextTask> {
     AsyncTask::new(EmbedTextTask { text })
 }
+
+/// 一覧のページで見つけた記事のカード（docs/decisions/page-feed-discovery.md の 3）
+#[napi(object)]
+pub struct PageCard {
+    pub url: String,
+    pub title: String,
+    /// カードの日付（UNIX 時刻のミリ秒）。日付だけならその日の 0 時（UTC）
+    pub published_at: Option<f64>,
+}
+
+#[napi(object)]
+pub struct PageCards {
+    pub cards: Vec<PageCard>,
+    /// 200 枚の上限に届いたか（ちょうど 200 枚も含む）
+    pub truncated: bool,
+    /// 一覧のページの名前（`<title>`、なければ `og:site_name`）
+    pub page_title: Option<String>,
+    /// 要素の入れ子が深すぎて、読まなかったか
+    pub too_deep: bool,
+}
+
+pub struct FindCardsTask {
+    bytes: Vec<u8>,
+    content_type: Option<String>,
+    url: String,
+}
+
+impl Task for FindCardsTask {
+    type Output = sendo_page_feed::Cards;
+    type JsValue = PageCards;
+
+    /// スレッドプールの上で動く
+    fn compute(&mut self) -> Result<Self::Output> {
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            sendo_page_feed::find_cards(&self.bytes, self.content_type.as_deref(), &self.url)
+        }));
+        match result {
+            Ok(Ok(cards)) => Ok(cards),
+            Ok(Err(error)) => Err(Error::new(Status::InvalidArg, error.to_string())),
+            Err(_) => Err(Error::new(Status::GenericFailure, "finding cards panicked")),
+        }
+    }
+
+    fn resolve(&mut self, _env: Env, output: Self::Output) -> Result<Self::JsValue> {
+        Ok(PageCards {
+            cards: output
+                .cards
+                .into_iter()
+                .map(|card| PageCard {
+                    url: card.url,
+                    title: card.title,
+                    // ミリ秒の UNIX 時刻は、2^53 より十分小さいので、数として正確に表せる
+                    published_at: card.published_at_ms.map(|ms| ms as f64),
+                })
+                .collect(),
+            truncated: output.truncated,
+            page_title: output.page_title,
+            too_deep: output.too_deep,
+        })
+    }
+}
+
+/// 記事の一覧のページのバイト列から、記事のカードを見つける（docs/decisions/page-feed-discovery.md の 3、13）
+#[napi]
+pub fn find_page_cards(
+    bytes: Uint8Array,
+    content_type: Option<String>,
+    url: String,
+) -> AsyncTask<FindCardsTask> {
+    AsyncTask::new(FindCardsTask {
+        bytes: bytes.to_vec(),
+        content_type,
+        url,
+    })
+}

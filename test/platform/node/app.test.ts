@@ -11,6 +11,7 @@ import { createSqliteJobQueue, type SqliteJobQueue } from "../../../src/platform
 import {
   createLanguageDetector,
   createPageContentExtractor,
+  createPageFeedReader,
   loadNativeModule,
 } from "../../../src/platform/node/native";
 import { createTokenForEmail, normalizeTokenRequest } from "../../../src/platform/node/token";
@@ -105,6 +106,7 @@ describe("本番の組み立てでアプリを動かす", () => {
       jobs,
       fetch: fakeFetch,
       pageContent: createPageContentExtractor(loadNativeModule(NATIVE_MODULE)),
+      pageFeed: createPageFeedReader(loadNativeModule(NATIVE_MODULE)),
       languageDetection: createLanguageDetector(loadNativeModule(NATIVE_MODULE)),
       articleAnalysis: unusedNative.articleAnalysis,
     });
