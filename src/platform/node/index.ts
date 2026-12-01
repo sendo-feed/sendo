@@ -4,6 +4,7 @@
  */
 import path from "node:path";
 import type { Database } from "../../db";
+import { countingFetch, createExternalCallCounter } from "../../system-status/external-calls";
 import { createClaudeTranslator } from "../../translation/claude";
 import type {
   ArticleAnalyzer,
@@ -101,12 +102,22 @@ export function createNodePlatform(input: {
   const push = readPushConfig(settings);
   const now = () => new Date();
   const startedAt = now();
+  const externalCalls = createExternalCallCounter();
   return {
     ...(discord && {
-      discord: { ...discord, botFetch: createDiscordBotFetch(fetch, discord.botToken) },
+      discord: {
+        ...discord,
+        botFetch: createDiscordBotFetch(fetch, discord.botToken, Date.now, externalCalls),
+      },
     }),
     ...(push && { push }),
-    ...(translation && { translator: createClaudeTranslator({ ...translation, fetch, now }) }),
+    ...(translation && {
+      translator: createClaudeTranslator({
+        ...translation,
+        fetch: countingFetch(fetch, externalCalls, "claude-api"),
+        now,
+      }),
+    }),
     pageContent: input.pageContent,
     languageDetection: input.languageDetection,
     articleAnalysis: input.articleAnalysis,
@@ -123,6 +134,7 @@ export function createNodePlatform(input: {
     auth: readAuthConfig(settings),
     configValues: input.configValues,
     startedAt,
+    externalCalls,
     memory() {
       const usage = process.memoryUsage();
       return { rssBytes: usage.rss, heapUsedBytes: usage.heapUsed };

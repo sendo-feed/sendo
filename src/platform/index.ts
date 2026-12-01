@@ -12,6 +12,7 @@ import type { ArticleCursor, ArticleListInput, InboxArticle } from "../db/inbox"
 import type { SessionIdentity } from "../db/sessions";
 import type { Job } from "../jobs/job";
 import type { SyncNotifier } from "../lib/sync-notify";
+import type { ExternalCallCounter } from "../system-status/external-calls";
 import type { TranslationEffort } from "./config";
 import type { ConfigValues } from "./config-values";
 
@@ -445,6 +446,11 @@ export interface Platform {
    * （docs/decisions/system-status.md の 2）
    */
   startedAt: Date;
+  /**
+   * 外のサービス（Claude API、Discord の REST API、プッシュサービス）への要求と失敗の数。プロセスのメモリに持ち、
+   * 標本が使う（docs/decisions/system-status.md の 12 の external-service）
+   */
+  externalCalls: ExternalCallCounter;
   /** 記事を訳す。API キーがなければない（docs/decisions/translation.md の 15） */
   translator?: Translator;
 }

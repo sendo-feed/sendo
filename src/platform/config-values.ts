@@ -14,6 +14,7 @@
 
 /** 値の単位。名前の最後の単位（_MINUTES など）と合わせる */
 export type ConfigValueUnit =
+  | "seconds"
   | "minutes"
   | "days"
   | "mib"
@@ -415,7 +416,7 @@ export const CONFIG_VALUES = {
     reason:
       "1 回だけの critical は、区切りの直前に入った待ちのように、次の標本で片付くことがある。3 回なら、危険になってから 20〜30 分で知らせ、一時の詰まりでは鳴らない",
     whenToChange:
-      "一時の詰まりで鳴りすぎるときは増やす。早く気づきたいときは減らす（1 なら、最初の critical の標本で知らせる）。最大の 144 回は 1 日分の標本",
+      "一時の詰まりで鳴りすぎるときは増やす。早く気づきたいときは減らす（1 なら、最初の critical の標本で知らせる）。最大の 144 回は 1 日分の標本。7 以上にすると、直近 60 分で数える健全性の指標（諦めた仕事、途中で落ちた仕事）は、1 回の失敗ではふつう知らせなくなる",
   },
   healthAlertRepeatMinutes: {
     env: "HEALTH_ALERT_REPEAT_MINUTES",
@@ -430,6 +431,61 @@ export const CONFIG_VALUES = {
       "1 日に 4 回までにし、見落としても半日のうちに目に入る。同じ tag で置き換えるので、通知センターには並ばない",
     whenToChange:
       "うるさいときは延ばす（最大の 7 日なら、ほぼ始めの 1 通だけ）。早く思い出したいときは縮める（最小の 60 分）",
+  },
+  jobQueueDelayMinutes: {
+    env: "JOB_QUEUE_DELAY_MINUTES",
+    default: 30,
+    min: 5,
+    max: 10080,
+    unit: "minutes",
+    decision: { file: "system-status.md", item: "12" },
+    summary:
+      "ジョブの表の遅れ（job-queue-delay）を危険とする長さ。取り出したことのない、時期の来た仕事のいちばん古いもの（取得に失敗した Discord の購読の、待機の行を除く）が、これを超えて待ったら critical。仕事の種類ごとに見る",
+    reason:
+      "仕事はふつう時期が来てから数秒で動く。多くのフィードを一度に購読した直後の、ページの本文の抽出の山のような一時の待ちは、たいてい 30 分で片付く",
+    whenToChange:
+      "遅いサーバーや、一度に多くの仕事を積む使い方で、正常なのに鳴るときは延ばす。早く気づきたいときは縮める",
+  },
+  jobGaveUpCriticalCount: {
+    env: "JOB_GAVE_UP_CRITICAL_COUNT",
+    default: 3,
+    min: 1,
+    max: 1000,
+    unit: "count",
+    decision: { file: "system-status.md", item: "12" },
+    summary:
+      "諦めた仕事（job-gave-up）を危険とする数。直近 60 分に、同じ種類の仕事を諦めた数（途中で落ちて消したものと、Web Push を送る仕事を除く）がこれ以上なら critical。1 件以上は warning",
+    reason:
+      "1 件は外のつまずき（翻訳の API の混み合いが続いたなど）でも起きるので注意にとどめ、1 時間に 3 件なら同じ原因が続いている",
+    whenToChange:
+      "外のサービスが不安定で、正常なのに鳴るときは増やす。諦めた仕事を 1 件でも知らせてほしいときは 1 にする",
+  },
+  memoryRssCriticalMib: {
+    env: "MEMORY_RSS_CRITICAL_MIB",
+    default: 1536,
+    min: 1280,
+    max: 1048576,
+    unit: "mib",
+    decision: { file: "system-status.md", item: "12" },
+    summary: "メモリ（memory）を危険とする RSS。これを超えたら critical",
+    reason:
+      "計測では、sendo はふだん約 870MiB〜1.2GiB を使う（container.md の 2）。その最大に余裕を足し、2GB のサーバーで OS と reader のコンテナの分を残せる量",
+    whenToChange:
+      "メモリの大きいサーバーで、余裕があるときは増やす。ほかのコンテナを多く並べて、早く気づきたいときは減らす（ふだんの量より小さくすると、いつも危険になる）",
+  },
+  articleIntakeStallMinutes: {
+    env: "ARTICLE_INTAKE_STALL_MINUTES",
+    default: 720,
+    min: 60,
+    max: 43200,
+    unit: "minutes",
+    decision: { file: "system-status.md", item: "12" },
+    summary:
+      "記事の取り込み（article-intake）を危険とする長さ。購読中のフィードがあるのに、最後に記事を取り込んでからこれを超えたら critical",
+    reason:
+      "数十のフィードを購読していれば、夜の静かな時間をまたいでも 12 時間記事が入らないことはなく、その日のうちに気づける",
+    whenToChange:
+      "購読が少ないか、更新のまれなフィードだけを購読していて、正常なのに鳴るときは延ばす。多くのフィードを購読していて、早く気づきたいときは縮める",
   },
   tagJudgePerJobCount: {
     env: "TAG_JUDGE_PER_JOB_COUNT",
@@ -478,6 +534,19 @@ export const CONFIG_VALUES = {
       "ベル 100 個 × 8 語の文字列の検索を、1 回の取得の仕事の中で短く終える。1 回の取得で 50 件を超える新しい記事は少ない",
     whenToChange:
       "一度に多くの記事を出すフィードで、通知が届かない記事が出るときは増やす。取得の仕事が遅れるときは減らす",
+  },
+  activityMinViewSeconds: {
+    env: "ACTIVITY_MIN_VIEW_SECONDS",
+    default: 3,
+    min: 0,
+    max: 60,
+    unit: "seconds",
+    decision: { file: "activity.md", item: "2" },
+    summary: "記事の閲覧を記録する、読んでいた時間の下限（これより短い閲覧は記録しない）",
+    reason:
+      "j/k で送っただけの記事を残さず、見出しを流し見るより長く、短い記事でも読めば超える長さ",
+    whenToChange:
+      "記事を開いてすぐ閉じる閲覧まで残したいときは縮める（0 なら捨てない）。流し読みが記録に混ざるときは延ばす",
   },
   jobRunRetentionDays: {
     env: "JOB_RUN_RETENTION_DAYS",
@@ -958,6 +1027,36 @@ export const FIXED_VALUES = {
     unit: "seconds",
     decision: { file: "system-status.md", item: "6" },
   },
+  /** 諦めた仕事・途中で落ちた仕事・取得の失敗の割合を数える長さ */
+  healthWindowMinutes: {
+    value: 60,
+    unit: "minutes",
+    decision: { file: "system-status.md", item: "12" },
+  },
+  /** 最後の標本からこの長さを超えたら、標本の止まりを critical とする（標本 2 回分） */
+  samplingStallMinutes: {
+    value: 20,
+    unit: "minutes",
+    decision: { file: "system-status.md", item: "13" },
+  },
+  /** 取得の失敗の割合を判定する、直近に試したフィードの最小の数（これ未満は分からない） */
+  feedFailureLowestCount: {
+    value: 10,
+    unit: "count",
+    decision: { file: "system-status.md", item: "12" },
+  },
+  /** 取得の失敗の割合がこれ以上なら warning */
+  feedFailureWarningRatio: {
+    value: 0.25,
+    unit: "ratio",
+    decision: { file: "system-status.md", item: "12" },
+  },
+  /** 取得の失敗の割合がこれ以上なら critical */
+  feedFailureCriticalRatio: {
+    value: 0.5,
+    unit: "ratio",
+    decision: { file: "system-status.md", item: "12" },
+  },
   // 記事の翻訳（docs/decisions/translation.md）
   /** 取り込んでから、ページの本文の判定を待つ長さ */
   translationDecideWaitMinutes: {
@@ -1102,9 +1201,10 @@ export const FIXED_VALUES = {
     unit: "days",
     decision: { file: "saved.md", item: "5" },
   },
-  // 記事を開いた履歴（docs/decisions/activity.md）
-  activityBatchCount: { value: 50, unit: "count", decision: { file: "activity.md", item: "1" } },
-  activityRetentionDays: { value: 90, unit: "days", decision: { file: "activity.md", item: "3" } },
+  // 記事の閲覧の記録（docs/decisions/activity.md）
+  activityBatchCount: { value: 50, unit: "count", decision: { file: "activity.md", item: "6" } },
+  activityRetentionDays: { value: 90, unit: "days", decision: { file: "activity.md", item: "6" } },
+  /** 先の時刻を受ける幅。読んでいた時間を切り詰めるときも同じ */
   activityFutureOffsetMinutes: {
     value: 5,
     unit: "minutes",
@@ -1113,7 +1213,32 @@ export const FIXED_VALUES = {
   activityPerUserCount: {
     value: 20000,
     unit: "count",
-    decision: { file: "activity.md", item: "3" },
+    decision: { file: "activity.md", item: "6" },
+  },
+  activityLinkUrlChars: {
+    value: 2048,
+    unit: "chars",
+    decision: { file: "activity.md", item: "5" },
+  },
+  activitySummaryDefaultItemsCount: {
+    value: 20,
+    unit: "count",
+    decision: { file: "activity.md", item: "8" },
+  },
+  activitySummaryItemsCount: {
+    value: 100,
+    unit: "count",
+    decision: { file: "activity.md", item: "8" },
+  },
+  activitySummaryWorkspacesCount: {
+    value: 100,
+    unit: "count",
+    decision: { file: "activity.md", item: "8" },
+  },
+  activitySummaryWorkspaceIdChars: {
+    value: 64,
+    unit: "chars",
+    decision: { file: "activity.md", item: "8" },
   },
   // ワークスペース（docs/decisions/workspaces.md）
   workspaceNameChars: { value: 200, unit: "chars", decision: { file: "workspaces.md", item: "4" } },

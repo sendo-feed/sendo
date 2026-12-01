@@ -5,8 +5,10 @@
  */
 import { type SQL, sql } from "drizzle-orm";
 import type { HeavyRead } from "../platform";
+import type { ExternalCallCounts } from "../system-status/external-calls";
 import { type Database, getRow } from ".";
 import type { BacklogState, SampledBacklog } from "./backlogs";
+import { discordDueAt } from "./discord";
 import type { JobRunResult } from "./schema";
 
 /** 実行の記録の 1 行 */
@@ -198,6 +200,95 @@ export async function summarizeJobRuns(
   }));
 }
 
+/** 直近に諦めた仕事の、種類ごとの数（決定の 3。健全性の指標の job-gave-up と job-lease-expired が使う） */
+export interface GaveUpRunCounts {
+  type: string;
+  /** 結果が gave_up で、失敗の種類が lease_expired でないもの（invalid_job を含む） */
+  gaveUp: number;
+  /** 結果が gave_up で、失敗の種類が lease_expired のもの */
+  leaseExpired: number;
+}
+
+/**
+ * (until − windowMs, until] に終えた実行の記録のうち、結果が gave_up のものを、種類ごとに、失敗の種類が
+ * lease_expired かどうかで分けて数える。数が 0 の種類は返さない。(result, finished_at) の索引で読み、重い
+ * 読み取りで流す（決定の 3、6）
+ */
+export async function countGaveUpJobRuns(
+  heavyRead: HeavyRead,
+  input: { until: Date; windowMs: number },
+): Promise<GaveUpRunCounts[]> {
+  const rows = await heavyRead.all<{ type: string; gave_up: number; lease_expired: number }>(sql`
+    select type,
+      sum(coalesce(error_kind, '') != 'lease_expired') as gave_up,
+      sum(coalesce(error_kind, '') = 'lease_expired') as lease_expired
+    from job_runs
+    where result = 'gave_up'
+      and finished_at > ${input.until.getTime() - input.windowMs}
+      and finished_at <= ${input.until.getTime()}
+    group by type
+    order by type
+  `);
+  return rows.map((row) => ({
+    type: row.type,
+    gaveUp: row.gave_up,
+    leaseExpired: row.lease_expired,
+  }));
+}
+
+/**
+ * 記事の取り込みと、フィードの取得の結果（決定の 3。健全性の指標の article-intake と feed-fetch-failure が使う）。
+ * 数と時刻だけで、どのフィードかは持たない（決定の 6）
+ */
+export interface FeedActivity {
+  /** 最後に記事を取り込んだ時刻（記事の行の取り込み時刻のいちばん新しいもの）。記事がなければ null */
+  lastArticleAt: Date | null;
+  /** 購読中のフィード（消した印のない購読が 1 つ以上あるフィード）の数 */
+  subscribedFeeds: number;
+  /** 購読中のフィードのうち、窓の中に取得を試したものの数 */
+  fetchAttempted: number;
+  /** そのうち、最後の試行が失敗したもの（429 を受けた回は失敗に数えない）の数 */
+  fetchFailed: number;
+}
+
+/**
+ * 記事の取り込みとフィードの取得の結果を数える。取得を試した時刻が (until − windowMs, until] のフィードを、
+ * 試したものとして数える。失敗は、最後の試行の理由のコードが残っているもの（成功すると消える。429 の
+ * rate_limited は jobs.md の 9 と同じく失敗に数えない）。重い読み取りで流す（決定の 3、6）
+ */
+export async function readFeedActivity(
+  heavyRead: HeavyRead,
+  input: { until: Date; windowMs: number },
+): Promise<FeedActivity> {
+  const [articles] = await heavyRead.all<{ last_article_at: number | null }>(sql`
+    select max(created_at) as last_article_at from articles
+  `);
+  const [fetches] = await heavyRead.all<{
+    subscribed: number | null;
+    attempted: number | null;
+    failed: number | null;
+  }>(sql`
+    select
+      count(*) as subscribed,
+      sum(f.last_fetched_at > ${input.until.getTime() - input.windowMs}
+        and f.last_fetched_at <= ${input.until.getTime()}) as attempted,
+      sum(f.last_fetched_at > ${input.until.getTime() - input.windowMs}
+        and f.last_fetched_at <= ${input.until.getTime()}
+        and f.last_error_code is not null and f.last_error_code != 'rate_limited') as failed
+    from feeds f
+    where exists (select 1 from subscriptions s where s.feed_id = f.id and s.deleted_at is null)
+  `);
+  return {
+    lastArticleAt:
+      articles?.last_article_at === null || articles?.last_article_at === undefined
+        ? null
+        : new Date(articles.last_article_at),
+    subscribedFeeds: fetches?.subscribed ?? 0,
+    fetchAttempted: fetches?.attempted ?? 0,
+    fetchFailed: fetches?.failed ?? 0,
+  };
+}
+
 /** ジョブの表の、種類ごとの数（決定の 3） */
 export interface JobQueueTypeCounts {
   /** 仕事の種類。中身の読めない行は invalid */
@@ -206,6 +297,12 @@ export interface JobQueueTypeCounts {
   unclaimedDue: number;
   /** そのいちばん古い時期 */
   oldestUnclaimedDueAt: Date | null;
+  /**
+   * そのうち、Discord の待機の行（取得に失敗した Discord の購読のフィードの、次に取りにいってよい時刻がまだ
+   * 来ていないために取り出さない行）を除いたもののいちばん古い時期（決定の 3。健全性の指標の
+   * job-queue-delay が使う）。前の版の sendo が取った標本の行は持たない（null）
+   */
+  oldestRunnableDueAt: Date | null;
   /** 取り出したことのない行のうち、時期の来ていないもの（時刻を指定して積んだ仕事） */
   unclaimedScheduled: number;
   /** 一度取り出した行のうち、時期の来ていないもの（借りの途中か、やり直しを待つもの） */
@@ -227,6 +324,7 @@ export async function countJobQueue(
     type: string;
     unclaimed_due: number;
     oldest_unclaimed_due_at: number | null;
+    oldest_runnable_due_at: number | null;
     unclaimed_scheduled: number;
     claimed_pending: number;
     claimed_due: number;
@@ -239,6 +337,11 @@ export async function countJobQueue(
       ) as type,
       sum(attempts = 0 and run_at <= ${at}) as unclaimed_due,
       min(case when attempts = 0 and run_at <= ${at} then run_at end) as oldest_unclaimed_due_at,
+      min(case when attempts = 0 and run_at <= ${at} and not exists (
+        select 1 from feeds
+        where feeds.id = job_queue.discord_feed_id and feeds.discord_connection_id is not null
+          and feeds.last_error_code is not null and ${discordDueAt} > ${at}
+      ) then run_at end) as oldest_runnable_due_at,
       sum(attempts = 0 and run_at > ${at}) as unclaimed_scheduled,
       sum(attempts > 0 and run_at > ${at}) as claimed_pending,
       sum(attempts > 0 and run_at <= ${at}) as claimed_due
@@ -251,6 +354,8 @@ export async function countJobQueue(
     unclaimedDue: row.unclaimed_due,
     oldestUnclaimedDueAt:
       row.oldest_unclaimed_due_at === null ? null : new Date(row.oldest_unclaimed_due_at),
+    oldestRunnableDueAt:
+      row.oldest_runnable_due_at === null ? null : new Date(row.oldest_runnable_due_at),
     unclaimedScheduled: row.unclaimed_scheduled,
     claimedPending: row.claimed_pending,
     claimedDue: row.claimed_due,
@@ -275,6 +380,14 @@ export interface SystemSample {
   jobQueue: JobQueueTypeCounts[];
   storageUsedBytes: number;
   storageLimitBytes: number;
+  /** 使用量の集計が終わったか。前の版の sendo が取った行は null */
+  storageMeasured: boolean | null;
+  /** 直近 60 分に諦めた仕事の、種類ごとの数。前の版の sendo が取った行は null */
+  gaveUpRuns: GaveUpRunCounts[] | null;
+  /** 記事の取り込みと、直近 60 分のフィードの取得の結果。前の版の sendo が取った行は null */
+  feedActivity: FeedActivity | null;
+  /** 前に取った標本のあとからの、外のサービスへの要求と失敗の数。前の版の sendo が取った行は null */
+  externalCalls: ExternalCallCounts[] | null;
   databaseBytes: number;
   rssBytes: number;
   heapUsedBytes: number;
@@ -284,10 +397,18 @@ export interface SystemSample {
 export async function insertSystemSample(db: Database, sample: SystemSample): Promise<boolean> {
   const rows = await db.all<{ takenAt: number }>(sql`
     insert into system_samples (taken_at, backlogs, job_queue, storage_used_bytes, storage_limit_bytes,
-      database_bytes, rss_bytes, heap_used_bytes)
+      storage_measured, gave_up_runs, last_article_at, subscribed_feeds, fetch_attempted, fetch_failed,
+      external_calls, database_bytes, rss_bytes, heap_used_bytes)
     values (${sample.takenAt.getTime()}, ${JSON.stringify(sample.backlogs.map(backlogToJson))},
       ${JSON.stringify(sample.jobQueue.map(jobQueueToJson))}, ${sample.storageUsedBytes},
-      ${sample.storageLimitBytes}, ${sample.databaseBytes}, ${sample.rssBytes}, ${sample.heapUsedBytes})
+      ${sample.storageLimitBytes},
+      ${sample.storageMeasured === null ? null : sample.storageMeasured ? 1 : 0},
+      ${sample.gaveUpRuns === null ? null : JSON.stringify(sample.gaveUpRuns)},
+      ${sample.feedActivity?.lastArticleAt?.getTime() ?? null},
+      ${sample.feedActivity?.subscribedFeeds ?? null}, ${sample.feedActivity?.fetchAttempted ?? null},
+      ${sample.feedActivity?.fetchFailed ?? null},
+      ${sample.externalCalls === null ? null : JSON.stringify(sample.externalCalls)},
+      ${sample.databaseBytes}, ${sample.rssBytes}, ${sample.heapUsedBytes})
     on conflict (taken_at) do nothing
     returning taken_at as takenAt
   `);
@@ -334,12 +455,20 @@ export async function listSystemSamples(
     job_queue: string;
     storage_used_bytes: number;
     storage_limit_bytes: number;
+    storage_measured: number | null;
+    gave_up_runs: string | null;
+    last_article_at: number | null;
+    subscribed_feeds: number | null;
+    fetch_attempted: number | null;
+    fetch_failed: number | null;
+    external_calls: string | null;
     database_bytes: number;
     rss_bytes: number;
     heap_used_bytes: number;
   }>(sql`
-    select taken_at, backlogs, job_queue, storage_used_bytes, storage_limit_bytes, database_bytes,
-      rss_bytes, heap_used_bytes
+    select taken_at, backlogs, job_queue, storage_used_bytes, storage_limit_bytes, storage_measured,
+      gave_up_runs, last_article_at, subscribed_feeds, fetch_attempted, fetch_failed, external_calls,
+      database_bytes, rss_bytes, heap_used_bytes
     from system_samples
     where taken_at in (
       select min(taken_at) from system_samples
@@ -355,6 +484,21 @@ export async function listSystemSamples(
     jobQueue: (JSON.parse(row.job_queue) as JobQueueJson[]).map(jobQueueFromJson),
     storageUsedBytes: row.storage_used_bytes,
     storageLimitBytes: row.storage_limit_bytes,
+    storageMeasured: row.storage_measured === null ? null : row.storage_measured !== 0,
+    gaveUpRuns:
+      row.gave_up_runs === null ? null : (JSON.parse(row.gave_up_runs) as GaveUpRunCounts[]),
+    // 取得の数のない行は、前の版の sendo が取った行（記事がないときは、取り込みの時刻だけが null）
+    feedActivity:
+      row.subscribed_feeds === null || row.fetch_attempted === null || row.fetch_failed === null
+        ? null
+        : {
+            lastArticleAt: row.last_article_at === null ? null : new Date(row.last_article_at),
+            subscribedFeeds: row.subscribed_feeds,
+            fetchAttempted: row.fetch_attempted,
+            fetchFailed: row.fetch_failed,
+          },
+    externalCalls:
+      row.external_calls === null ? null : (JSON.parse(row.external_calls) as ExternalCallCounts[]),
     databaseBytes: row.database_bytes,
     rssBytes: row.rss_bytes,
     heapUsedBytes: row.heap_used_bytes,
@@ -378,8 +522,10 @@ type BacklogJson = Omit<
   delayAfterMinutes?: number | null;
   state?: BacklogState | null;
 };
-type JobQueueJson = Omit<JobQueueTypeCounts, "oldestUnclaimedDueAt"> & {
+type JobQueueJson = Omit<JobQueueTypeCounts, "oldestUnclaimedDueAt" | "oldestRunnableDueAt"> & {
   oldestUnclaimedDueAt: number | null;
+  // 前の版の sendo が取った行にはない
+  oldestRunnableDueAt?: number | null;
 };
 
 /** 標本に残す項目だけを書く（今の状態の値は、標本に残さない項目も持つ） */
@@ -412,7 +558,11 @@ function backlogFromJson(row: BacklogJson): SampledBacklog {
 }
 
 function jobQueueToJson(row: JobQueueTypeCounts): JobQueueJson {
-  return { ...row, oldestUnclaimedDueAt: row.oldestUnclaimedDueAt?.getTime() ?? null };
+  return {
+    ...row,
+    oldestUnclaimedDueAt: row.oldestUnclaimedDueAt?.getTime() ?? null,
+    oldestRunnableDueAt: row.oldestRunnableDueAt?.getTime() ?? null,
+  };
 }
 
 function jobQueueFromJson(row: JobQueueJson): JobQueueTypeCounts {
@@ -420,5 +570,9 @@ function jobQueueFromJson(row: JobQueueJson): JobQueueTypeCounts {
     ...row,
     oldestUnclaimedDueAt:
       row.oldestUnclaimedDueAt === null ? null : new Date(row.oldestUnclaimedDueAt),
+    oldestRunnableDueAt:
+      row.oldestRunnableDueAt === null || row.oldestRunnableDueAt === undefined
+        ? null
+        : new Date(row.oldestRunnableDueAt),
   };
 }

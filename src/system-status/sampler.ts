@@ -12,7 +12,7 @@ import { loggableError } from "../lib/log-error";
 import type { Platform } from "../platform";
 import { alertHealth } from "./alerts";
 import { collectHeavyStatus } from "./collect";
-import { HEALTH_METRICS, type HealthMetric, judgeHealth } from "./health";
+import { HEALTH_METRICS, type HealthMetric, judgeHealth, SAMPLING_STALL } from "./health";
 
 export type SamplerPlatform = Pick<
   Platform,
@@ -25,6 +25,7 @@ export type SamplerPlatform = Pick<
   | "configValues"
   | "startedAt"
   | "translator"
+  | "externalCalls"
   | "jobs"
   | "push"
   | "auth"
@@ -33,6 +34,11 @@ export type SamplerPlatform = Pick<
 export interface SystemSampler {
   /** 標本を取り始める。終わりは待たない */
   take(scheduledTime: Date): void;
+  /**
+   * このプロセスで行を入れた標本のうち、boundary より前の区切りの時刻のいちばん新しいもの。なければ null。
+   * 見張り（watchdog.ts）が、その区切りの標本を数えずに測るのに使う（決定の 13）
+   */
+  lastTakenBefore(boundary: Date): Date | null;
   /** 新しく取るのをやめ、走っている標本の終わりを待つ（DB を閉じる前に呼ぶ） */
   stop(): Promise<void>;
 }
@@ -40,6 +46,8 @@ export interface SystemSampler {
 export interface SamplerOptions {
   /** 判定する健全性の指標（既定は HEALTH_METRICS） */
   metrics?: readonly HealthMetric[];
+  /** 標本の行を入れた直後に呼ぶ（見張りが最後に取った標本の時刻を知るため。決定の 13） */
+  onInserted?: (scheduledTime: Date) => void;
 }
 
 /**
@@ -54,12 +62,18 @@ export async function takeSystemSample(
   const heavy = await collectHeavyStatus(platform);
   const usage = await readStorageUsage(platform.db);
   const memory = platform.memory();
+  // 前に取った標本のあとからの、外のサービスへの要求と失敗の数。行を入れたら、その分を引く
+  const externalCalls = platform.externalCalls.snapshot();
   const inserted = await insertSystemSample(platform.db, {
     takenAt: scheduledTime,
     backlogs: heavy.backlogs,
     jobQueue: heavy.jobQueue,
     storageUsedBytes: usage.bytes,
     storageLimitBytes: usage.limitBytes,
+    storageMeasured: usage.unmeasured === 0,
+    gaveUpRuns: heavy.gaveUpRuns,
+    feedActivity: heavy.feedActivity,
+    externalCalls,
     databaseBytes: heavy.databaseBytes,
     rssBytes: memory.rssBytes,
     heapUsedBytes: memory.heapUsedBytes,
@@ -67,15 +81,34 @@ export async function takeSystemSample(
   // 同じ時刻の標本の行がもうあれば、その行の値で記録してある（決定の 9。入れてから記録する前に落ちた回は
   // 数えない）。集め直した値では記録しない
   if (!inserted) return false;
+  options.onInserted?.(scheduledTime);
+  platform.externalCalls.subtract(externalCalls);
   try {
     const judgements = judgeHealth(options.metrics ?? HEALTH_METRICS, {
       at: heavy.at,
       backlogs: heavy.backlogs,
+      jobQueue: heavy.jobQueue,
+      gaveUpRuns: heavy.gaveUpRuns,
+      feedActivity: heavy.feedActivity,
+      externalCalls,
+      storage: {
+        usedBytes: usage.bytes,
+        limitBytes: usage.limitBytes,
+        measured: usage.unmeasured === 0,
+      },
+      rssBytes: memory.rssBytes,
+      configValues: platform.configValues,
     });
-    const { resolved } = await recordHealthJudgements(platform.db, scheduledTime, judgements);
+    const scope = { except: [SAMPLING_STALL] };
+    const { resolved } = await recordHealthJudgements(
+      platform.db,
+      scheduledTime,
+      judgements,
+      scope,
+    );
     // 管理者への知らせ（決定の 11）。失敗しても記録は残し、ログに出す
     try {
-      await alertHealth(platform, scheduledTime, resolved);
+      await alertHealth(platform, scheduledTime, resolved, scope);
     } catch (error) {
       console.warn("could not alert administrators", {
         scheduledTime: scheduledTime.toISOString(),
@@ -97,6 +130,8 @@ export function createSystemSampler(
 ): SystemSampler {
   /** 走っている標本（終わったかはプロセスのメモリに持つ） */
   let running: Promise<void> | undefined;
+  /** 行を入れた標本の区切りの時刻のうち、新しい 2 つ（新しい順） */
+  let taken: Date[] = [];
   let stopped = false;
   return {
     take(scheduledTime) {
@@ -107,7 +142,12 @@ export function createSystemSampler(
         });
         return;
       }
-      running = takeSystemSample(platform, scheduledTime, options)
+      // 行を入れた直後に時刻を持つ（記録と知らせの終わりを待たない。決定の 13）
+      const onInserted = (at: Date) => {
+        taken = [at, ...taken].sort((a, b) => b.getTime() - a.getTime()).slice(0, 2);
+        options.onInserted?.(at);
+      };
+      running = takeSystemSample(platform, scheduledTime, { ...options, onInserted })
         .then(() => undefined)
         .catch((error) => {
           console.warn("could not take a system sample", {
@@ -118,6 +158,9 @@ export function createSystemSampler(
         .finally(() => {
           running = undefined;
         });
+    },
+    lastTakenBefore(boundary) {
+      return taken.find((at) => at.getTime() < boundary.getTime()) ?? null;
     },
     async stop() {
       stopped = true;

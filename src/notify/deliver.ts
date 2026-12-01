@@ -3,6 +3,7 @@ import { parseRetryAfter } from "../fetcher/fetch-feed";
 import { toFetchableUrl, UrlNotAllowedError } from "../fetcher/url-guard";
 import type { Platform } from "../platform";
 import { FIXED_VALUES } from "../platform/config-values";
+import { NO_RESPONSE, recordSafely } from "../system-status/external-calls";
 import { discardRefusedVapidToken, vapidAuthorization } from "./vapid";
 import { encryptPushMessage } from "./web-push";
 
@@ -32,7 +33,7 @@ const MAX_RETRY_AFTER_MS = FIXED_VALUES.pushRetryAfterSeconds.value * 1000;
  * エンドポイントと鍵は秘密なので、ログに出さない
  */
 export async function deliverPush(
-  platform: Pick<Platform, "db" | "fetch" | "now"> & {
+  platform: Pick<Platform, "db" | "fetch" | "now" | "externalCalls"> & {
     push: NonNullable<Platform["push"]>;
   },
   input: {
@@ -80,10 +81,24 @@ export async function deliverPush(
       await deletePushRegistrationById(db, input.registrationId);
       return;
     }
+    // 応答がない（つながらない、時間切れ）。外のサービスの失敗として数える（docs/decisions/system-status.md の 12）
+    recordSafely(platform.externalCalls, "web-push", {
+      failed: true,
+      kind: NO_RESPONSE,
+      registrationId: input.registrationId,
+    });
     throw error;
   }
 
   const { status } = response;
+  // 404 ／ 410 は、端末の登録が切れたことを伝える応答なので、失敗に数えない
+  recordSafely(
+    platform.externalCalls,
+    "web-push",
+    response.ok || status === 404 || status === 410
+      ? { failed: false }
+      : { failed: true, kind: String(status), registrationId: input.registrationId },
+  );
   if (status >= 200 && status < 300) return;
   if (status === 404 || status === 410) {
     await deletePushRegistrationById(db, input.registrationId);

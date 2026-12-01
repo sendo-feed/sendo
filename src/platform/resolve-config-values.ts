@@ -31,6 +31,7 @@ const MAX_ECHOED_LENGTH = 40;
 
 /** ログに出す単位の書き方 */
 const UNIT_LABELS: Record<ConfigValueDefinition["unit"], string> = {
+  seconds: "seconds",
   minutes: "minutes",
   days: "days",
   mib: "MiB",

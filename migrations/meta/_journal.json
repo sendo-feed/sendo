@@ -736,6 +736,48 @@
       "when": 1796090622853,
       "tag": "0104_next_rogue",
       "breakpoints": true
+    },
+    {
+      "idx": 105,
+      "version": "6",
+      "when": 1796098064773,
+      "tag": "0105_loose_frank_castle",
+      "breakpoints": true
+    },
+    {
+      "idx": 106,
+      "version": "6",
+      "when": 1796099252328,
+      "tag": "0106_sharp_gambit",
+      "breakpoints": true
+    },
+    {
+      "idx": 107,
+      "version": "6",
+      "when": 1796100200975,
+      "tag": "0107_plain_santa_claus",
+      "breakpoints": true
+    },
+    {
+      "idx": 108,
+      "version": "6",
+      "when": 1796101471210,
+      "tag": "0108_parallel_mulholland_black",
+      "breakpoints": true
+    },
+    {
+      "idx": 109,
+      "version": "6",
+      "when": 1796102524217,
+      "tag": "0109_milky_virginia_dare",
+      "breakpoints": true
+    },
+    {
+      "idx": 110,
+      "version": "6",
+      "when": 1796103945165,
+      "tag": "0110_concerned_speed_demon",
+      "breakpoints": true
     }
   ]
 }

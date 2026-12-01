@@ -32,6 +32,123 @@
       }
     },
     "schemas": {
+      "ArticleViewEvent": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "閲覧ごとのイベント ID。同じ閲覧を送り直すときも同じ値"
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "article_opened"
+            ]
+          },
+          "articleId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "startedAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "閲覧を始めた時刻"
+          },
+          "activeSeconds": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "読んでいた時間（秒）"
+          },
+          "depth": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 100,
+            "description": "どこまで読んだか（0〜100）"
+          }
+        },
+        "required": [
+          "id",
+          "type",
+          "articleId",
+          "startedAt",
+          "activeSeconds",
+          "depth"
+        ]
+      },
+      "LinkOpenedEvent": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "イベント ID。同じイベント ID がもうあれば何もしない"
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "link_opened"
+            ]
+          },
+          "articleId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "openedAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "開いた時刻"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "original",
+              "body"
+            ],
+            "description": "元の記事を開く操作は original、本文の中のリンクは body"
+          },
+          "url": {
+            "type": "string",
+            "maxLength": 2048,
+            "format": "uri",
+            "description": "開いた先の URL（http ／ https。整えた形で 2,048 文字まで）"
+          }
+        },
+        "required": [
+          "id",
+          "type",
+          "articleId",
+          "openedAt",
+          "kind",
+          "url"
+        ]
+      },
+      "LegacyArticleOpenEvent": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "articleId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "occurredAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "id",
+          "articleId",
+          "occurredAt"
+        ],
+        "description": "前の版の reader が送る形。誤りにせず受けるが、記録しない。新しいクライアントは送らない"
+      },
       "Error": {
         "type": "object",
         "properties": {
@@ -769,6 +886,271 @@
             "description": "true なら訳し直す（Opus）。false か、なければ（本文がなくてもよい）、その場で訳す"
           }
         }
+      },
+      "ActivitySummary": {
+        "type": "object",
+        "properties": {
+          "totals": {
+            "type": "object",
+            "properties": {
+              "views": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "閲覧の数"
+              },
+              "activeSeconds": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "読んでいた時間の合計（秒）"
+              },
+              "articles": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "読んだ記事の数（閲覧かリンクのどちらかがある記事）"
+              },
+              "linkOpens": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "リンクを開いた数"
+              }
+            },
+            "required": [
+              "views",
+              "activeSeconds",
+              "articles",
+              "linkOpens"
+            ]
+          },
+          "workspaces": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "name"
+              ]
+            },
+            "description": "渡したワークスペースのうち本人の有効なものに当たったもの（名前の順）。絞らなかったときは null"
+          },
+          "articles": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "object",
+              "properties": {
+                "article": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "title": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "url": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "title",
+                    "url"
+                  ]
+                },
+                "feed": {
+                  "type": [
+                    "object",
+                    "null"
+                  ],
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "title": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "title"
+                  ]
+                },
+                "views": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "activeSeconds": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "maxDepth": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "minimum": 0,
+                  "maximum": 100,
+                  "description": "どこまで読んだかの最大。リンクだけの記事は null"
+                },
+                "linkOpens": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "firstAt": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "lastAt": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "starred": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ],
+                  "description": "今スターが付いているか。受信箱にもうなければ null"
+                }
+              },
+              "required": [
+                "article",
+                "feed",
+                "views",
+                "activeSeconds",
+                "maxDepth",
+                "linkOpens",
+                "firstAt",
+                "lastAt",
+                "starred"
+              ]
+            },
+            "description": "切り口が article のとき。読んでいた時間の合計の長い順"
+          },
+          "feeds": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "object",
+              "properties": {
+                "feed": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "title": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "title"
+                  ]
+                },
+                "views": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "articles": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "activeSeconds": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "linkOpens": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              },
+              "required": [
+                "feed",
+                "views",
+                "articles",
+                "activeSeconds",
+                "linkOpens"
+              ]
+            },
+            "description": "切り口が feed のとき。読んでいた時間の合計の長い順"
+          },
+          "slots": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "object",
+              "properties": {
+                "weekday": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 7,
+                  "description": "月曜 1〜日曜 7"
+                },
+                "hour": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 23
+                },
+                "views": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "activeSeconds": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              },
+              "required": [
+                "weekday",
+                "hour",
+                "views",
+                "activeSeconds"
+              ]
+            },
+            "description": "切り口が weekday_hour のとき。閲覧のある枠だけを曜日と時の順に"
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "件数を超えた分があった（続きは取れない）"
+          }
+        },
+        "required": [
+          "totals",
+          "workspaces",
+          "articles",
+          "feeds",
+          "slots",
+          "truncated"
+        ]
       },
       "Folder": {
         "type": "object",
@@ -2289,6 +2671,14 @@
             "format": "date-time",
             "description": "取り出したことのない、時期の来た行のうち、いちばん古い時期"
           },
+          "oldestRunnableDueAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "そのうち、Discord の待機の行（取得に失敗した Discord の購読のフィードの、次に取りにいってよい時刻がまだ来ていないために取り出さない行）を除いたもののいちばん古い時期。健全性の指標 job-queue-delay の材料。前の版の sendo が取った標本では null"
+          },
           "unclaimedScheduled": {
             "type": "integer",
             "minimum": 0,
@@ -2309,9 +2699,102 @@
           "type",
           "unclaimedDue",
           "oldestUnclaimedDueAt",
+          "oldestRunnableDueAt",
           "unclaimedScheduled",
           "claimedPending",
           "claimedDue"
+        ]
+      },
+      "AdminGaveUpRuns": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "description": "仕事の種類"
+          },
+          "gaveUp": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "結果が gave_up で、失敗の種類が lease_expired でないもの（invalid_job を含む）の数"
+          },
+          "leaseExpired": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "結果が gave_up で、失敗の種類が lease_expired のものの数"
+          }
+        },
+        "required": [
+          "type",
+          "gaveUp",
+          "leaseExpired"
+        ]
+      },
+      "AdminFeedActivity": {
+        "type": "object",
+        "properties": {
+          "lastArticleAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "最後に記事を取り込んだ時刻。記事がなければ null"
+          },
+          "subscribedFeeds": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "購読中のフィード（消した印のない購読が 1 つ以上あるフィード）の数"
+          },
+          "fetchAttempted": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "購読中のフィードのうち、直近 60 分に取得を試したものの数"
+          },
+          "fetchFailed": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "そのうち、最後の試行が失敗したもの（429 を受けた回は失敗に数えない）の数。どのフィードかは出さない"
+          }
+        },
+        "required": [
+          "lastArticleAt",
+          "subscribedFeeds",
+          "fetchAttempted",
+          "fetchFailed"
+        ],
+        "description": "記事の取り込みと、フィードの取得の結果。健全性の指標 article-intake と feed-fetch-failure の材料"
+      },
+      "AdminExternalCalls": {
+        "type": "object",
+        "properties": {
+          "service": {
+            "type": "string",
+            "description": "外のサービスの名前（claude-api、discord-api、web-push）。増えうる"
+          },
+          "requests": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "要求の数"
+          },
+          "failures": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "description": "失敗の種類（応答の状態コードの文字列か、応答がないことの no_response）ごとの数。送り先とメッセージは出さない"
+          },
+          "failedRegistrations": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "失敗した要求の送り先の登録の数（web-push だけ。ほかは 0）"
+          }
+        },
+        "required": [
+          "service",
+          "requests",
+          "failures",
+          "failedRegistrations"
         ]
       },
       "AdminRunningJob": {
@@ -2356,6 +2839,40 @@
               "$ref": "#/components/schemas/AdminJobQueueType"
             }
           },
+          "gaveUpRuns": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/AdminGaveUpRuns"
+            },
+            "description": "直近 60 分に諦めた仕事の種類ごとの数（今の状態と同じ）。前の版の sendo が取った標本では null"
+          },
+          "feedActivity": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/AdminFeedActivity"
+              },
+              {
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "description": "記事の取り込みと、フィードの取得の結果（今の状態と同じ）。前の版の sendo が取った標本では null"
+              }
+            ]
+          },
+          "externalCalls": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/AdminExternalCalls"
+            },
+            "description": "前に取った標本のあとからの、外のサービスへの要求と失敗の数（区切りごとの差分）。長い期間を間引いて返すときは、返さなかった標本の数は、どの行にも足さない。前の版の sendo が取った標本では null"
+          },
           "storage": {
             "type": "object",
             "properties": {
@@ -2367,6 +2884,13 @@
                 "type": "integer",
                 "minimum": 0
               },
+              "measured": {
+                "type": [
+                  "boolean",
+                  "null"
+                ],
+                "description": "使用量の集計が終わったか。前の版の sendo が取った標本では null"
+              },
               "databaseBytes": {
                 "type": "integer",
                 "minimum": 0
@@ -2375,6 +2899,7 @@
             "required": [
               "usedBytes",
               "limitBytes",
+              "measured",
               "databaseBytes"
             ]
           },
@@ -2400,6 +2925,9 @@
           "takenAt",
           "backlogs",
           "jobQueue",
+          "gaveUpRuns",
+          "feedActivity",
+          "externalCalls",
           "storage",
           "memory"
         ]
@@ -2554,11 +3082,11 @@
           },
           "metric": {
             "type": "string",
-            "description": "指標の名前（英語の固定の名前。今は backlog-delay だけ）。指標は今後増えるので、知らない値も文字のまま扱う"
+            "description": "指標の名前（英語の固定の名前。docs/decisions/system-status.md の 12 の backlog-delay、storage-usage、memory、job-queue-delay など）。指標は今後増えるので、知らない値も文字のまま扱う"
           },
           "target": {
             "type": "string",
-            "description": "指標の中の対象（backlog-delay なら積み残しの仕組みの名前）。分けない指標は空文字"
+            "description": "指標の中の対象（backlog-delay なら積み残しの仕組みの名前、job-queue-delay なら仕事の種類）。分けない指標は空文字"
           },
           "state": {
             "type": "string",
@@ -2607,7 +3135,7 @@
               "string",
               "null"
             ],
-            "description": "値の単位（英語の固定の名前。backlog-delay は minutes）。値がなければ null。単位は今後増えうる"
+            "description": "値の単位（英語の固定の名前。minutes、percent、mebibytes など）。値がなければ null。単位は今後増えうる"
           }
         },
         "required": [
@@ -3975,8 +4503,8 @@
     },
     "/activity": {
       "post": {
-        "summary": "reader で記事を開いた記録を受け取る",
-        "description": "イベント ID は、同じ開封を送り直すときも同じ値を使う。応答はこのリクエストで新しく記録した件数を返す。",
+        "summary": "reader での記事の閲覧と、リンクを開いたことを記録する",
+        "description": "同じ閲覧は同じイベント ID で送り直し、読んでいた時間とどこまで読んだかを、それぞれ大きいほうに更新する。読んでいた時間が短い閲覧は記録しない。リンクを開いたことは、閲覧の長さによらず記録し、同じイベント ID がもうあれば何もしない。形の合わない項目は、その項目だけを記録しない。応答は、作った行と値を大きくした行の数。",
         "requestBody": {
           "required": true,
           "content": {
@@ -3987,26 +4515,16 @@
                   "events": {
                     "type": "array",
                     "items": {
-                      "type": "object",
-                      "properties": {
-                        "id": {
-                          "type": "string",
-                          "format": "uuid"
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/ArticleViewEvent"
                         },
-                        "articleId": {
-                          "type": "string",
-                          "minLength": 1,
-                          "maxLength": 64
+                        {
+                          "$ref": "#/components/schemas/LinkOpenedEvent"
                         },
-                        "occurredAt": {
-                          "type": "string",
-                          "format": "date-time"
+                        {
+                          "$ref": "#/components/schemas/LegacyArticleOpenEvent"
                         }
-                      },
-                      "required": [
-                        "id",
-                        "articleId",
-                        "occurredAt"
                       ]
                     },
                     "minItems": 1,
@@ -4022,7 +4540,7 @@
         },
         "responses": {
           "200": {
-            "description": "このリクエストで新しく記録した件数",
+            "description": "作った行と値を大きくした行の数",
             "content": {
               "application/json": {
                 "schema": {
@@ -4036,6 +4554,103 @@
                   "required": [
                     "recorded"
                   ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "events が 1〜50 件の項目の並びになっていない",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/activity/summary": {
+      "get": {
+        "summary": "読書の記録を期間で集計する",
+        "description": "期間に始めた閲覧と、期間に開いたリンクを、記事ごと・フィードごと・曜日 × 時間帯で集計する。workspaceIds を渡すと、今の有効な購読がそのワークスペースに属する記録だけを数える。記事のタイトルと URL、フィードの名前は外から来たデータ。",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "format": "date-time",
+              "description": "期間の始め（含む）"
+            },
+            "required": true,
+            "description": "期間の始め（含む）",
+            "name": "since",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "format": "date-time",
+              "description": "期間の終わり（含まない）"
+            },
+            "required": true,
+            "description": "期間の終わり（含まない）",
+            "name": "until",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "enum": [
+                "article",
+                "feed",
+                "weekday_hour"
+              ]
+            },
+            "required": true,
+            "name": "groupBy",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9]+$",
+              "description": "article と feed の件数（1〜100、既定 20）。weekday_hour には渡さない"
+            },
+            "required": false,
+            "description": "article と feed の件数（1〜100、既定 20）。weekday_hour には渡さない",
+            "name": "limit",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "maxLength": 64,
+              "description": "weekday_hour で分けるタイムゾーン（IANA の名前）"
+            },
+            "required": false,
+            "description": "weekday_hour で分けるタイムゾーン（IANA の名前）",
+            "name": "timeZone",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "description": "絞るワークスペースの ID をカンマで区切って並べる（1〜100 個、1 つ 1〜64 文字）"
+            },
+            "required": false,
+            "description": "絞るワークスペースの ID をカンマで区切って並べる（1〜100 個、1 つ 1〜64 文字）",
+            "name": "workspaceIds",
+            "in": "query"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "集計",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActivitySummary"
                 }
               }
             }
@@ -6168,6 +6783,23 @@
                         "$ref": "#/components/schemas/AdminJobQueueType"
                       }
                     },
+                    "gaveUpRuns": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/AdminGaveUpRuns"
+                      },
+                      "description": "直近 60 分に終えた実行の記録のうち、結果が gave_up のものの種類ごとの数（数が 0 の種類は載せない）。健全性の指標 job-gave-up と job-lease-expired の材料"
+                    },
+                    "feedActivity": {
+                      "$ref": "#/components/schemas/AdminFeedActivity"
+                    },
+                    "externalCalls": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/AdminExternalCalls"
+                      },
+                      "description": "最後に取った標本のあとからの、外のサービスへの要求と失敗の数（プロセスのメモリ。起動し直すと 0 から数える）。健全性の指標 external-service の材料"
+                    },
                     "running": {
                       "type": "array",
                       "items": {
@@ -6187,6 +6819,10 @@
                           "minimum": 0,
                           "description": "保存容量の上限"
                         },
+                        "measured": {
+                          "type": "boolean",
+                          "description": "使用量の集計が終わったか（docs/decisions/retention.md の 2。終わる前の使用量は小さく見える）"
+                        },
                         "databaseBytes": {
                           "type": "integer",
                           "minimum": 0,
@@ -6196,6 +6832,7 @@
                       "required": [
                         "usedBytes",
                         "limitBytes",
+                        "measured",
                         "databaseBytes"
                       ]
                     },
@@ -6229,6 +6866,9 @@
                     "collectedAt",
                     "backlogs",
                     "jobQueue",
+                    "gaveUpRuns",
+                    "feedActivity",
+                    "externalCalls",
                     "running",
                     "storage",
                     "memory",

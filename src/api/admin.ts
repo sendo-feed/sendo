@@ -18,6 +18,7 @@ import { readStorageUsage } from "../db/storage";
 import {
   decodeJobRunCursor,
   encodeJobRunCursor,
+  type FeedActivity,
   listJobRuns,
   listSystemSamples,
   readLastSampleAt,
@@ -89,6 +90,10 @@ const JobQueueTypeSchema = z
     oldestUnclaimedDueAt: dateTime.nullable().openapi({
       description: "取り出したことのない、時期の来た行のうち、いちばん古い時期",
     }),
+    oldestRunnableDueAt: dateTime.nullable().openapi({
+      description:
+        "そのうち、Discord の待機の行（取得に失敗した Discord の購読のフィードの、次に取りにいってよい時刻がまだ来ていないために取り出さない行）を除いたもののいちばん古い時期。健全性の指標 job-queue-delay の材料。前の版の sendo が取った標本では null",
+    }),
     unclaimedScheduled: z.int().nonnegative().openapi({
       description: "取り出したことのない行のうち、時期の来ていないもの（時刻を指定して積んだ仕事）",
     }),
@@ -102,6 +107,53 @@ const JobQueueTypeSchema = z
     }),
   })
   .openapi("AdminJobQueueType");
+
+const GaveUpRunsSchema = z
+  .object({
+    type: z.string().openapi({ description: "仕事の種類" }),
+    gaveUp: z.int().nonnegative().openapi({
+      description:
+        "結果が gave_up で、失敗の種類が lease_expired でないもの（invalid_job を含む）の数",
+    }),
+    leaseExpired: z.int().nonnegative().openapi({
+      description: "結果が gave_up で、失敗の種類が lease_expired のものの数",
+    }),
+  })
+  .openapi("AdminGaveUpRuns");
+
+const FeedActivitySchema = z
+  .object({
+    lastArticleAt: dateTime.nullable().openapi({
+      description: "最後に記事を取り込んだ時刻。記事がなければ null",
+    }),
+    subscribedFeeds: z.int().nonnegative().openapi({
+      description: "購読中のフィード（消した印のない購読が 1 つ以上あるフィード）の数",
+    }),
+    fetchAttempted: z.int().nonnegative().openapi({
+      description: "購読中のフィードのうち、直近 60 分に取得を試したものの数",
+    }),
+    fetchFailed: z.int().nonnegative().openapi({
+      description:
+        "そのうち、最後の試行が失敗したもの（429 を受けた回は失敗に数えない）の数。どのフィードかは出さない",
+    }),
+  })
+  .openapi("AdminFeedActivity");
+
+const ExternalCallsSchema = z
+  .object({
+    service: z.string().openapi({
+      description: "外のサービスの名前（claude-api、discord-api、web-push）。増えうる",
+    }),
+    requests: z.int().nonnegative().openapi({ description: "要求の数" }),
+    failures: z.record(z.string(), z.int().nonnegative()).openapi({
+      description:
+        "失敗の種類（応答の状態コードの文字列か、応答がないことの no_response）ごとの数。送り先とメッセージは出さない",
+    }),
+    failedRegistrations: z.int().nonnegative().openapi({
+      description: "失敗した要求の送り先の登録の数（web-push だけ。ほかは 0）",
+    }),
+  })
+  .openapi("AdminExternalCalls");
 
 const RunningJobSchema = z
   .object({
@@ -194,12 +246,28 @@ const statusRoute = createRoute({
             collectedAt: dateTime,
             backlogs: z.array(BacklogSchema),
             jobQueue: z.array(JobQueueTypeSchema),
+            gaveUpRuns: z.array(GaveUpRunsSchema).openapi({
+              description:
+                "直近 60 分に終えた実行の記録のうち、結果が gave_up のものの種類ごとの数（数が 0 の種類は載せない）。健全性の指標 job-gave-up と job-lease-expired の材料",
+            }),
+            feedActivity: FeedActivitySchema.openapi({
+              description:
+                "記事の取り込みと、フィードの取得の結果。健全性の指標 article-intake と feed-fetch-failure の材料",
+            }),
+            externalCalls: z.array(ExternalCallsSchema).openapi({
+              description:
+                "最後に取った標本のあとからの、外のサービスへの要求と失敗の数（プロセスのメモリ。起動し直すと 0 から数える）。健全性の指標 external-service の材料",
+            }),
             running: z.array(RunningJobSchema),
             storage: z.object({
               usedBytes: z.int().nonnegative().openapi({
                 description: "保存容量の見積もりの使用量（docs/decisions/retention.md の 2）",
               }),
               limitBytes: z.int().nonnegative().openapi({ description: "保存容量の上限" }),
+              measured: z.boolean().openapi({
+                description:
+                  "使用量の集計が終わったか（docs/decisions/retention.md の 2。終わる前の使用量は小さく見える）",
+              }),
               databaseBytes: z.int().nonnegative().openapi({
                 description: "DB ファイルの大きさ（空きのページを含み、WAL は含まない）",
               }),
@@ -224,9 +292,24 @@ const SampleSchema = z
     takenAt: dateTime.openapi({ description: "取った時刻（予定された 10 分の区切りの時刻）" }),
     backlogs: z.array(SampleBacklogSchema),
     jobQueue: z.array(JobQueueTypeSchema),
+    gaveUpRuns: z.array(GaveUpRunsSchema).nullable().openapi({
+      description:
+        "直近 60 分に諦めた仕事の種類ごとの数（今の状態と同じ）。前の版の sendo が取った標本では null",
+    }),
+    feedActivity: FeedActivitySchema.nullable().openapi({
+      description:
+        "記事の取り込みと、フィードの取得の結果（今の状態と同じ）。前の版の sendo が取った標本では null",
+    }),
+    externalCalls: z.array(ExternalCallsSchema).nullable().openapi({
+      description:
+        "前に取った標本のあとからの、外のサービスへの要求と失敗の数（区切りごとの差分）。長い期間を間引いて返すときは、返さなかった標本の数は、どの行にも足さない。前の版の sendo が取った標本では null",
+    }),
     storage: z.object({
       usedBytes: z.int().nonnegative(),
       limitBytes: z.int().nonnegative(),
+      measured: z.boolean().nullable().openapi({
+        description: "使用量の集計が終わったか。前の版の sendo が取った標本では null",
+      }),
       databaseBytes: z.int().nonnegative(),
     }),
     memory: z.object({ rssBytes: z.int().nonnegative(), heapUsedBytes: z.int().nonnegative() }),
@@ -360,6 +443,10 @@ const summaryRoute = createRoute({
   },
 });
 
+function feedActivityToResponse(activity: FeedActivity) {
+  return { ...activity, lastArticleAt: activity.lastArticleAt?.toISOString() ?? null };
+}
+
 const badHealthStates = HEALTH_STATES.filter((state) => state !== "ok") as ["warning", "critical"];
 
 const HealthEventSchema = z
@@ -367,11 +454,11 @@ const HealthEventSchema = z
     id: z.string(),
     metric: z.string().openapi({
       description:
-        "指標の名前（英語の固定の名前。今は backlog-delay だけ）。指標は今後増えるので、知らない値も文字のまま扱う",
+        "指標の名前（英語の固定の名前。docs/decisions/system-status.md の 12 の backlog-delay、storage-usage、memory、job-queue-delay など）。指標は今後増えるので、知らない値も文字のまま扱う",
     }),
     target: z.string().openapi({
       description:
-        "指標の中の対象（backlog-delay なら積み残しの仕組みの名前）。分けない指標は空文字",
+        "指標の中の対象（backlog-delay なら積み残しの仕組みの名前、job-queue-delay なら仕事の種類）。分けない指標は空文字",
     }),
     state: z.enum(badHealthStates).openapi({
       description: "この 1 回でいちばん悪かった状態。warning（注意）か critical（危険）",
@@ -389,7 +476,7 @@ const HealthEventSchema = z
     }),
     unit: z.string().nullable().openapi({
       description:
-        "値の単位（英語の固定の名前。backlog-delay は minutes）。値がなければ null。単位は今後増えうる",
+        "値の単位（英語の固定の名前。minutes、percent、mebibytes など）。値がなければ null。単位は今後増えうる",
     }),
   })
   .openapi("AdminHealthEvent");
@@ -468,7 +555,8 @@ export function adminApi(platform: Platform) {
   app.use("/admin/*", requireAdmin(platform));
   return app
     .openapi(statusRoute, async (c) => {
-      const { at, backlogs, jobQueue, databaseBytes } = await collectStatus(platform);
+      const { at, backlogs, jobQueue, databaseBytes, gaveUpRuns, feedActivity } =
+        await collectStatus(platform);
       const usage = await readStorageUsage(platform.db);
       return c.json(
         {
@@ -481,13 +569,22 @@ export function adminApi(platform: Platform) {
           jobQueue: jobQueue.map((row) => ({
             ...row,
             oldestUnclaimedDueAt: row.oldestUnclaimedDueAt?.toISOString() ?? null,
+            oldestRunnableDueAt: row.oldestRunnableDueAt?.toISOString() ?? null,
           })),
+          gaveUpRuns,
+          feedActivity: feedActivityToResponse(feedActivity),
+          externalCalls: platform.externalCalls.snapshot(),
           running: platform.jobs.running().map((job) => ({
             type: job.type,
             attempt: job.attempt,
             startedAt: job.startedAt.toISOString(),
           })),
-          storage: { usedBytes: usage.bytes, limitBytes: usage.limitBytes, databaseBytes },
+          storage: {
+            usedBytes: usage.bytes,
+            limitBytes: usage.limitBytes,
+            measured: usage.unmeasured === 0,
+            databaseBytes,
+          },
           memory: platform.memory(),
           // 主キーの最大を引くだけで軽いので、主の接続で読む
           lastSampleAt: (await readLastSampleAt(platform.db))?.toISOString() ?? null,
@@ -536,10 +633,16 @@ export function adminApi(platform: Platform) {
             jobQueue: sample.jobQueue.map((row) => ({
               ...row,
               oldestUnclaimedDueAt: row.oldestUnclaimedDueAt?.toISOString() ?? null,
+              oldestRunnableDueAt: row.oldestRunnableDueAt?.toISOString() ?? null,
             })),
+            gaveUpRuns: sample.gaveUpRuns,
+            feedActivity:
+              sample.feedActivity === null ? null : feedActivityToResponse(sample.feedActivity),
+            externalCalls: sample.externalCalls,
             storage: {
               usedBytes: sample.storageUsedBytes,
               limitBytes: sample.storageLimitBytes,
+              measured: sample.storageMeasured,
               databaseBytes: sample.databaseBytes,
             },
             memory: { rssBytes: sample.rssBytes, heapUsedBytes: sample.heapUsedBytes },

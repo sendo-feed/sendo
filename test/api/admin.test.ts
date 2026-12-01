@@ -16,8 +16,11 @@ import { TEST_USER } from "../fixtures/user";
 import { createSessionHeaders, createTestPlatform, createUser, requestApp } from "../helpers";
 
 const START = new Date("2026-11-20T00:00:00Z");
-/** 今の状態を 1 回集めるときの重い読み取りの数（積み残しの口ごとに 1 つ、ジョブの表、DB ファイルの大きさ） */
-const READS_PER_COLLECT = BACKLOG_NAMES.length + 2;
+/**
+ * 今の状態を 1 回集めるときの重い読み取りの数（積み残しの口ごとに 1 つ、ジョブの表、DB ファイルの大きさ、
+ * 直近に諦めた仕事の数、最後に記事を取り込んだ時刻、フィードの取得の結果）
+ */
+const READS_PER_COLLECT = BACKLOG_NAMES.length + 5;
 const MINUTE = 60 * 1000;
 const HOUR = 60 * MINUTE;
 
@@ -369,6 +372,7 @@ describe("今の状態（docs/decisions/system-status.md の 3、6）", () => {
       type: string;
       unclaimedDue: number;
       oldestUnclaimedDueAt: string | null;
+      oldestRunnableDueAt: string | null;
       unclaimedScheduled: number;
       claimedPending: number;
       claimedDue: number;
@@ -429,6 +433,7 @@ describe("今の状態（docs/decisions/system-status.md の 3、6）", () => {
         type: "clean-up",
         unclaimedDue: 0,
         oldestUnclaimedDueAt: null,
+        oldestRunnableDueAt: null,
         unclaimedScheduled: 0,
         claimedPending: 0,
         claimedDue: 1,
@@ -438,6 +443,7 @@ describe("今の状態（docs/decisions/system-status.md の 3、6）", () => {
         type: "fetch-feed",
         unclaimedDue: 1,
         oldestUnclaimedDueAt: at(-MINUTE).toISOString(),
+        oldestRunnableDueAt: at(-MINUTE).toISOString(),
         unclaimedScheduled: 1,
         claimedPending: 1,
         claimedDue: 0,
@@ -446,6 +452,7 @@ describe("今の状態（docs/decisions/system-status.md の 3、6）", () => {
         type: "invalid",
         unclaimedDue: 0,
         oldestUnclaimedDueAt: null,
+        oldestRunnableDueAt: null,
         unclaimedScheduled: 1,
         claimedPending: 0,
         claimedDue: 0,
@@ -454,6 +461,7 @@ describe("今の状態（docs/decisions/system-status.md の 3、6）", () => {
         type: "judge-tags",
         unclaimedDue: 0,
         oldestUnclaimedDueAt: null,
+        oldestRunnableDueAt: null,
         unclaimedScheduled: 0,
         claimedPending: 1,
         claimedDue: 0,
@@ -473,12 +481,13 @@ describe("今の状態（docs/decisions/system-status.md の 3、6）", () => {
       .prepare("SELECT bytes FROM storage_usage WHERE id = 1")
       .first<{ bytes: number }>();
     const { body } = await get<{
-      storage: { usedBytes: number; limitBytes: number; databaseBytes: number };
+      storage: { usedBytes: number; limitBytes: number; measured: boolean; databaseBytes: number };
       memory: { rssBytes: number; heapUsedBytes: number };
     }>(platform, "/api/v1/admin/status");
     expect(body.storage).toEqual({
       usedBytes: usage?.bytes,
       limitBytes: 268435456,
+      measured: true,
       databaseBytes: expect.any(Number),
     });
     expect(body.storage.databaseBytes).toBeGreaterThan(0);

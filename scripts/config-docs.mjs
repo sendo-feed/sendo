@@ -29,6 +29,7 @@ if (
 
 /** 単位の書き方 */
 const UNITS = {
+  seconds: "秒",
   minutes: "分",
   days: "日",
   mib: "MiB",

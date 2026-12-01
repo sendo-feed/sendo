@@ -937,7 +937,10 @@ export const settingHorizons = sqliteTable("setting_horizons", {
   seq: integer("seq").notNull(),
 });
 
-/** 開封時に受信箱にあった記事の履歴。記事の片付け後も期限までは表示できる。 */
+/**
+ * 記事の閲覧の記録（docs/decisions/activity.md）。行を作ったときに受信箱にあった記事の名前を写し、
+ * 記事の片付け後も期限までは表示できる。読んでいた時間を持たない行は、前の決めごとで記録したもの
+ */
 export const articleActivity = sqliteTable(
   "article_activity",
   {
@@ -948,8 +951,19 @@ export const articleActivity = sqliteTable(
     articleId: text("article_id").notNull(),
     articleTitle: text("article_title"),
     articleUrl: text("article_url"),
+    /** 行を作ったときのフィード。前の決めごとの行は null */
+    feedId: text("feed_id"),
+    /** 行を作ったときのフィードの名前（購読の表示名、なければ配信元の名前） */
+    feedTitle: text("feed_title"),
+    /** 読んでいた時間（秒）。前の決めごとの行は null */
+    activeSeconds: integer("active_seconds"),
+    /** どこまで読んだか（0〜100）。前の決めごとの行は null */
+    depth: integer("depth"),
+    /** リンクを開いた行の、リンクの種類と開いた先の URL。閲覧の行は null */
+    linkKind: text("link_kind", { enum: ["original", "body"] }),
+    linkUrl: text("link_url"),
     occurredAt: integer("occurred_at", { mode: "timestamp_ms" }).notNull(),
-    type: text("type", { enum: ["article_opened"] }).notNull(),
+    type: text("type", { enum: ["article_opened", "link_opened"] }).notNull(),
     source: text("source", { enum: ["reader"] }).notNull(),
   },
   (t) => [
@@ -1473,6 +1487,29 @@ export const systemSamples = sqliteTable("system_samples", {
   jobQueue: text("job_queue").notNull(),
   storageUsedBytes: integer("storage_used_bytes").notNull(),
   storageLimitBytes: integer("storage_limit_bytes").notNull(),
+  /**
+   * 使用量の集計が終わったか（docs/decisions/retention.md の 2。終わる前の使用量は小さく見える）。前の版の
+   * sendo が取った行は null
+   */
+  storageMeasured: integer("storage_measured", { mode: "boolean" }),
+  /**
+   * 直近 60 分に諦めた仕事の、種類ごとの数（db/system-status.ts の GaveUpRunCounts の並び）。前の版の sendo が
+   * 取った行は null
+   */
+  gaveUpRuns: text("gave_up_runs"),
+  /**
+   * 記事の取り込みと、直近 60 分のフィードの取得の結果（db/system-status.ts の FeedActivity）。前の版の sendo が
+   * 取った行は、取り込みの時刻と 3 つの数が null（記事がないときは、取り込みの時刻だけが null）
+   */
+  lastArticleAt: integer("last_article_at", { mode: "timestamp_ms" }),
+  subscribedFeeds: integer("subscribed_feeds"),
+  fetchAttempted: integer("fetch_attempted"),
+  fetchFailed: integer("fetch_failed"),
+  /**
+   * 前に取った標本のあとからの、外のサービスごとの要求と失敗の数（system-status/external-calls.ts の
+   * ExternalCallCounts の並び）。前の版の sendo が取った行は null
+   */
+  externalCalls: text("external_calls"),
   databaseBytes: integer("database_bytes").notNull(),
   rssBytes: integer("rss_bytes").notNull(),
   heapUsedBytes: integer("heap_used_bytes").notNull(),

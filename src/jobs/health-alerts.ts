@@ -16,7 +16,7 @@ import type { Platform } from "../platform";
  * （notify/deliver.ts）
  */
 export async function runSendHealthAlert(
-  platform: Pick<Platform, "db" | "fetch" | "now" | "push" | "auth">,
+  platform: Pick<Platform, "db" | "fetch" | "now" | "push" | "auth" | "externalCalls">,
   job: { eventId: string; registrationId: string },
 ): Promise<void> {
   const { db, push } = platform;

@@ -286,6 +286,7 @@ describe.each<Era>(["legacy", "2026-07-28"])("MCP サーバー（/mcp、%s の�
       "search_articles",
       "star",
       "subscribe",
+      "summarize_activity",
       "unsubscribe",
     ]);
     expect(tools.find((tool) => tool.name === "subscribe")?.inputSchema.required).toEqual(["url"]);
