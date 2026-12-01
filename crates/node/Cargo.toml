@@ -13,6 +13,7 @@ crate-type = ["cdylib"]
 sendo-analysis = { path = "../analysis" }
 sendo-extract = { path = "../extract" }
 sendo-language = { path = "../language" }
+sendo-page-feed = { path = "../page-feed" }
 napi = { version = "=3.16.1", default-features = false, features = ["napi4"] }
 napi-derive = "=3.7.0"
 

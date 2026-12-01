@@ -1428,6 +1428,38 @@ export const FIXED_VALUES = {
     unit: "count",
     decision: { file: "content.md", item: "21" },
   },
+  // 記事の一覧のページから記事を見つける（docs/decisions/page-feed-discovery.md）。Rust（crates/page-feed）が
+  // 持つ値は、同じかをテストで確かめる（test/platform/fixed-values-rust.test.ts）
+  /** 一覧のページのタイトルと記事のタイトルを切る長さ（docs/decisions/page-feeds.md の 1、2） */
+  pageArticleTitleChars: {
+    value: 500,
+    unit: "chars",
+    decision: { file: "page-feeds.md", item: "1" },
+  },
+  /** 1 つのページから読むカード */
+  pageFeedCardsCount: {
+    value: 200,
+    unit: "count",
+    decision: { file: "page-feed-discovery.md", item: "3" },
+  },
+  /** 見出しのリンクのカードがこれより少なければ、文字のあるリンクで探し直す */
+  pageFeedHeadingCardsCount: {
+    value: 3,
+    unit: "count",
+    decision: { file: "page-feed-discovery.md", item: "3" },
+  },
+  /** 見出しの代わりにするリンクの、空白を除いた文字数 */
+  pageFeedLinkTextChars: {
+    value: 10,
+    unit: "chars",
+    decision: { file: "page-feed-discovery.md", item: "3" },
+  },
+  /** 同じ URL に向くリンクをカテゴリの印とみなすカードの数 */
+  pageFeedCategoryCardsCount: {
+    value: 3,
+    unit: "count",
+    decision: { file: "page-feed-discovery.md", item: "3" },
+  },
   /** 帯を除くと縦か横がこれ未満になる画像は一致としない */
   letterboxLowestRatio: { value: 0.5, unit: "ratio", decision: { file: "content.md", item: "21" } },
   /** 幅か高さが 1〜2 と書かれた画像はサムネイルにしない */

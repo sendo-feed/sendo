@@ -36,6 +36,7 @@ import {
   createArticleAnalyzer,
   createLanguageDetector,
   createPageContentExtractor,
+  createPageFeedReader,
   loadNativeModule,
   readEmbeddingModelFiles,
 } from "./native";
@@ -86,6 +87,7 @@ async function loadNativeFeatures(env: NodeEnv) {
   }
   return {
     pageContent: createPageContentExtractor(native),
+    pageFeed: createPageFeedReader(native),
     languageDetection: createLanguageDetector(native),
     articleAnalysis,
   };

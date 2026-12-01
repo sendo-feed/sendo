@@ -15,7 +15,9 @@ import type {
   ExtractedPage,
   LanguageDetectionResult,
   LanguageDetector,
+  PageCard,
   PageContentExtractor,
+  PageFeedReader,
   PageImageLink,
 } from "..";
 
@@ -54,6 +56,16 @@ export interface NativeModule {
     contentType: string | null,
     url: string,
   ): Promise<ExtractedPage | null>;
+  /** napi-rs は、値のない項目を省く（null にしない） */
+  findPageCards(
+    bytes: Uint8Array,
+    contentType: string | null,
+    url: string,
+  ): Promise<{
+    cards: (Omit<PageCard, "publishedAt"> & { publishedAt?: number | null })[];
+    truncated: boolean;
+    pageTitle?: string | null;
+  }>;
   /** napi-rs は、値のない項目を省く（null にしない） */
   readArticlePage(
     bytes: Uint8Array,
@@ -158,6 +170,23 @@ export function createPageContentExtractor(native: NativeModule): PageContentExt
           description: metadata.description ?? null,
         },
         content: content ?? null,
+      };
+    },
+  };
+}
+
+export function createPageFeedReader(native: NativeModule): PageFeedReader {
+  return {
+    findCards: async ({ bytes, contentType, url }) => {
+      const { cards, truncated, pageTitle } = await native.findPageCards(bytes, contentType, url);
+      return {
+        cards: cards.map((card) => ({
+          url: card.url,
+          title: card.title,
+          publishedAt: card.publishedAt ?? null,
+        })),
+        truncated,
+        pageTitle: pageTitle ?? null,
       };
     },
   };

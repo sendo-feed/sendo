@@ -23,12 +23,12 @@ import { enqueueDecideTranslations } from "../jobs/translations";
 import { findImgurPosts, sanitizeHtml } from "../lib/sanitize-html";
 import type { PageContentExtractor, Platform } from "../platform";
 import { FIXED_VALUES } from "../platform/config-values";
-import { FetchPageError, fetchPage } from "./fetch-page";
-import { type GatePriority, GateTicket, HostGate } from "./host-gate";
+import { FetchPageError, type fetchPage } from "./fetch-page";
+import { type GatePriority, GateTicket } from "./host-gate";
 import { resolveImgurPosts } from "./imgur-posts";
 import { createPageFetchBudget, type PageFetchBudget, resolvePageImages } from "./page-images";
 import { htmlToText } from "./parse-feed";
-import { RobotsCache } from "./robots";
+import { hostGate, politeFetchPage, robots } from "./polite-fetch";
 
 /** 返す本文。html は保存したもの（サニタイズ済み）。返す前に、もう一度サニタイズする */
 export type PageContentResult = { status: "ok"; html: string } | { status: "unavailable" };
@@ -45,18 +45,9 @@ type PageContentPlatform = Pick<
  */
 const inflight = new Map<string, { task: Promise<PageContentResult>; ticket: GateTicket }>();
 
-/** 同じホストへの取得の間隔（決定の 17） */
-export const SAME_HOST_INTERVAL_MS = FIXED_VALUES.sameHostIntervalSeconds.value * 1000;
-
 // サイト紹介やコメント欄の案内だけを抜いた結果を、本文として保存しないための下限。
 // サニタイズ後の文字を数える。HTML の長さや、抜く処理が返す文字数は使わない。
 const MIN_PAGE_TEXT_LENGTH = FIXED_VALUES.pageTextLowestChars.value;
-
-/** 同じホストへの取得を、1 本ずつにする（決定の 17） */
-const hostGate = new HostGate({ intervalMs: SAME_HOST_INTERVAL_MS });
-
-/** robots.txt の結果（決定の 18） */
-const robots = new RobotsCache();
 
 /**
  * 読者が開いたときに、記事のページの本文を返す。抜いてあれば行から、なければ取りにいって抜く。
@@ -146,26 +137,6 @@ async function extractAndRecord(
   // 抜いた本文で解析する（docs/decisions/article-analysis.md の 1）。積めなければ拾い直しが拾う
   await enqueueArticleAnalyses(platform, [article.id]);
   return { status: "ok", html: stored };
-}
-
-/**
- * 記事のページを取りにいく。記事の URL のホストの順番を待ち、robots.txt の取得とリダイレクトを含めて、
- * そのホストへの取得を 1 本にする（決定の 17）。取りにいく URL ごとに robots.txt を確かめる（決定の 18）
- */
-function politeFetchPage(
-  platform: Pick<Platform, "fetch" | "now">,
-  url: string,
-  ticket: GateTicket,
-): ReturnType<typeof fetchPage> {
-  const fetchIt = () =>
-    fetchPage(url, {
-      fetch: platform.fetch,
-      isAllowed: async (target) =>
-        (await robots.denial(target, { fetch: platform.fetch, now: platform.now() })) ?? true,
-    });
-  // URL として読めなければ、順番を待たずに fetchPage に断らせる（blocked_url）
-  const host = URL.canParse(url) ? new URL(url).hostname : null;
-  return host === null ? fetchIt() : hostGate.run(host, ticket, fetchIt);
 }
 
 /** ページを取りにいって本文を抜き、サニタイズする。抜けなければ null（理由はログにだけ出す） */
