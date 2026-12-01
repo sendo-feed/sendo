@@ -1220,6 +1220,11 @@ export const FIXED_VALUES = {
     unit: "chars",
     decision: { file: "activity.md", item: "5" },
   },
+  activitySummaryDefaultItemsCount: {
+    value: 20,
+    unit: "count",
+    decision: { file: "activity.md", item: "8" },
+  },
   activitySummaryItemsCount: {
     value: 100,
     unit: "count",

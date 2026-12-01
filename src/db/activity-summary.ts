@@ -283,7 +283,7 @@ export async function summarizeActivity(
 const ITEMS_LIMIT = FIXED_VALUES.activitySummaryItemsCount.value;
 const WORKSPACES_LIMIT = FIXED_VALUES.activitySummaryWorkspacesCount.value;
 const WORKSPACE_ID_CHARS = FIXED_VALUES.activitySummaryWorkspaceIdChars.value;
-export const SUMMARY_DEFAULT_LIMIT = 20;
+const DEFAULT_LIMIT = FIXED_VALUES.activitySummaryDefaultItemsCount.value;
 
 /** REST と MCP で同じに確かめる、集計の入力（docs/decisions/activity.md の 8） */
 export interface SummaryQuery {
@@ -308,7 +308,7 @@ export function resolveSummaryQuery(
     if (query.timeZone === undefined) return { error: "timeZone is required for weekday_hour" };
     if (!isTimeZone(query.timeZone)) return { error: "timeZone is not a known time zone" };
   }
-  const limit = query.limit ?? SUMMARY_DEFAULT_LIMIT;
+  const limit = query.limit ?? DEFAULT_LIMIT;
   if (!Number.isInteger(limit) || limit < 1 || limit > ITEMS_LIMIT) {
     return { error: `limit must be between 1 and ${ITEMS_LIMIT}` };
   }
