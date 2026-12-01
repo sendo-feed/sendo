@@ -2416,6 +2416,41 @@
           "leaseExpired"
         ]
       },
+      "AdminFeedActivity": {
+        "type": "object",
+        "properties": {
+          "lastArticleAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "最後に記事を取り込んだ時刻。記事がなければ null"
+          },
+          "subscribedFeeds": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "購読中のフィード（消した印のない購読が 1 つ以上あるフィード）の数"
+          },
+          "fetchAttempted": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "購読中のフィードのうち、直近 60 分に取得を試したものの数"
+          },
+          "fetchFailed": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "そのうち、最後の試行が失敗したもの（429 を受けた回は失敗に数えない）の数。どのフィードかは出さない"
+          }
+        },
+        "required": [
+          "lastArticleAt",
+          "subscribedFeeds",
+          "fetchAttempted",
+          "fetchFailed"
+        ],
+        "description": "記事の取り込みと、フィードの取得の結果。健全性の指標 article-intake と feed-fetch-failure の材料"
+      },
       "AdminRunningJob": {
         "type": "object",
         "properties": {
@@ -2467,6 +2502,20 @@
               "$ref": "#/components/schemas/AdminGaveUpRuns"
             },
             "description": "直近 60 分に諦めた仕事の種類ごとの数（今の状態と同じ）。前の版の sendo が取った標本では null"
+          },
+          "feedActivity": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/AdminFeedActivity"
+              },
+              {
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "description": "記事の取り込みと、フィードの取得の結果（今の状態と同じ）。前の版の sendo が取った標本では null"
+              }
+            ]
           },
           "storage": {
             "type": "object",
@@ -2521,6 +2570,7 @@
           "backlogs",
           "jobQueue",
           "gaveUpRuns",
+          "feedActivity",
           "storage",
           "memory"
         ]
@@ -6283,6 +6333,9 @@
                       },
                       "description": "直近 60 分に終えた実行の記録のうち、結果が gave_up のものの種類ごとの数（数が 0 の種類は載せない）。健全性の指標 job-gave-up と job-lease-expired の材料"
                     },
+                    "feedActivity": {
+                      "$ref": "#/components/schemas/AdminFeedActivity"
+                    },
                     "running": {
                       "type": "array",
                       "items": {
@@ -6350,6 +6403,7 @@
                     "backlogs",
                     "jobQueue",
                     "gaveUpRuns",
+                    "feedActivity",
                     "running",
                     "storage",
                     "memory",

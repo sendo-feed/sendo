@@ -18,6 +18,7 @@ import { readStorageUsage } from "../db/storage";
 import {
   decodeJobRunCursor,
   encodeJobRunCursor,
+  type FeedActivity,
   listJobRuns,
   listSystemSamples,
   readLastSampleAt,
@@ -120,6 +121,24 @@ const GaveUpRunsSchema = z
   })
   .openapi("AdminGaveUpRuns");
 
+const FeedActivitySchema = z
+  .object({
+    lastArticleAt: dateTime.nullable().openapi({
+      description: "最後に記事を取り込んだ時刻。記事がなければ null",
+    }),
+    subscribedFeeds: z.int().nonnegative().openapi({
+      description: "購読中のフィード（消した印のない購読が 1 つ以上あるフィード）の数",
+    }),
+    fetchAttempted: z.int().nonnegative().openapi({
+      description: "購読中のフィードのうち、直近 60 分に取得を試したものの数",
+    }),
+    fetchFailed: z.int().nonnegative().openapi({
+      description:
+        "そのうち、最後の試行が失敗したもの（429 を受けた回は失敗に数えない）の数。どのフィードかは出さない",
+    }),
+  })
+  .openapi("AdminFeedActivity");
+
 const RunningJobSchema = z
   .object({
     type: z.string(),
@@ -215,6 +234,10 @@ const statusRoute = createRoute({
               description:
                 "直近 60 分に終えた実行の記録のうち、結果が gave_up のものの種類ごとの数（数が 0 の種類は載せない）。健全性の指標 job-gave-up と job-lease-expired の材料",
             }),
+            feedActivity: FeedActivitySchema.openapi({
+              description:
+                "記事の取り込みと、フィードの取得の結果。健全性の指標 article-intake と feed-fetch-failure の材料",
+            }),
             running: z.array(RunningJobSchema),
             storage: z.object({
               usedBytes: z.int().nonnegative().openapi({
@@ -252,6 +275,10 @@ const SampleSchema = z
     gaveUpRuns: z.array(GaveUpRunsSchema).nullable().openapi({
       description:
         "直近 60 分に諦めた仕事の種類ごとの数（今の状態と同じ）。前の版の sendo が取った標本では null",
+    }),
+    feedActivity: FeedActivitySchema.nullable().openapi({
+      description:
+        "記事の取り込みと、フィードの取得の結果（今の状態と同じ）。前の版の sendo が取った標本では null",
     }),
     storage: z.object({
       usedBytes: z.int().nonnegative(),
@@ -392,6 +419,10 @@ const summaryRoute = createRoute({
   },
 });
 
+function feedActivityToResponse(activity: FeedActivity) {
+  return { ...activity, lastArticleAt: activity.lastArticleAt?.toISOString() ?? null };
+}
+
 const badHealthStates = HEALTH_STATES.filter((state) => state !== "ok") as ["warning", "critical"];
 
 const HealthEventSchema = z
@@ -500,7 +531,8 @@ export function adminApi(platform: Platform) {
   app.use("/admin/*", requireAdmin(platform));
   return app
     .openapi(statusRoute, async (c) => {
-      const { at, backlogs, jobQueue, databaseBytes, gaveUpRuns } = await collectStatus(platform);
+      const { at, backlogs, jobQueue, databaseBytes, gaveUpRuns, feedActivity } =
+        await collectStatus(platform);
       const usage = await readStorageUsage(platform.db);
       return c.json(
         {
@@ -516,6 +548,7 @@ export function adminApi(platform: Platform) {
             oldestRunnableDueAt: row.oldestRunnableDueAt?.toISOString() ?? null,
           })),
           gaveUpRuns,
+          feedActivity: feedActivityToResponse(feedActivity),
           running: platform.jobs.running().map((job) => ({
             type: job.type,
             attempt: job.attempt,
@@ -578,6 +611,8 @@ export function adminApi(platform: Platform) {
               oldestRunnableDueAt: row.oldestRunnableDueAt?.toISOString() ?? null,
             })),
             gaveUpRuns: sample.gaveUpRuns,
+            feedActivity:
+              sample.feedActivity === null ? null : feedActivityToResponse(sample.feedActivity),
             storage: {
               usedBytes: sample.storageUsedBytes,
               limitBytes: sample.storageLimitBytes,

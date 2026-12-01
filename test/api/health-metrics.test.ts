@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { insertArticles } from "../../src/db/articles";
+import { subscribeMany } from "../../src/db/subscriptions";
 import { runScheduled } from "../../src/jobs/schedule";
 import type { Platform } from "../../src/platform";
 import {
@@ -10,13 +12,14 @@ import { defaultConfigValues } from "../../src/platform/resolve-config-values";
 import { createSystemSampler } from "../../src/system-status/sampler";
 import { testDb } from "../db";
 import { TEST_USER } from "../fixtures/user";
-import { createTestPlatform, requestApp } from "../helpers";
+import { createTestPlatform, requestApp, subscribeFeed } from "../helpers";
 
 /*
  * 健全性の指標（docs/decisions/system-status.md の 12）のうち、標本にある値から決めるもの（storage-usage、
- * memory、job-queue-delay）と、実行の記録から決めるもの（job-gave-up、job-lease-expired）。標本は本番と同じく
+ * memory、job-queue-delay）、実行の記録から決めるもの（job-gave-up、job-lease-expired）、記事とフィードから決める
+ * もの（article-intake、feed-fetch-failure）。標本は本番と同じく
  * 10 分の区切りの定期実行で取り、記録の行で確かめる。保存容量の使用量、RSS、ジョブの表の待った長さ、窓の端の
- * 実行の記録は、作るのに時間や量が要るので、表とメモリを直接決める。諦めることと、落ち続けた仕事を消すことは、
+ * 実行の記録、フィードの最後の取得の結果は、作るのに時間や量が要るので、表とメモリを直接決める。諦めることと、落ち続けた仕事を消すことは、
  * 本番と同じくジョブの表で起こす。
  */
 
@@ -133,8 +136,11 @@ beforeEach(async () => {
   await testDb.exec("DELETE FROM system_samples");
   await testDb.exec("DELETE FROM job_queue");
   await testDb.exec("DELETE FROM job_runs");
+  await testDb.exec("DELETE FROM user_articles");
+  await testDb.exec("DELETE FROM articles");
+  await testDb.exec("DELETE FROM subscriptions");
+  await testDb.exec("DELETE FROM feeds");
   await testDb.exec("DELETE FROM content_sizes");
-  await testDb.exec("DELETE FROM feeds WHERE discord_connection_id = 'conn'");
   await testDb.exec("DELETE FROM discord_connections WHERE id = 'conn'");
   savedUsage = await testDb
     .prepare("SELECT bytes, limit_bytes FROM storage_usage WHERE id = 1")
@@ -360,11 +366,16 @@ describe("標本の API", () => {
       samples: {
         storage: { measured: boolean | null };
         gaveUpRuns: unknown;
+        feedActivity: unknown;
         jobQueue: { oldestRunnableDueAt: string | null }[];
       }[];
     };
     expect(body.samples.map((row) => row.storage.measured)).toEqual([true, null]);
     expect(body.samples.map((row) => row.gaveUpRuns)).toEqual([[], null]);
+    expect(body.samples.map((row) => row.feedActivity)).toEqual([
+      { lastArticleAt: null, subscribedFeeds: 0, fetchAttempted: 0, fetchFailed: 0 },
+      null,
+    ]);
     expect(body.samples.map((row) => row.jobQueue[0]?.oldestRunnableDueAt)).toEqual([
       new Date(slot(0).getTime() - MINUTE).toISOString(),
       null,
@@ -505,5 +516,208 @@ describe("諦めた仕事（job-gave-up）と途中で落ちた仕事（job-leas
       }),
     ]);
     expect(await events("job-gave-up")).toEqual([]);
+  });
+});
+
+/** 記事を 1 件、取り込んだ時刻を決めて入れる */
+async function article(platform: Platform, feedId: string, createdAt: Date) {
+  const id = crypto.randomUUID();
+  await insertArticles(platform.db, [
+    {
+      id,
+      feedId,
+      guid: id,
+      title: "タイトル",
+      summary: null,
+      url: null,
+      author: null,
+      publishedAt: createdAt,
+      createdAt,
+      inCurrentFeed: true,
+    },
+  ]);
+}
+
+/** フィードの最後の取得の結果を決める（取得を何十回も流す代わりに、取得の記録と同じ列を書く） */
+async function lastFetch(feedId: string, at: Date, errorCode: string | null) {
+  await testDb
+    .prepare("UPDATE feeds SET last_fetched_at = ?, last_error_code = ? WHERE id = ?")
+    .bind(at.getTime(), errorCode, feedId)
+    .run();
+}
+
+describe("記事の取り込み（article-intake）", () => {
+  it("購読があり、最後の取り込みからちょうど 720 分は ok、超えると critical。値は分", async () => {
+    const { platform, clock } = admin();
+    const slot = slots();
+    const feed = await subscribeFeed(platform, {});
+    await article(platform, feed.id, new Date(slot(0).getTime() - 720 * MINUTE));
+    await sample(platform, clock, slot(0));
+    expect(await events("article-intake")).toEqual([]);
+
+    // 時刻のずれを避けるため、区切りの時刻で比べる。最後の取り込みは 720 分 + 10 分前
+    await sample(platform, clock, slot(1));
+    expect(await events("article-intake")).toEqual([
+      expect.objectContaining({ target: "", state: "critical", worst_value: 730, unit: "minutes" }),
+    ]);
+
+    // 新しい記事が入れば終える
+    await article(platform, feed.id, slot(2));
+    await sample(platform, clock, slot(2));
+    expect((await events("article-intake"))[0]?.ended_at).toBe(slot(2).getTime());
+  });
+
+  it("購読中のフィードがなければ ok、記事が 1 件もなければ分からない（続いている行を終えない）", async () => {
+    const { platform, clock } = admin();
+    const slot = slots();
+    const feed = await subscribeFeed(platform, {});
+    await article(platform, feed.id, new Date(slot(0).getTime() - 2 * 24 * 60 * MINUTE));
+    await sample(platform, clock, slot(0));
+    expect((await events("article-intake"))[0]).toMatchObject({
+      state: "critical",
+      ended_at: null,
+    });
+
+    // 記事が片付けられて 1 件もない：分からない
+    await testDb.exec("DELETE FROM articles");
+    await sample(platform, clock, slot(1));
+    expect((await events("article-intake"))[0]).toMatchObject({
+      last_bad_at: slot(0).getTime(),
+      ended_at: null,
+    });
+
+    // 購読をやめた（消した印）：入らないのが正しいので ok
+    await testDb.exec(`UPDATE subscriptions SET deleted_at = ${slot(1).getTime()}`);
+    await sample(platform, clock, slot(2));
+    expect((await events("article-intake"))[0]?.ended_at).toBe(slot(2).getTime());
+  });
+
+  it("ARTICLE_INTAKE_STALL_MINUTES を変えると、その長さで判定する", async () => {
+    const { platform, clock } = admin({
+      configValues: defaultConfigValues({ storageLimitMib: 250, articleIntakeStallMinutes: 60 }),
+    });
+    const slot = slots();
+    const feed = await subscribeFeed(platform, {});
+    await article(platform, feed.id, new Date(slot(0).getTime() - 61 * MINUTE));
+    await sample(platform, clock, slot(0));
+    expect((await events("article-intake"))[0]).toMatchObject({
+      state: "critical",
+      worst_value: 61,
+    });
+  });
+});
+
+describe("取得の失敗の割合（feed-fetch-failure）", () => {
+  /** 購読中のフィードを count 個作り、直近に取得を試したことにする。先頭の failed 個は失敗にする */
+  async function feedsTried(
+    platform: Platform,
+    at: Date,
+    count: number,
+    failed: number,
+    errorCode = "dns",
+  ) {
+    for (let i = 0; i < count; i++) {
+      const feed = await subscribeFeed(platform, {});
+      await lastFetch(feed.id, new Date(at.getTime() - MINUTE), i < failed ? errorCode : null);
+    }
+  }
+
+  it("試したのが 9 なら分からない。10 で、失敗が 5 は critical、3 は warning、2 は ok。値は百分率", async () => {
+    const { platform, clock } = admin();
+    const slot = slots();
+    await feedsTried(platform, slot(0), 9, 9);
+    await sample(platform, clock, slot(0));
+    expect(await events("feed-fetch-failure")).toEqual([]);
+
+    await testDb.exec("DELETE FROM subscriptions");
+    await testDb.exec("DELETE FROM feeds");
+    await feedsTried(platform, slot(1), 10, 5);
+    await sample(platform, clock, slot(1));
+    expect(await events("feed-fetch-failure")).toEqual([
+      expect.objectContaining({ target: "", state: "critical", worst_value: 50, unit: "percent" }),
+    ]);
+
+    await testDb.exec("DELETE FROM subscriptions");
+    await testDb.exec("DELETE FROM feeds");
+    await feedsTried(platform, slot(2), 10, 3);
+    await sample(platform, clock, slot(2));
+    expect((await events("feed-fetch-failure"))[0]).toMatchObject({
+      state: "critical",
+      last_state: "warning",
+      ended_at: null,
+    });
+
+    await testDb.exec("DELETE FROM subscriptions");
+    await testDb.exec("DELETE FROM feeds");
+    await feedsTried(platform, slot(3), 10, 2);
+    await sample(platform, clock, slot(3));
+    expect((await events("feed-fetch-failure"))[0]?.ended_at).toBe(slot(3).getTime());
+  });
+
+  it("429 は試した数に入れて失敗に数えない。窓の外と、購読をやめたフィードは数えない。API は数だけを返す", async () => {
+    const { platform, clock } = admin();
+    const slot = slots();
+    const at = slot(0);
+    // 試した 10 のうち、失敗 4（40%）と 429 が 3
+    await feedsTried(platform, at, 7, 4);
+    await feedsTried(platform, at, 3, 3, "rate_limited");
+    // ちょうど 60 分前に試した失敗と、購読をやめたフィードの失敗は数えない
+    const old = await subscribeFeed(platform, { url: "https://old.example.com/secret-feed.xml" });
+    await lastFetch(old.id, new Date(at.getTime() - 60 * MINUTE), "dns");
+    const gone = await subscribeFeed(platform, {});
+    await lastFetch(gone.id, new Date(at.getTime() - MINUTE), "dns");
+    await testDb
+      .prepare("UPDATE subscriptions SET deleted_at = ? WHERE feed_id = ?")
+      .bind(at.getTime(), gone.id)
+      .run();
+
+    await sample(platform, clock, at);
+    expect(await events("feed-fetch-failure")).toEqual([
+      expect.objectContaining({ state: "warning", worst_value: 40 }),
+    ]);
+
+    const response = await requestApp(platform, "/api/v1/admin/status");
+    const text = await response.text();
+    expect((JSON.parse(text) as { feedActivity: unknown }).feedActivity).toEqual({
+      lastArticleAt: null,
+      subscribedFeeds: 11,
+      fetchAttempted: 10,
+      fetchFailed: 4,
+    });
+    expect(text).not.toContain("secret-feed");
+  });
+
+  it("公開フィードと Discord を合わせて見る。25% ちょうどは warning。Discord の記事が入れば取り込みも終える", async () => {
+    const { platform, clock } = admin();
+    const slot = slots();
+    const at = slot(0);
+    // 公開フィード 11（失敗 2）と、失敗した Discord の購読 1：12 のうち 3 が失敗で、ちょうど 25%
+    await feedsTried(platform, at, 11, 2);
+    await discordFeed("discord-feed", new Date(at.getTime() + 60 * MINUTE));
+    await subscribeMany(platform.db, {
+      userId: TEST_USER.id,
+      rows: [{ feedId: "discord-feed", folderId: null }],
+      now: at,
+    });
+    await lastFetch("discord-feed", new Date(at.getTime() - MINUTE), "http_status");
+    // どの記事も古い（取り込みが止まっている）
+    const [first] = (
+      await testDb.prepare("SELECT feed_id FROM subscriptions LIMIT 1").all<{ feed_id: string }>()
+    ).results;
+    await article(platform, first?.feed_id ?? "", new Date(at.getTime() - 2 * 24 * 60 * MINUTE));
+
+    await sample(platform, clock, at);
+    expect(await events("feed-fetch-failure")).toEqual([
+      expect.objectContaining({ state: "warning", worst_value: 25 }),
+    ]);
+    expect((await events("article-intake"))[0]).toMatchObject({
+      state: "critical",
+      ended_at: null,
+    });
+
+    // Discord の投稿が記事として入れば、取り込みの行を終える
+    await article(platform, "discord-feed", slot(1));
+    await sample(platform, clock, slot(1));
+    expect((await events("article-intake"))[0]?.ended_at).toBe(slot(1).getTime());
   });
 });
