@@ -5,7 +5,7 @@
 
 use std::collections::HashMap;
 
-use dom_query::{Document, NodeId, NodeRef, Selection};
+use dom_query::{Document, NodeId, NodeRef};
 use serde_json::Value;
 
 /// 記事のページに書かれた、タイトル・公開日時・要約
@@ -42,14 +42,54 @@ const ARTICLE_TYPES: &[&str] = &[
     "APIReference",
 ];
 
+/// `<title>` を探すときに見る要素の数（SVG の title を大量に並べたページで、祖先を何度もたどらないため）
+const MAX_TITLE_ELEMENTS: usize = 16;
+
+/// microdata の値として要素の文字を読むときに、たどる節の数（日時の文字は短いので、これで足りる）
+const MAX_TEXT_NODES: usize = 64;
+
+/// SVG か MathML の中の要素か
+fn in_foreign_content(node: &NodeRef) -> bool {
+    let mut current = node.parent();
+    while let Some(parent) = current {
+        if parent.node_name().is_some_and(|name| {
+            name.eq_ignore_ascii_case("svg") || name.eq_ignore_ascii_case("math")
+        }) {
+            return true;
+        }
+        current = parent.parent();
+    }
+    false
+}
+
+/// 要素の文字（textContent）。たどる節が多い要素は読まない（入れ子の深いページで、部分木を何度も
+/// つながないため）
+fn bounded_text(node: &NodeRef) -> Option<String> {
+    let mut text = String::new();
+    let mut visited = 0;
+    for descendant in node.descendants_it() {
+        visited += 1;
+        if visited > MAX_TEXT_NODES {
+            return None;
+        }
+        if descendant.is_text() {
+            text.push_str(&descendant.text());
+        }
+    }
+    Some(text)
+}
+
 /// ページの HTML から読む。`url` はページの URL（JSON-LD の `url` と比べるのに使う）
 pub fn read(doc: &Document, url: &url::Url) -> PageMetadata {
     PageMetadata {
         title: meta_content(doc, "property", "og:title").or_else(|| {
-            // SVG の中の <title> を拾わないよう、head の直下だけを見る
-            doc.select("head > title")
+            // HTML の document.title と同じく、SVG と MathML の中にない最初の <title> を使う
+            // （head の中の noscript などで body が早く始まり、title が body に入るページもあるため）
+            doc.select("title")
+                .nodes()
                 .iter()
-                .next()
+                .take(MAX_TITLE_ELEMENTS)
+                .find(|title| !in_foreign_content(title))
                 .and_then(|title| clean(&title.text()))
         }),
         published_at_ms: json_ld_published(doc, url)
@@ -240,11 +280,7 @@ fn microdata_published(doc: &Document) -> Option<i64> {
         }
         let value = match node.attr("content").or_else(|| node.attr("datetime")) {
             Some(value) => Some(value.to_string()),
-            // 子の要素を持つ要素の文字は読まない（入れ子の深いページで、部分木を何度もつながないため）
-            None if node.children().iter().all(|child| !child.is_element()) => {
-                Some(Selection::from(*node).text().to_string())
-            }
-            None => None,
+            None => bounded_text(node),
         };
         if let Some(published) = value.as_deref().and_then(parse_datetime) {
             return Some(published);
@@ -529,9 +565,14 @@ mod tests {
     }
 
     #[test]
-    fn reads_the_title_element_only_in_the_head() {
+    fn reads_the_title_element_outside_svg_and_math() {
         let page = read_html("", "<svg><title>Search icon</title></svg><h1>見出し</h1>");
         assert_eq!(page.title, None);
+        let after_svg = read_html(
+            "",
+            "<svg><title>Search icon</title></svg><math><title>式</title></math><title>記事</title>",
+        );
+        assert_eq!(after_svg.title.as_deref(), Some("記事"));
     }
 
     #[test]
@@ -555,21 +596,25 @@ mod tests {
     }
 
     #[test]
-    fn reads_microdata_text_only_from_elements_without_child_elements() {
+    fn reads_microdata_text_content() {
         let page = read_html(
             "",
             "<article itemscope itemtype=\"https://schema.org/Article\">\
-               <span itemprop=\"datePublished\">2026-11-30T00:00:00Z</span>\
+               <time itemprop=\"datePublished\"><span>2026-11-30</span>T00:00:00Z</time>\
              </article>",
         );
         assert_eq!(page.published_at_ms, Some(ms("2026-11-30T00:00:00Z")));
-        let wrapped = read_html(
+        // 節の多い要素の文字は読まない
+        let long = read_html(
             "",
-            "<article itemscope itemtype=\"https://schema.org/Article\">\
-               <div itemprop=\"datePublished\"><span>2026-11-30T00:00:00Z</span></div>\
-             </article>",
+            &format!(
+                "<article itemscope itemtype=\"https://schema.org/Article\">\
+                   <div itemprop=\"datePublished\">2026-11-30T00:00:00Z{}</div>\
+                 </article>",
+                "<span></span>".repeat(64)
+            ),
         );
-        assert_eq!(wrapped.published_at_ms, None);
+        assert_eq!(long.published_at_ms, None);
     }
 
     #[test]
@@ -581,13 +626,12 @@ mod tests {
             "<div itemprop=\"datePublished\">x".repeat(depth),
             "</div>".repeat(depth)
         );
-        let started = std::time::Instant::now();
         let doc = Document::from(html);
-        let parsed = started.elapsed();
+        let started = std::time::Instant::now();
         let page = read(&doc, &url::Url::parse(PAGE_URL).unwrap());
         assert_eq!(page.published_at_ms, Some(ms("2026-11-30T00:00:00Z")));
-        // 読むのは、HTML を解析するのと同じくらいの時間で終わる
-        assert!(started.elapsed() - parsed < parsed * 4 + std::time::Duration::from_millis(500));
+        // 要素ごとに祖先や部分木をたどると、デバッグのビルドで数秒かかる（線形なら数十 ms）
+        assert!(started.elapsed() < std::time::Duration::from_secs(1));
     }
 
     #[test]

@@ -329,6 +329,15 @@ mod tests {
     }
 
     #[test]
+    fn reads_the_title_after_a_noscript_in_the_head() {
+        // scripting の無い解析では、head の中の noscript の img で body が始まり、title は body に入る
+        let html = "<html><head><meta charset=\"utf-8\"><noscript><img src=\"https://pixel.example/tr?id=1\"></noscript>\
+                    <title>記事の見出し</title></head><body></body></html>";
+        let page = read_article_page(html.as_bytes(), None, "https://example.com/posts/1").unwrap();
+        assert_eq!(page.metadata.title.as_deref(), Some("記事の見出し"));
+    }
+
+    #[test]
     fn rejects_an_invalid_document_url() {
         let result = extract(page(&long_paragraphs()).as_bytes(), None, "not a url");
         assert!(matches!(result, Err(ExtractError::InvalidInput(_))));
