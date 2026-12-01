@@ -521,15 +521,65 @@ fn card_date(card: &NodeRef) -> Option<i64> {
 
 /// 要素の文字。空白をまとめ、たどる節を MAX_TEXT_NODES までにする
 fn bounded_text(node: &NodeRef) -> String {
+    let is_block = |node: &NodeRef| {
+        node.node_name()
+            .is_some_and(|name| BLOCKS.contains(&name.to_ascii_lowercase().as_str()))
+    };
     let mut text = String::new();
     for descendant in node.descendants_it().take(MAX_TEXT_NODES) {
+        // ブロックの要素の始まりと、ブロックの要素のすぐあとにだけ空白を入れる（インラインの要素で
+        // 区切った日付 `<span>2026</span>/<span>11</span>` を、ひと続きの文字のまま読むため）
+        if is_block(&descendant)
+            || descendant
+                .prev_sibling()
+                .is_some_and(|sibling| is_block(&sibling))
+        {
+            text.push(' ');
+        }
         if descendant.is_text() {
             text.push_str(&descendant.text());
-            text.push(' ');
         }
     }
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
+
+/// 文字を読むときに、境目に空白を入れる要素
+const BLOCKS: &[&str] = &[
+    "address",
+    "article",
+    "aside",
+    "blockquote",
+    "br",
+    "dd",
+    "div",
+    "dl",
+    "dt",
+    "figcaption",
+    "figure",
+    "footer",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "header",
+    "hr",
+    "img",
+    "li",
+    "main",
+    "nav",
+    "ol",
+    "p",
+    "picture",
+    "pre",
+    "section",
+    "table",
+    "td",
+    "th",
+    "tr",
+    "ul",
+];
 
 /// 空白を除いた文字の数。limit まで数える
 fn text_chars(node: &NodeRef, limit: usize) -> usize {

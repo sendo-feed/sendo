@@ -492,3 +492,33 @@ fn keeps_an_anchor_that_contains_another_heading_link() {
     // 外側のリンクも、カードとして残る（本流と同じパスの先頭の部分なので記事になる）
     assert!(urls(&found).contains(&"https://example.com/blog/outer"));
 }
+
+#[test]
+fn reads_dates_split_by_inline_elements_and_separates_blocks() {
+    let list: String = (1..=3)
+        .map(|i| {
+            format!(
+                "<article><a href=\"/blog/p{i}\"><h3>記事 {i}</h3></a>\
+                 <time><span>2026</span>/<span>11</span>/<span>30</span></time></article>"
+            )
+        })
+        .collect();
+    let found = cards(&format!("<section>{list}</section>"));
+    assert_eq!(
+        found.cards[0].published_at_ms,
+        parse_card_date("2026-11-30")
+    );
+    // ブロックの境目では語がつながらない
+    let blocks: String = (1..=3)
+        .map(|i| {
+            format!(
+                "<article><a href=\"/blog/q{i}\"><h3>記事 {i}</h3></a><p>2026-11-29</p><p>12 min read</p></article>"
+            )
+        })
+        .collect();
+    let found = cards(&format!("<section>{blocks}</section>"));
+    assert_eq!(
+        found.cards[0].published_at_ms,
+        parse_card_date("2026-11-29")
+    );
+}
