@@ -5,7 +5,14 @@ import { articles } from "../../src/db/schema";
 import { runJob } from "../../src/jobs";
 import { runFetchFeed } from "../../src/jobs/fetch-feed";
 import type { PageContentExtractor } from "../../src/platform";
-import { createTestPlatform, createUser, fakeFetch, requestApp, subscribeFeed } from "../helpers";
+import {
+  createTestPlatform,
+  createUser,
+  fakeFetch,
+  requestApp,
+  subscribeFeed,
+  unusedReadArticlePage,
+} from "../helpers";
 
 /*
  * 記事のページを取りにいくときの行儀（docs/decisions/content.md の 17、18）。同じホストへは 1 本ずつ
@@ -24,6 +31,7 @@ const extractor: PageContentExtractor = {
     const text = "抜いた本文には、記事の内容が段落ごとに書かれています。".repeat(6);
     return { title: "記事", html: `<p>${text}</p>`, textLength: text.length };
   },
+  readArticlePage: unusedReadArticlePage,
 };
 
 const html = () => new Response(PAGE_HTML, { headers: { "content-type": "text/html" } });

@@ -11,6 +11,7 @@ import type {
   AnalysisCandidate,
   ArticleAnalysisInput,
   ArticleAnalyzer,
+  ArticlePage,
   ExtractedPage,
   LanguageDetectionResult,
   LanguageDetector,
@@ -53,6 +54,15 @@ export interface NativeModule {
     contentType: string | null,
     url: string,
   ): Promise<ExtractedPage | null>;
+  /** napi-rs は、値のない項目を省く（null にしない） */
+  readArticlePage(
+    bytes: Uint8Array,
+    contentType: string | null,
+    url: string,
+  ): Promise<{
+    metadata: { title?: string | null; publishedAt?: number | null; description?: string | null };
+    content?: ExtractedPage | null;
+  }>;
   analysisInfo(): { candidateRevision: number; embeddingRevision: number; dimension: number };
   loadEmbeddingModel(tokenizer: Uint8Array, model: Uint8Array, config: Uint8Array): Promise<void>;
   analyzeArticle(input: ArticleAnalysisInput): Promise<{
@@ -139,5 +149,16 @@ export function createPageContentExtractor(native: NativeModule): PageContentExt
       removeImage: async (html, src, url) => (await native.removePageImage(html, src, url)).html,
     },
     extract: ({ bytes, contentType, url }) => native.extractPageContent(bytes, contentType, url),
+    readArticlePage: async ({ bytes, contentType, url }): Promise<ArticlePage> => {
+      const { metadata, content } = await native.readArticlePage(bytes, contentType, url);
+      return {
+        metadata: {
+          title: metadata.title ?? null,
+          publishedAt: metadata.publishedAt ?? null,
+          description: metadata.description ?? null,
+        },
+        content: content ?? null,
+      };
+    },
   };
 }

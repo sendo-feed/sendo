@@ -1,4 +1,5 @@
-//! 記事のページから本文を抜く（docs/decisions/content.md の 10〜14）。
+//! 記事のページから本文を抜く（docs/decisions/content.md の 10〜14）。記事の一覧のページから見つけた記事では、
+//! 同じ呼び出しで、タイトル・公開日時・要約も読む（docs/decisions/page-feeds.md の 9）。
 //!
 //! 外への取得と DB には触らない（docs/decisions/tech-stack.md の 5）。TypeScript の側が取ってきた
 //! バイト列を受け取り、文字コードを決め、画像を正規化し、元の DOM から本文領域を選んで返す。
@@ -7,9 +8,11 @@
 
 mod blocks;
 pub mod media;
+pub mod metadata;
 mod normalize;
 
 use encoding_rs::{Encoding, UTF_8};
+pub use metadata::PageMetadata;
 
 /// 抜いた本文
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -20,6 +23,15 @@ pub struct Extracted {
     pub html: String,
     /// 本文の文字数（タグを除いたもの）
     pub text_length: usize,
+}
+
+/// 記事のページを読んだ結果
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArticlePage {
+    /// ページに書かれたタイトル・公開日時・要約。本文が見つからなくても返す
+    pub metadata: PageMetadata,
+    /// 抜いた本文。本文が見つからなければ None
+    pub content: Option<Extracted>,
 }
 
 /// 本文を抜けなかった理由
@@ -62,6 +74,35 @@ pub fn extract(
     }
     let normalized = normalize::normalize(&html, url);
     blocks::extract(&normalized, url)
+}
+
+/// 記事のページのバイト列から、本文と、タイトル・公開日時・要約を一度に読む
+/// （docs/decisions/page-feeds.md の 9）。引数は [`extract`] と同じ。
+///
+/// 本文が見つからないとき（本文の抜き取りが panic したときを含む）も、読めたタイトル・公開日時・要約を返す。
+/// URL が正しくないときだけ失敗する
+pub fn read_article_page(
+    bytes: &[u8],
+    content_type: Option<&str>,
+    url: &str,
+) -> Result<ArticlePage, ExtractError> {
+    let html = decode(bytes, content_type);
+    let base =
+        url::Url::parse(url).map_err(|error| ExtractError::InvalidInput(error.to_string()))?;
+    if !matches!(base.scheme(), "http" | "https") {
+        return Err(ExtractError::InvalidInput("expected an HTTP URL".into()));
+    }
+    let metadata = metadata::read(&dom_query::Document::from(html.as_str()), &base);
+    // 本文の抜き取りが panic しても、読めたタイトル・公開日時・要約は返す（本文は抜けなかったものとする）
+    let content = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        blocks::extract(&normalize::normalize(&html, url), url)
+    }));
+    let content = match content {
+        Ok(Ok(extracted)) => Some(extracted),
+        Ok(Err(ExtractError::NoContent)) | Err(_) => None,
+        Ok(Err(error)) => return Err(error),
+    };
+    Ok(ArticlePage { metadata, content })
 }
 
 /// 文字コードを決めて、文字列にする。
@@ -230,6 +271,70 @@ mod tests {
             "https://example.com/",
         );
         assert_eq!(result, Err(ExtractError::NoContent));
+    }
+
+    #[test]
+    fn reads_the_metadata_with_the_body() {
+        let html = page(&long_paragraphs()).replace(
+            "<head>",
+            "<head><meta property=\"og:title\" content=\"見出し\"><meta name=\"description\" content=\"要約\">\
+             <script type=\"application/ld+json\">{\"@type\":\"BlogPosting\",\"datePublished\":\"2026-11-30T00:00:00Z\"}</script>",
+        );
+        let page = read_article_page(
+            html.as_bytes(),
+            Some("text/html"),
+            "https://example.com/posts/1",
+        )
+        .unwrap();
+        assert_eq!(page.metadata.title.as_deref(), Some("見出し"));
+        assert_eq!(page.metadata.description.as_deref(), Some("要約"));
+        assert_eq!(
+            page.metadata.published_at_ms,
+            metadata::parse_datetime("2026-11-30T00:00:00Z")
+        );
+        let content = page.content.unwrap();
+        // 本文は extract と同じ
+        let extracted = extract(
+            html.as_bytes(),
+            Some("text/html"),
+            "https://example.com/posts/1",
+        )
+        .unwrap();
+        assert_eq!(content, extracted);
+    }
+
+    #[test]
+    fn reads_the_metadata_of_a_page_without_content() {
+        let (bytes, _, _) = encoding_rs::SHIFT_JIS.encode(
+            "<html><head><title>短いページ</title><meta name=\"description\" content=\"説明\">\
+             <meta property=\"article:published_time\" content=\"2026-11-30T09:00:00+09:00\"></head><body></body></html>",
+        );
+        let page = read_article_page(
+            &bytes,
+            Some("text/html; charset=Shift_JIS"),
+            "https://example.com/",
+        )
+        .unwrap();
+        assert_eq!(page.content, None);
+        assert_eq!(page.metadata.title.as_deref(), Some("短いページ"));
+        assert_eq!(page.metadata.description.as_deref(), Some("説明"));
+        assert_eq!(
+            page.metadata.published_at_ms,
+            metadata::parse_datetime("2026-11-30T00:00:00Z")
+        );
+        assert!(matches!(
+            read_article_page(&bytes, None, "ftp://example.com/"),
+            Err(ExtractError::InvalidInput(_))
+        ));
+    }
+
+    #[test]
+    fn reads_the_title_after_a_noscript_in_the_head() {
+        // scripting の無い解析では、head の中の noscript の img で body が始まり、title は body に入る
+        let html = "<html><head><meta charset=\"utf-8\"><noscript><img src=\"https://pixel.example/tr?id=1\"></noscript>\
+                    <title>記事の見出し</title></head><body></body></html>";
+        let page = read_article_page(html.as_bytes(), None, "https://example.com/posts/1").unwrap();
+        assert_eq!(page.metadata.title.as_deref(), Some("記事の見出し"));
     }
 
     #[test]

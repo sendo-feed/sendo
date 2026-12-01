@@ -9,7 +9,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use napi::bindgen_prelude::{AsyncTask, Float32Array, Uint8Array};
 use napi::{Env, Error, Result, Status, Task};
 use napi_derive::napi;
-use sendo_extract::{ExtractError, Extracted};
+use sendo_extract::{ArticlePage, ExtractError, Extracted};
 
 #[napi(object)]
 pub struct LanguageDetectorInfo {
@@ -113,6 +113,76 @@ pub fn extract_page_content(
     url: String,
 ) -> AsyncTask<ExtractTask> {
     AsyncTask::new(ExtractTask {
+        bytes: bytes.to_vec(),
+        content_type,
+        url,
+    })
+}
+
+/// 記事のページに書かれたタイトル・公開日時・要約（docs/decisions/page-feeds.md の 9）
+#[napi(object)]
+pub struct ArticlePageMetadata {
+    pub title: Option<String>,
+    /// 公開日時（UNIX 時刻のミリ秒）
+    pub published_at: Option<f64>,
+    pub description: Option<String>,
+}
+
+/// 記事のページを読んだ結果。本文が見つからなければ content は null
+#[napi(object)]
+pub struct ArticlePageResult {
+    pub metadata: ArticlePageMetadata,
+    pub content: Option<ExtractedPage>,
+}
+
+pub struct ReadArticlePageTask {
+    bytes: Vec<u8>,
+    content_type: Option<String>,
+    url: String,
+}
+
+impl Task for ReadArticlePageTask {
+    type Output = ArticlePage;
+    type JsValue = ArticlePageResult;
+
+    /// スレッドプールの上で動く
+    fn compute(&mut self) -> Result<Self::Output> {
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            sendo_extract::read_article_page(&self.bytes, self.content_type.as_deref(), &self.url)
+        }));
+        match result {
+            Ok(Ok(page)) => Ok(page),
+            Ok(Err(error)) => Err(Error::new(Status::InvalidArg, error.to_string())),
+            Err(_) => Err(Error::new(Status::GenericFailure, "extraction panicked")),
+        }
+    }
+
+    fn resolve(&mut self, _env: Env, output: Self::Output) -> Result<Self::JsValue> {
+        Ok(ArticlePageResult {
+            metadata: ArticlePageMetadata {
+                title: output.metadata.title,
+                // ミリ秒の UNIX 時刻は、2^53 より十分小さいので、数として正確に表せる
+                published_at: output.metadata.published_at_ms.map(|ms| ms as f64),
+                description: output.metadata.description,
+            },
+            content: output.content.map(|extracted| ExtractedPage {
+                title: extracted.title,
+                html: extracted.html,
+                text_length: u32::try_from(extracted.text_length).unwrap_or(u32::MAX),
+            }),
+        })
+    }
+}
+
+/// 記事のページのバイト列から、本文と、タイトル・公開日時・要約を一度に読む
+/// （docs/decisions/page-feeds.md の 9）。本文が見つからなくても、読めたものを返す
+#[napi]
+pub fn read_article_page(
+    bytes: Uint8Array,
+    content_type: Option<String>,
+    url: String,
+) -> AsyncTask<ReadArticlePageTask> {
+    AsyncTask::new(ReadArticlePageTask {
         bytes: bytes.to_vec(),
         content_type,
         url,

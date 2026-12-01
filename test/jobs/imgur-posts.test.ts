@@ -10,7 +10,14 @@ import type { PageContentExtractor, Platform } from "../../src/platform";
 import { createPageContentExtractor, loadNativeModule } from "../../src/platform/node/native";
 import { NATIVE_MODULE } from "../db";
 import { JPEG } from "../fixtures/images";
-import { createTestPlatform, createUser, fakeFetch, requestApp, subscribeFeed } from "../helpers";
+import {
+  createTestPlatform,
+  createUser,
+  fakeFetch,
+  requestApp,
+  subscribeFeed,
+  unusedReadArticlePage,
+} from "../helpers";
 
 /*
  * Imgur の公式埋め込みのうち、投稿やアルバムのページを書いた形は、ページの本文で投稿のページを調べて
@@ -424,6 +431,7 @@ describe("Imgur の投稿のページを調べない場合", () => {
     async extract() {
       return { title: "記事", html: extracted, textLength: extracted.length };
     },
+    readArticlePage: unusedReadArticlePage,
   });
 
   it("サニタイズしたあとで 100 文字に満たない本文では、取りにいかない", async () => {
