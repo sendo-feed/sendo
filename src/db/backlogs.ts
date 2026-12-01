@@ -133,9 +133,9 @@ export function backlogLimits(
       delayAfterMinutes: configValues.articleLanguageBacklogDelayMinutes,
       measuredFrom: "oldest",
     },
-    // 裏の区切りごとの索引の仕事（jobs/article-search.ts）
+    // 連鎖で積み、残りは続きの仕事に引き継ぐ。遡及は裏の区切りごとに待ちに入れる（jobs/article-search.ts）
     "article-search": {
-      perRunCount: configValues.searchIndexPerJobCount,
+      perRunCount: null,
       delayAfterMinutes: configValues.articleSearchBacklogDelayMinutes,
       measuredFrom: "oldest",
     },
@@ -237,7 +237,7 @@ function reportQueries(input: BacklogInput): Record<BacklogName, SQL> {
       )
     `,
     // 待ちの表の行（やり直しを待つ行も含む）と、遡及がまだなら索引のない記事（createSqliteArticleSearch の
-    // pending）。積んだ時刻（秒）がない行は、記事を取り込んだ時刻で代える
+    // backfill）。積んだ時刻（秒）がない行は、記事を取り込んだ時刻で代える
     "article-search": sql`
       select count(*) as pending, min(at) as oldest, ${progressOf("article-search")} as last
       from (

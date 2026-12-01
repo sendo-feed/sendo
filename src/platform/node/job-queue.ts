@@ -71,6 +71,8 @@ export type JobRunner = (job: Job) => Promise<void>;
 /** 同時に 1 本だけ動かす仕事の枠の名前。枠のない仕事は null */
 function slotOf(job: Job): string | null {
   if (job.type === "backfill-article-analyses") return "article-analysis-backfill";
+  // 検索の索引は、全体で 1 つ（docs/decisions/article-search.md の 3）
+  if (job.type === "index-article-search") return "article-search";
   // 自動のタグ付けの判定し直しは、人ごとに 1 つ（docs/decisions/auto-tagging.md の「判定の仕事」）
   if (job.type === "rejudge-tags") return `tag-rejudge:${job.userId}`;
   // 判定の仕事も人ごとに 1 つ（判定し直しとは別の枠）

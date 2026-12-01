@@ -26,6 +26,7 @@ import { FIXED_VALUES } from "../platform/config-values";
 import { fetchIntervalMs, storageLimitBytes } from "../platform/resolve-config-values";
 import { enqueueArticleAnalyses } from "./article-analyses";
 import { enqueueArticleLanguages } from "./article-languages";
+import { enqueueArticleSearch } from "./article-search";
 import { notifyBells } from "./bell-notifications";
 import { runFetchDiscord } from "./fetch-discord";
 import {
@@ -220,6 +221,9 @@ export async function runFetchFeed(
       platform,
       insertedArticles.filter((article) => article.url === null).map((article) => article.id),
     );
+    // 新しい記事は、行を入れた文の中で索引の待ちに入っている。索引の仕事を積む
+    // （docs/decisions/article-search.md の 3）。積めなければ定期実行が拾う
+    if (insertedArticles.length > 0) await enqueueArticleSearch(platform);
 
     // フィードに今載っているかは、解析できたときだけ記録する。打ち切った場合は、
     // 見えなかった記事を「外れた」と扱わない（MAX_ITEMS 件での打ち切りも含む）。

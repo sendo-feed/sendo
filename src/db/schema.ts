@@ -741,11 +741,9 @@ export const articleSearchDocuments = sqliteTable("article_search_documents", {
   bytes: integer("bytes").notNull(),
 });
 
-/** 検索索引を作る順番と、UTC の日ごとの追加・更新件数。 */
+/** 検索索引の遡及の位置（docs/decisions/article-search.md の 3）。 */
 export const articleSearchState = sqliteTable("article_search_state", {
   id: integer("id").primaryKey(),
-  day: integer("day").notNull().default(-1),
-  writes: integer("writes").notNull().default(0),
   backfillAfter: text("backfill_after"),
   backfillDone: integer("backfill_done", { mode: "boolean" }).notNull().default(false),
 });

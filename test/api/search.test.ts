@@ -5,7 +5,6 @@ import { insertArticles } from "../../src/db/articles";
 import { setArticlesState } from "../../src/db/inbox";
 import { createAccessToken } from "../../src/db/tokens";
 import { indexArticleSearch } from "../../src/jobs/article-search";
-import { defaultConfigValues } from "../../src/platform/resolve-config-values";
 import { testDb } from "../db";
 import { addToInbox, createTestPlatform, createUser, subscribeFeed } from "../helpers";
 
@@ -83,17 +82,11 @@ describe("MCP の記事検索", () => {
       articles: [{ id: bodyMatch.id, snippet: expect.stringContaining("日本語") }],
     });
 
-    await testDb.exec("UPDATE article_search_state SET day = unixepoch() / 86400, writes = 1499");
+    // 2 つの仕事が重なっても、同じ記事の索引は 1 行だけ
     await Promise.all([indexArticleSearch(platform), indexArticleSearch(platform)]);
-    const counted = await testDb.prepare("SELECT writes FROM article_search_state").first();
-    expect(counted).toEqual({ writes: 1500 });
     expect(
       await testDb.prepare("SELECT count(*) AS indexed FROM article_search_documents").first(),
-    ).toEqual({ indexed: 1 });
-
-    await testDb.exec("UPDATE article_search_state SET writes = 0");
-    await testDb.exec("UPDATE article_search_pending SET retry_at = 0");
-    await indexArticleSearch(platform);
+    ).toEqual({ indexed: 4 });
 
     const query = {
       keyword: ".NET",
@@ -130,59 +123,5 @@ describe("MCP の記事検索", () => {
       articles: [],
       nextCursor: null,
     });
-  });
-});
-
-describe("検索の索引の数（SEARCH_INDEX_PER_JOB_COUNT、SEARCH_INDEX_PER_DAY_COUNT）", () => {
-  async function seedArticles(platform: ReturnType<typeof createTestPlatform>["platform"]) {
-    await testDb.exec("DELETE FROM feeds");
-    await testDb.exec("DELETE FROM article_search_pending");
-    await testDb.exec(
-      "UPDATE article_search_state SET backfill_after = NULL, backfill_done = 0, day = unixepoch() / 86400, writes = 0",
-    );
-    const feed = await subscribeFeed(platform, {});
-    const published = new Date("2026-09-01T00:00:00Z");
-    await insertArticles(
-      platform.db,
-      ["一", "二", "三"].map((title) => ({
-        id: crypto.randomUUID(),
-        guid: crypto.randomUUID(),
-        feedId: feed.id,
-        title: `記事${title}`,
-        url: "https://example.com/article",
-        summary: null,
-        author: null,
-        publishedAt: published,
-        createdAt: published,
-      })),
-    );
-  }
-  const indexed = async () =>
-    (
-      await testDb
-        .prepare("SELECT count(*) AS n FROM article_search_documents")
-        .first<{ n: number }>()
-    )?.n;
-
-  it("1 回の区切りに索引する数を 1 にすると、1 回で 1 件ずつ進む", async () => {
-    const { platform } = createTestPlatform({
-      configValues: defaultConfigValues({ searchIndexPerJobCount: 1 }),
-    });
-    await seedArticles(platform);
-    for (let round = 1; round <= 3; round++) {
-      await indexArticleSearch(platform);
-      expect(await indexed(), `${round}`).toBe(round);
-    }
-    for (let round = 0; round < 5; round++) await indexArticleSearch(platform);
-    expect(await indexed()).toBe(3);
-  });
-
-  it("1 日の上限を 1 にすると、その日は 1 件だけ索引する", async () => {
-    const { platform } = createTestPlatform({
-      configValues: defaultConfigValues({ searchIndexPerDayCount: 1 }),
-    });
-    await seedArticles(platform);
-    for (let round = 0; round < 5; round++) await indexArticleSearch(platform);
-    expect(await indexed()).toBe(1);
   });
 });

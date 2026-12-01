@@ -36,6 +36,7 @@ import type { Platform } from "../platform";
 import { FIXED_VALUES } from "../platform/config-values";
 import { fetchIntervalMs, storageLimitBytes } from "../platform/resolve-config-values";
 import { enqueueArticleAnalyses } from "./article-analyses";
+import { enqueueArticleSearch } from "./article-search";
 import { notifyBells } from "./bell-notifications";
 import type { FetchFeedOutcome } from "./fetch-feed";
 import { nextFetchInterval } from "./fetch-slots";
@@ -161,6 +162,9 @@ export async function runFetchDiscord(
   // Discord の投稿はページから抜かないので、取り込んだときに解析を積む
   // （docs/decisions/article-analysis.md の 1）。積めなくても、取得は失敗にしない
   await enqueueArticleAnalyses(platform, [...insertedIds]);
+  // 新しい投稿は、行を入れた文の中で索引の待ちに入っている。索引の仕事を積む
+  // （docs/decisions/article-search.md の 3）。積めなければ定期実行が拾う
+  if (insertedIds.size > 0) await enqueueArticleSearch(platform);
   const usage = await readStorageUsage(db);
   if (inserted !== articles.length) {
     // 容量のトリガーで一部だけ入らなかった場合は、次回も同じ範囲を取り直す。

@@ -274,15 +274,33 @@ export type SearchInput = {
   revision: string;
 };
 
+/**
+ * 索引を書いた結果。stored：書いた。stale：入力が変わったか、同じ版の索引がすでにある。storage-full：書いたあとの
+ * 使用量が上限の 80% を超えるので書かなかった（docs/decisions/article-search.md の 3）
+ */
+export type SearchStoreResult = "stored" | "stale" | "storage-full";
+
+/** 検索の索引（docs/decisions/article-search.md の 3） */
 export interface ArticleSearch {
+  /**
+   * 時期の来た待ちを limit 件まで返す。新しい記事の待ち（積んだ時刻のある行）を積んだ時刻の古い順に、そのあと
+   * 遡及の待ち（積んだ時刻のない行）を記事の ID の順に返す
+   */
   pending(limit: number): Promise<SearchInput[]>;
+  /** 時期の来た待ちが残っているか */
+  hasDue(): Promise<boolean>;
+  /**
+   * 遡及を進める。時期の来た新しい記事の待ちがなければ、索引のない記事を、前回の位置から記事の ID の順に
+   * limit 件まで遡及の待ちに入れる。入れた数を返す
+   */
+  backfill(limit: number): Promise<number>;
   retry(input: Pick<SearchInput, "articleId" | "revision">): Promise<void>;
   store(input: {
     articleId: string;
     revision: string;
     content: string;
     bytes: number;
-  }): Promise<boolean>;
+  }): Promise<SearchStoreResult>;
   find(input: ArticleListInput & { keyword: string }): Promise<{
     items: (InboxArticle & { snippet: string })[];
     next: ArticleCursor | null;

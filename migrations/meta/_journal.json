@@ -778,6 +778,20 @@
       "when": 1796103945165,
       "tag": "0110_concerned_speed_demon",
       "breakpoints": true
+    },
+    {
+      "idx": 111,
+      "version": "6",
+      "when": 1796165699898,
+      "tag": "0111_article-search-no-daily-writes",
+      "breakpoints": true
+    },
+    {
+      "idx": 112,
+      "version": "6",
+      "when": 1796165708800,
+      "tag": "0112_wise_the_santerians",
+      "breakpoints": true
     }
   ]
 }

@@ -4,6 +4,7 @@ import type { Platform } from "../platform";
 import { FIXED_VALUES } from "../platform/config-values";
 import type { SystemSampler } from "../system-status/sampler";
 import { enqueueAnalysisBackground } from "./article-analyses";
+import { enqueueArticleSearchBackground } from "./article-search";
 import { enqueueStalledTagJudging } from "./tag-judging";
 
 /**
@@ -121,7 +122,7 @@ export function isSampleSlot(scheduledTime: Date): boolean {
 export async function runScheduled(
   platform: Pick<
     Platform,
-    "db" | "jobs" | "now" | "articleAnalysis" | "syncUpdates" | "configValues"
+    "db" | "jobs" | "now" | "articleAnalysis" | "articleSearch" | "syncUpdates" | "configValues"
   >,
   scheduledTime: Date,
   options: { sampler?: Pick<SystemSampler, "take"> } = {},
@@ -153,11 +154,6 @@ export async function runScheduled(
       error,
     });
   }
-  try {
-    await platform.jobs.enqueue([{ type: "index-article-search" }]);
-  } catch (error) {
-    console.warn("could not enqueue article search indexing; retrying at the next schedule", {
-      error,
-    });
-  }
+  // 積めなかった・落ちた索引の待ちを拾い、遡及を進める（docs/decisions/article-search.md の 3）
+  await enqueueArticleSearchBackground(platform);
 }

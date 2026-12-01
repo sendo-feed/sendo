@@ -38,7 +38,7 @@ const DEFAULT_LIMITS: Record<string, { perRunCount: number | null; delayAfterMin
   "feed-fetch": { perRunCount: 1800, delayAfterMinutes: 10 },
   "discord-fetch": { perRunCount: 1800, delayAfterMinutes: 10 },
   "article-language": { perRunCount: null, delayAfterMinutes: 20 },
-  "article-search": { perRunCount: 10, delayAfterMinutes: 20 },
+  "article-search": { perRunCount: null, delayAfterMinutes: 20 },
   "article-analysis": { perRunCount: 1000, delayAfterMinutes: 80 },
   "article-analysis-backfill": { perRunCount: null, delayAfterMinutes: 60 },
   translation: { perRunCount: null, delayAfterMinutes: 120 },
@@ -245,7 +245,7 @@ describe("積み残しを報告する口（docs/decisions/system-status.md の 2
     expect(rows["article-search"]?.pending).toBe(1);
   });
 
-  it("検索の索引：1 件入れたあとの記事で失敗しても、入れた分は進んだと記録する", async () => {
+  it("検索の索引：1 件入れたあとの記事で失敗しても、入れた分は進んだと記録し、失敗した記事は待ちに残る", async () => {
     const platform = admin();
     await insertFeed(platform.db, { id: "feed", url: "https://example.com/feed", now: new Date() });
     await seedArticle(platform, { feedId: "feed" });
@@ -261,9 +261,8 @@ describe("積み残しを報告する口（docs/decisions/system-status.md の 2
         },
       },
     });
-    await expect(runJob(failing, { type: "index-article-search" })).rejects.toThrow(
-      "disk I/O error",
-    );
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    await runJob(failing, { type: "index-article-search" });
     const rows = await backlogs();
     expect(rows["article-search"]?.pending).toBe(1);
     expect(rows["article-search"]?.lastProgressAt).not.toBeNull();
@@ -463,6 +462,7 @@ describe("積み残しの遅れの状態（docs/decisions/system-status.md の 2
     const configValues = {
       ...defaultConfigValues(),
       feedLeaseRoundsPerScheduleCount: 3,
+      // 検索の索引は連鎖と続きの仕事で流すので、1 つの仕事の数によらず 1 回の上限はない
       searchIndexPerJobCount: 7,
       analysisRepickPerScheduleCount: 50,
       feedFetchBacklogDelayMinutes: 15,
@@ -471,7 +471,7 @@ describe("積み残しの遅れの状態（docs/decisions/system-status.md の 2
     const rows = await backlogs({ configValues });
     expect(rows["feed-fetch"]).toMatchObject({ perRunCount: 90 * 3, delayAfterMinutes: 15 });
     expect(rows["discord-fetch"]).toMatchObject({ perRunCount: 90 * 3, delayAfterMinutes: 10 });
-    expect(rows["article-search"]).toMatchObject({ perRunCount: 7 });
+    expect(rows["article-search"]).toMatchObject({ perRunCount: null });
     expect(rows["article-analysis"]).toMatchObject({ perRunCount: 50 });
     expect(rows["storage-measure"]).toMatchObject({ perRunCount: null, delayAfterMinutes: 90 });
   });
@@ -479,15 +479,17 @@ describe("積み残しの遅れの状態（docs/decisions/system-status.md の 2
   it("待ちが 1 回に拾える数と同じなら on_schedule、超えれば delay_expected", async () => {
     const platform = admin();
     await insertFeed(platform.db, { id: "feed", url: "https://example.com/feed", now: new Date() });
+    const configValues = { ...defaultConfigValues(), analysisRepickPerScheduleCount: 10 };
     for (let i = 0; i < 10; i++) await seedArticle(platform, { feedId: "feed" });
-    let rows = await backlogs();
-    expect(rows["article-search"]).toMatchObject({ pending: 10, state: "on_schedule" });
-    // 1 回の上限のない仕組みは、数では delay_expected にならない
-    expect(rows["article-language"]).toMatchObject({ pending: 10, state: "on_schedule" });
+    let rows = await backlogs({ configValues });
+    expect(rows["article-analysis"]).toMatchObject({ pending: 10, state: "on_schedule" });
 
     await seedArticle(platform, { feedId: "feed" });
-    rows = await backlogs();
-    expect(rows["article-search"]).toMatchObject({ pending: 11, state: "delay_expected" });
+    rows = await backlogs({ configValues });
+    expect(rows["article-analysis"]).toMatchObject({ pending: 11, state: "delay_expected" });
+    // 1 回の上限のない仕組み（連鎖で流す言語の判定と検索の索引）は、数では delay_expected にならない
+    expect(rows["article-language"]).toMatchObject({ pending: 11, state: "on_schedule" });
+    expect(rows["article-search"]).toMatchObject({ pending: 11, state: "on_schedule" });
   });
 
   it("待った長さが遅れとみなす長さと同じなら遅れにせず、1 ミリ秒超えれば delayed", async () => {
