@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "aeb34694-674b-4215-8bba-2080e4eac6d6",
+  "id": "d5b83ad7-021c-4306-8504-29b38e75245f",
   "prevId": "4753fec1-b975-4534-b0eb-1278e7c014ce",
   "tables": {
     "access_tokens": {
@@ -194,20 +194,6 @@
         "depth": {
           "name": "depth",
           "type": "integer",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "link_kind": {
-          "name": "link_kind",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "link_url": {
-          "name": "link_url",
-          "type": "text",
           "primaryKey": false,
           "notNull": false,
           "autoincrement": false
@@ -3956,6 +3942,13 @@
         "fetch_failed": {
           "name": "fetch_failed",
           "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "external_calls": {
+          "name": "external_calls",
+          "type": "text",
           "primaryKey": false,
           "notNull": false,
           "autoincrement": false

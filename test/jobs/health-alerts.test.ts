@@ -77,6 +77,8 @@ async function createWorld(
     overrides?: Partial<Platform>;
     /** 判定する指標。省くとテスト用の指標だけ */
     metrics?: readonly HealthMetric[];
+    /** テスト用の指標に足して判定する指標 */
+    extraMetrics?: readonly HealthMetric[];
   } = {},
 ) {
   const clock = { now: new Date(Math.ceil(Date.now() / SLOT_MS) * SLOT_MS) };
@@ -109,7 +111,9 @@ async function createWorld(
     /** 本番と同じく、10 分の区切りの定期実行で標本を取り、終わるまで待つ */
     async sample(i: number) {
       clock.now = new Date(start + i * SLOT_MS);
-      const sampler = createSystemSampler(platform, { metrics: options.metrics ?? [fake2.metric] });
+      const sampler = createSystemSampler(platform, {
+        metrics: options.metrics ?? [fake2.metric, ...(options.extraMetrics ?? [])],
+      });
       await runScheduled(platform, clock.now, { sampler });
       await sampler.stop();
     },
@@ -440,6 +444,57 @@ describe("決定の 12 の指標の知らせ", () => {
   });
 });
 
+describe("プッシュサービスの失敗（external-service の web-push）", () => {
+  it("送るのに失敗した要求を数え、1 台だけなら注意、2 台にわたれば危険。404 ／ 410 は数えない", async () => {
+    const { externalServiceMetric } = await import("../../src/system-status/health");
+    const world = await createWorld({ extraMetrics: [externalServiceMetric] });
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const phone = await world.register();
+    const failing = new Set([phone]);
+    world.service.respondWith((endpoint) =>
+      failing.has(endpoint)
+        ? new Response(null, { status: 500 })
+        : new Response(null, { status: 201 }),
+    );
+    const webPush = async () =>
+      (
+        await testDb
+          .prepare(
+            "SELECT state, worst_value, ended_at FROM health_events WHERE metric = 'external-service'",
+          )
+          .all<{ state: string; worst_value: number; ended_at: number | null }>()
+      ).results;
+
+    // 要求がない標本では分からない（行を作らない）
+    await critical(world, 0, 2);
+    expect(await webPush()).toEqual([]);
+    // 3 回目の critical で知らせを積み、送ると 500（1 台だけ）
+    await critical(world, 2, 1);
+    await world.drain();
+    await world.sample(3);
+    expect(await webPush()).toEqual([{ state: "warning", worst_value: 1, ended_at: null }]);
+
+    // 2 台目も失敗し、知らせ直しで 2 台に送って、どちらも失敗：危険
+    const laptop = await world.register();
+    failing.add(laptop);
+    await testDb.exec("UPDATE health_events SET alerted_at = 0 WHERE metric = 'fake'");
+    await critical(world, 4, 1);
+    await world.drain();
+    await world.sample(5);
+    expect((await webPush())[0]).toMatchObject({ state: "critical", ended_at: null });
+
+    // 登録が切れた（410）だけなら、失敗に数えない
+    world.service.respondWith(() => new Response(null, { status: 410 }));
+    await testDb.exec("UPDATE health_events SET alerted_at = 0 WHERE metric = 'fake'");
+    await testDb.exec("DELETE FROM job_queue");
+    await critical(world, 6, 1);
+    await world.drain();
+    await world.sample(7);
+    expect((await webPush())[0]?.ended_at).toBe(world.slot(7).getTime());
+  });
+});
+
 describe("知らせの中身", () => {
   it("積み残しの遅れは、呼び名と、待った長さで書く。対象のない指標は呼び名だけ", async () => {
     const { buildHealthAlertPayload } = await import("../../src/notify/health-payload");
@@ -562,6 +617,18 @@ describe("知らせの中身", () => {
     ).toMatchObject({
       title: "Feed fetch failure",
       body: "悪い状態が 20 分続き、危険です（取得を試したフィードの最大 62% が失敗）",
+    });
+    expect(
+      notification({
+        ...base,
+        metric: "external-service",
+        target: "claude-api",
+        worstValue: 4,
+        unit: "requests",
+      }),
+    ).toMatchObject({
+      title: "External service · claude-api",
+      body: "悪い状態が 20 分続き、危険です（標本の間に失敗した要求は最大 4 件）",
     });
   });
 });
