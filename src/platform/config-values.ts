@@ -416,7 +416,7 @@ export const CONFIG_VALUES = {
     reason:
       "1 回だけの critical は、区切りの直前に入った待ちのように、次の標本で片付くことがある。3 回なら、危険になってから 20〜30 分で知らせ、一時の詰まりでは鳴らない",
     whenToChange:
-      "一時の詰まりで鳴りすぎるときは増やす。早く気づきたいときは減らす（1 なら、最初の critical の標本で知らせる）。最大の 144 回は 1 日分の標本",
+      "一時の詰まりで鳴りすぎるときは増やす。早く気づきたいときは減らす（1 なら、最初の critical の標本で知らせる）。最大の 144 回は 1 日分の標本。7 以上にすると、直近 60 分で数える健全性の指標（諦めた仕事、途中で落ちた仕事）は、1 回の失敗ではふつう知らせなくなる",
   },
   healthAlertRepeatMinutes: {
     env: "HEALTH_ALERT_REPEAT_MINUTES",
@@ -445,6 +445,20 @@ export const CONFIG_VALUES = {
       "仕事はふつう時期が来てから数秒で動く。多くのフィードを一度に購読した直後の、ページの本文の抽出の山のような一時の待ちは、たいてい 30 分で片付く",
     whenToChange:
       "遅いサーバーや、一度に多くの仕事を積む使い方で、正常なのに鳴るときは延ばす。早く気づきたいときは縮める",
+  },
+  jobGaveUpCriticalCount: {
+    env: "JOB_GAVE_UP_CRITICAL_COUNT",
+    default: 3,
+    min: 1,
+    max: 1000,
+    unit: "count",
+    decision: { file: "system-status.md", item: "12" },
+    summary:
+      "諦めた仕事（job-gave-up）を危険とする数。直近 60 分に、同じ種類の仕事を諦めた数（途中で落ちて消したものと、Web Push を送る仕事を除く）がこれ以上なら critical。1 件以上は warning",
+    reason:
+      "1 件は外のつまずき（翻訳の API の混み合いが続いたなど）でも起きるので注意にとどめ、1 時間に 3 件なら同じ原因が続いている",
+    whenToChange:
+      "外のサービスが不安定で、正常なのに鳴るときは増やす。諦めた仕事を 1 件でも知らせてほしいときは 1 にする",
   },
   memoryRssCriticalMib: {
     env: "MEMORY_RSS_CRITICAL_MIB",
@@ -998,6 +1012,12 @@ export const FIXED_VALUES = {
     value: 15,
     unit: "seconds",
     decision: { file: "system-status.md", item: "6" },
+  },
+  /** 諦めた仕事・途中で落ちた仕事・取得の失敗の割合を数える長さ */
+  healthWindowMinutes: {
+    value: 60,
+    unit: "minutes",
+    decision: { file: "system-status.md", item: "12" },
   },
   // 記事の翻訳（docs/decisions/translation.md）
   /** 取り込んでから、ページの本文の判定を待つ長さ */

@@ -1489,6 +1489,11 @@ export const systemSamples = sqliteTable("system_samples", {
    * sendo が取った行は null
    */
   storageMeasured: integer("storage_measured", { mode: "boolean" }),
+  /**
+   * 直近 60 分に諦めた仕事の、種類ごとの数（db/system-status.ts の GaveUpRunCounts の並び）。前の版の sendo が
+   * 取った行は null
+   */
+  gaveUpRuns: text("gave_up_runs"),
   databaseBytes: integer("database_bytes").notNull(),
   rssBytes: integer("rss_bytes").notNull(),
   heapUsedBytes: integer("heap_used_bytes").notNull(),

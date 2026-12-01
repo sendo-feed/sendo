@@ -1,6 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runScheduled } from "../../src/jobs/schedule";
 import type { Platform } from "../../src/platform";
+import {
+  createSqliteJobQueue,
+  MAX_ATTEMPTS,
+  RETRY_DELAY_MS,
+} from "../../src/platform/node/job-queue";
 import { defaultConfigValues } from "../../src/platform/resolve-config-values";
 import { createSystemSampler } from "../../src/system-status/sampler";
 import { testDb } from "../db";
@@ -8,9 +13,11 @@ import { TEST_USER } from "../fixtures/user";
 import { createTestPlatform, requestApp } from "../helpers";
 
 /*
- * 健全性の指標のうち、標本にある値から決めるもの（docs/decisions/system-status.md の 12 の storage-usage、
- * memory、job-queue-delay）。標本は本番と同じく 10 分の区切りの定期実行で取り、記録の行で確かめる。
- * 保存容量の使用量、RSS、ジョブの表の待った長さは、作るのに時間や量が要るので、表とメモリを直接決める。
+ * 健全性の指標（docs/decisions/system-status.md の 12）のうち、標本にある値から決めるもの（storage-usage、
+ * memory、job-queue-delay）と、実行の記録から決めるもの（job-gave-up、job-lease-expired）。標本は本番と同じく
+ * 10 分の区切りの定期実行で取り、記録の行で確かめる。保存容量の使用量、RSS、ジョブの表の待った長さ、窓の端の
+ * 実行の記録は、作るのに時間や量が要るので、表とメモリを直接決める。諦めることと、落ち続けた仕事を消すことは、
+ * 本番と同じくジョブの表で起こす。
  */
 
 const MINUTE = 60 * 1000;
@@ -125,6 +132,7 @@ beforeEach(async () => {
   await testDb.exec("DELETE FROM health_events");
   await testDb.exec("DELETE FROM system_samples");
   await testDb.exec("DELETE FROM job_queue");
+  await testDb.exec("DELETE FROM job_runs");
   await testDb.exec("DELETE FROM content_sizes");
   await testDb.exec("DELETE FROM feeds WHERE discord_connection_id = 'conn'");
   await testDb.exec("DELETE FROM discord_connections WHERE id = 'conn'");
@@ -351,13 +359,151 @@ describe("標本の API", () => {
     const body = (await response.json()) as {
       samples: {
         storage: { measured: boolean | null };
+        gaveUpRuns: unknown;
         jobQueue: { oldestRunnableDueAt: string | null }[];
       }[];
     };
     expect(body.samples.map((row) => row.storage.measured)).toEqual([true, null]);
+    expect(body.samples.map((row) => row.gaveUpRuns)).toEqual([[], null]);
     expect(body.samples.map((row) => row.jobQueue[0]?.oldestRunnableDueAt)).toEqual([
       new Date(slot(0).getTime() - MINUTE).toISOString(),
       null,
     ]);
+  });
+});
+
+/** 実行の記録を直接入れる（窓の端を決めるため） */
+async function jobRun(input: { type: string; finishedAt: Date; errorKind?: string | null }) {
+  await testDb
+    .prepare(
+      `INSERT INTO job_runs (id, job_id, type, attempt, result, error_kind, started_at, finished_at)
+       VALUES (?, ?, ?, 3, 'gave_up', ?, ?, ?)`,
+    )
+    .bind(
+      crypto.randomUUID(),
+      crypto.randomUUID(),
+      input.type,
+      input.errorKind === undefined ? "Error" : input.errorKind,
+      input.finishedAt.getTime(),
+      input.finishedAt.getTime(),
+    )
+    .run();
+}
+
+describe("諦めた仕事（job-gave-up）と途中で落ちた仕事（job-lease-expired）", () => {
+  it("ジョブの表で 3 回失敗して諦めた仕事を種類ごとに数え、1 件で warning、3 件で critical", async () => {
+    const { platform, clock } = admin();
+    const slot = slots();
+    clock.now = new Date(slot(0).getTime() - 50 * MINUTE);
+    const queue = createSqliteJobQueue(platform.db, { now: () => clock.now });
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    /** 本番と同じく、ジョブの表で失敗し続けて諦める */
+    const giveUp = async (articleId: string) => {
+      await queue.enqueue([{ type: "extract-page", articleId }]);
+      for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
+        expect(
+          await queue.runDue(async () => {
+            throw new TypeError("boom");
+          }),
+        ).toBe(1);
+        clock.now = new Date(clock.now.getTime() + RETRY_DELAY_MS);
+      }
+    };
+    await giveUp("a1");
+    await sample(platform, clock, slot(0));
+    expect(await events("job-gave-up")).toEqual([
+      expect.objectContaining({
+        target: "extract-page",
+        state: "warning",
+        worst_value: 1,
+        unit: "runs",
+      }),
+    ]);
+
+    clock.now = new Date(slot(0).getTime() + MINUTE);
+    await giveUp("a2");
+    await giveUp("a3");
+    await sample(platform, clock, slot(1));
+    expect(await events("job-gave-up")).toEqual([
+      expect.objectContaining({ state: "critical", last_state: "critical", worst_value: 3 }),
+    ]);
+    // 実行の記録の数は、今の状態の API にも出る
+    const status = await requestApp(platform, "/api/v1/admin/status");
+    const body = (await status.json()) as { gaveUpRuns: unknown };
+    expect(body.gaveUpRuns).toEqual([{ type: "extract-page", gaveUp: 3, leaseExpired: 0 }]);
+  });
+
+  it("窓は直近 60 分：ちょうど 60 分前は数えず、それより新しいものは数える。数が 0 になれば行を終える", async () => {
+    const { platform, clock } = admin();
+    const slot = slots();
+    const at = slot(0);
+    await jobRun({ type: "clean-up", finishedAt: new Date(at.getTime() - 60 * MINUTE) });
+    await jobRun({
+      type: "index-article-search",
+      finishedAt: new Date(at.getTime() - 60 * MINUTE + 1),
+    });
+    // 中身の読めない仕事も数える
+    await jobRun({ type: "invalid", finishedAt: at, errorKind: "invalid_job" });
+    await sample(platform, clock, at);
+    expect((await events("job-gave-up")).map((row) => [row.target, row.state])).toEqual([
+      ["index-article-search", "warning"],
+      ["invalid", "warning"],
+    ]);
+
+    // 60 分たてば窓から外れ、判定に出なくなった行は終える
+    await sample(platform, clock, slot(6));
+    expect((await events("job-gave-up")).map((row) => row.ended_at)).toEqual([
+      slot(6).getTime(),
+      slot(6).getTime(),
+    ]);
+  });
+
+  it("Web Push を送る仕事の諦めは数えない。JOB_GAVE_UP_CRITICAL_COUNT を 1 にすると 1 件で critical", async () => {
+    const { platform, clock } = admin({
+      configValues: defaultConfigValues({ storageLimitMib: 250, jobGaveUpCriticalCount: 1 }),
+    });
+    const slot = slots();
+    const at = slot(0);
+    for (const type of ["send-bell-notification", "send-health-alert", "send-health-alert"]) {
+      await jobRun({ type, finishedAt: at });
+    }
+    await jobRun({ type: "translate-article", finishedAt: at });
+    await sample(platform, clock, at);
+    expect((await events("job-gave-up")).map((row) => [row.target, row.state])).toEqual([
+      ["translate-article", "critical"],
+    ]);
+  });
+
+  it("取り出したまま落ちることが続いて消した仕事は、1 件で job-lease-expired が critical。job-gave-up には数えない", async () => {
+    const { platform, clock } = admin();
+    const slot = slots();
+    clock.now = new Date(slot(0).getTime() - 10 * MINUTE);
+    const queue = createSqliteJobQueue(platform.db, { now: () => clock.now });
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    // 3 回取り出して、どれも終える前に落ちた行（借りの期限が切れている）
+    await queueRow({
+      id: "crashed",
+      type: "fetch-feed",
+      runAt: new Date(clock.now.getTime() - MINUTE),
+      attempts: MAX_ATTEMPTS,
+    });
+    // 次に取り出したときに、動かさずに消して lease_expired と記録する（本番の道）
+    await queue.runDue(async () => {
+      throw new Error("must not run");
+    });
+    expect(await testDb.prepare("SELECT count(*) AS n FROM job_queue").first()).toEqual({ n: 0 });
+
+    await sample(platform, clock, slot(0));
+    expect(await events("job-lease-expired")).toEqual([
+      expect.objectContaining({
+        target: "fetch-feed",
+        state: "critical",
+        worst_value: 1,
+        unit: "runs",
+      }),
+    ]);
+    expect(await events("job-gave-up")).toEqual([]);
   });
 });

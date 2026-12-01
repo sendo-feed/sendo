@@ -473,7 +473,7 @@ describe("知らせの中身", () => {
     });
   });
 
-  it("保存容量・メモリ・ジョブの表の遅れは、決定の 12 の呼び名と値の書き方で書く", async () => {
+  it("決定の 12 の指標は、呼び名と値の書き方で書く", async () => {
     const { buildHealthAlertPayload } = await import("../../src/notify/health-payload");
     const base = {
       id: "e1",
@@ -514,6 +514,30 @@ describe("知らせの中身", () => {
     ).toMatchObject({
       title: "Job queue delay · extract-page",
       body: "悪い状態が 20 分続き、危険です（待った長さは最大 45 分）",
+    });
+    expect(
+      notification({
+        ...base,
+        metric: "job-gave-up",
+        target: "extract-page",
+        worstValue: 3,
+        unit: "runs",
+      }),
+    ).toMatchObject({
+      title: "Job gave up · extract-page",
+      body: "悪い状態が 20 分続き、危険です（直近 1 時間に諦めた仕事は最大 3 件）",
+    });
+    expect(
+      notification({
+        ...base,
+        metric: "job-lease-expired",
+        target: "fetch-feed",
+        worstValue: 1,
+        unit: "runs",
+      }),
+    ).toMatchObject({
+      title: "Job lease expired · fetch-feed",
+      body: "悪い状態が 20 分続き、危険です（直近 1 時間に途中で落ちて消した仕事は最大 1 件）",
     });
   });
 });

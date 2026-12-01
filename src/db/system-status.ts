@@ -199,6 +199,42 @@ export async function summarizeJobRuns(
   }));
 }
 
+/** 直近に諦めた仕事の、種類ごとの数（決定の 3。健全性の指標の job-gave-up と job-lease-expired が使う） */
+export interface GaveUpRunCounts {
+  type: string;
+  /** 結果が gave_up で、失敗の種類が lease_expired でないもの（invalid_job を含む） */
+  gaveUp: number;
+  /** 結果が gave_up で、失敗の種類が lease_expired のもの */
+  leaseExpired: number;
+}
+
+/**
+ * (until − windowMs, until] に終えた実行の記録のうち、結果が gave_up のものを、種類ごとに、失敗の種類が
+ * lease_expired かどうかで分けて数える。数が 0 の種類は返さない。(result, finished_at) の索引で読み、重い
+ * 読み取りで流す（決定の 3、6）
+ */
+export async function countGaveUpJobRuns(
+  heavyRead: HeavyRead,
+  input: { until: Date; windowMs: number },
+): Promise<GaveUpRunCounts[]> {
+  const rows = await heavyRead.all<{ type: string; gave_up: number; lease_expired: number }>(sql`
+    select type,
+      sum(coalesce(error_kind, '') != 'lease_expired') as gave_up,
+      sum(coalesce(error_kind, '') = 'lease_expired') as lease_expired
+    from job_runs
+    where result = 'gave_up'
+      and finished_at > ${input.until.getTime() - input.windowMs}
+      and finished_at <= ${input.until.getTime()}
+    group by type
+    order by type
+  `);
+  return rows.map((row) => ({
+    type: row.type,
+    gaveUp: row.gave_up,
+    leaseExpired: row.lease_expired,
+  }));
+}
+
 /** ジョブの表の、種類ごとの数（決定の 3） */
 export interface JobQueueTypeCounts {
   /** 仕事の種類。中身の読めない行は invalid */
@@ -292,6 +328,8 @@ export interface SystemSample {
   storageLimitBytes: number;
   /** 使用量の集計が終わったか。前の版の sendo が取った行は null */
   storageMeasured: boolean | null;
+  /** 直近 60 分に諦めた仕事の、種類ごとの数。前の版の sendo が取った行は null */
+  gaveUpRuns: GaveUpRunCounts[] | null;
   databaseBytes: number;
   rssBytes: number;
   heapUsedBytes: number;
@@ -301,11 +339,12 @@ export interface SystemSample {
 export async function insertSystemSample(db: Database, sample: SystemSample): Promise<boolean> {
   const rows = await db.all<{ takenAt: number }>(sql`
     insert into system_samples (taken_at, backlogs, job_queue, storage_used_bytes, storage_limit_bytes,
-      storage_measured, database_bytes, rss_bytes, heap_used_bytes)
+      storage_measured, gave_up_runs, database_bytes, rss_bytes, heap_used_bytes)
     values (${sample.takenAt.getTime()}, ${JSON.stringify(sample.backlogs.map(backlogToJson))},
       ${JSON.stringify(sample.jobQueue.map(jobQueueToJson))}, ${sample.storageUsedBytes},
       ${sample.storageLimitBytes},
       ${sample.storageMeasured === null ? null : sample.storageMeasured ? 1 : 0},
+      ${sample.gaveUpRuns === null ? null : JSON.stringify(sample.gaveUpRuns)},
       ${sample.databaseBytes}, ${sample.rssBytes}, ${sample.heapUsedBytes})
     on conflict (taken_at) do nothing
     returning taken_at as takenAt
@@ -354,12 +393,13 @@ export async function listSystemSamples(
     storage_used_bytes: number;
     storage_limit_bytes: number;
     storage_measured: number | null;
+    gave_up_runs: string | null;
     database_bytes: number;
     rss_bytes: number;
     heap_used_bytes: number;
   }>(sql`
     select taken_at, backlogs, job_queue, storage_used_bytes, storage_limit_bytes, storage_measured,
-      database_bytes, rss_bytes, heap_used_bytes
+      gave_up_runs, database_bytes, rss_bytes, heap_used_bytes
     from system_samples
     where taken_at in (
       select min(taken_at) from system_samples
@@ -376,6 +416,8 @@ export async function listSystemSamples(
     storageUsedBytes: row.storage_used_bytes,
     storageLimitBytes: row.storage_limit_bytes,
     storageMeasured: row.storage_measured === null ? null : row.storage_measured !== 0,
+    gaveUpRuns:
+      row.gave_up_runs === null ? null : (JSON.parse(row.gave_up_runs) as GaveUpRunCounts[]),
     databaseBytes: row.database_bytes,
     rssBytes: row.rss_bytes,
     heapUsedBytes: row.heap_used_bytes,

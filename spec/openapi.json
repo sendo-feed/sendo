@@ -2391,6 +2391,30 @@
           "claimedDue"
         ]
       },
+      "AdminGaveUpRuns": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "description": "仕事の種類"
+          },
+          "gaveUp": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "結果が gave_up で、失敗の種類が lease_expired でないもの（invalid_job を含む）の数"
+          },
+          "leaseExpired": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "結果が gave_up で、失敗の種類が lease_expired のものの数"
+          }
+        },
+        "required": [
+          "type",
+          "gaveUp",
+          "leaseExpired"
+        ]
+      },
       "AdminRunningJob": {
         "type": "object",
         "properties": {
@@ -2432,6 +2456,16 @@
             "items": {
               "$ref": "#/components/schemas/AdminJobQueueType"
             }
+          },
+          "gaveUpRuns": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/AdminGaveUpRuns"
+            },
+            "description": "直近 60 分に諦めた仕事の種類ごとの数（今の状態と同じ）。前の版の sendo が取った標本では null"
           },
           "storage": {
             "type": "object",
@@ -2485,6 +2519,7 @@
           "takenAt",
           "backlogs",
           "jobQueue",
+          "gaveUpRuns",
           "storage",
           "memory"
         ]
@@ -6240,6 +6275,13 @@
                         "$ref": "#/components/schemas/AdminJobQueueType"
                       }
                     },
+                    "gaveUpRuns": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/AdminGaveUpRuns"
+                      },
+                      "description": "直近 60 分に終えた実行の記録のうち、結果が gave_up のものの種類ごとの数（数が 0 の種類は載せない）。健全性の指標 job-gave-up と job-lease-expired の材料"
+                    },
                     "running": {
                       "type": "array",
                       "items": {
@@ -6306,6 +6348,7 @@
                     "collectedAt",
                     "backlogs",
                     "jobQueue",
+                    "gaveUpRuns",
                     "running",
                     "storage",
                     "memory",
