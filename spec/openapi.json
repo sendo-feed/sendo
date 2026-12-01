@@ -4613,10 +4613,8 @@
           },
           {
             "schema": {
-              "type": [
-                "integer",
-                "null"
-              ],
+              "type": "string",
+              "pattern": "^[0-9]+$",
               "description": "article と feed の件数（1〜100、既定 20）。weekday_hour には渡さない"
             },
             "required": false,

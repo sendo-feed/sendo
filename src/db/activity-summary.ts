@@ -77,6 +77,8 @@ export interface ActivitySummary {
 
 /** タイムゾーンの名前が使えるか */
 export function isTimeZone(name: string): boolean {
+  // Intl は +09:00 のような時差も受けるが、決めたのは IANA の名前だけ
+  if (/^[+-]/.test(name)) return false;
   try {
     new Intl.DateTimeFormat("en-US", { timeZone: name });
     return true;

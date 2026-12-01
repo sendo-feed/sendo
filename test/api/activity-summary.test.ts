@@ -128,6 +128,39 @@ async function summary(platform: Platform, user: TestUser, params: Record<string
   return api(platform, user, `/activity/summary?${new URLSearchParams(params)}`);
 }
 
+/** 期間の外や同じ時刻の行など、POST /activity では作りにくい閲覧の行を直接入れる */
+async function insertView(
+  user: TestUser,
+  row: {
+    id?: string;
+    articleId: string;
+    occurredAt: string;
+    activeSeconds: number;
+    feedId?: string | null;
+    feedTitle?: string | null;
+    articleTitle?: string;
+  },
+) {
+  await testDb
+    .prepare(
+      `INSERT INTO article_activity (user_id, id, article_id, article_title, article_url, feed_id,
+         feed_title, active_seconds, depth, occurred_at, type, source)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 50, ?, 'article_opened', 'reader')`,
+    )
+    .bind(
+      user.id,
+      row.id ?? crypto.randomUUID(),
+      row.articleId,
+      row.articleTitle ?? null,
+      null,
+      row.feedId ?? null,
+      row.feedTitle ?? null,
+      row.activeSeconds,
+      Date.parse(row.occurredAt),
+    )
+    .run();
+}
+
 describe("読書の記録の期間の集計（docs/decisions/activity.md の 8）", () => {
   it("記事ごとに、読んでいた時間の長い順に返し、リンクだけの記事も入れる。前の日と前の決めごとの行は数えない", async () => {
     const { platform, user, feeds, articles } = await seeded();
@@ -279,6 +312,150 @@ describe("読書の記録の期間の集計（docs/decisions/activity.md の 8�
     ).toBe(400);
   });
 
+  it("ワークスペースから外した購読、消したワークスペース、やめた購読の記録は、絞ると数えず、絞らなければ数える", async () => {
+    const { platform, user, feeds, workspaces } = await seeded();
+    const work = workspaces.Work ?? "";
+    const personal = workspaces.Personal ?? "";
+    const totalsOf = async (params: Record<string, string>) =>
+      (await (await summary(platform, user, { ...TODAY, groupBy: "feed", ...params })).json()) as {
+        totals: { views: number; linkOpens: number };
+        workspaces: { id: string; name: string }[] | null;
+      };
+    const subscriptionOf = async (feedId: string | undefined) => {
+      const listed = (await (await api(platform, user, "/feeds")).json()) as {
+        items: { id: string; subscriptionId: string }[];
+      };
+      return listed.items.find((item) => item.id === feedId)?.subscriptionId;
+    };
+
+    // Diary を Personal から外す
+    const unassigned = await api(platform, user, `/feeds/${feeds[1]?.id}`, "PATCH", {
+      subscriptionId: await subscriptionOf(feeds[1]?.id),
+      workspaceId: null,
+    });
+    expect(unassigned.status).toBe(200);
+    expect(await totalsOf({ workspaceIds: personal })).toMatchObject({
+      totals: { views: 0, linkOpens: 0 },
+      workspaces: [{ id: personal, name: "Personal" }],
+    });
+    expect(await totalsOf({ workspaceIds: `${work},${personal}` })).toMatchObject({
+      totals: { views: 2, linkOpens: 1 },
+    });
+    expect(await totalsOf({})).toMatchObject({
+      totals: { views: 3, linkOpens: 1 },
+      workspaces: null,
+    });
+
+    // 空になった Personal を消すと、その ID は何にも当たらない
+    expect((await api(platform, user, `/workspaces/${personal}`, "DELETE")).status).toBe(204);
+    expect(await totalsOf({ workspaceIds: personal })).toMatchObject({
+      totals: { views: 0, linkOpens: 0 },
+      workspaces: [],
+    });
+
+    // Tech Blog の購読をやめると、Work で絞っても数えない
+    expect((await api(platform, user, `/feeds/${feeds[0]?.id}`, "DELETE")).status).toBe(204);
+    expect(await totalsOf({ workspaceIds: work })).toMatchObject({
+      totals: { views: 0, linkOpens: 0 },
+      workspaces: [{ id: work, name: "Work" }],
+    });
+    expect(await totalsOf({})).toMatchObject({ totals: { views: 3, linkOpens: 1 } });
+  });
+
+  it("90 日より前の記録は、期間に入れても数えない", async () => {
+    const { platform, user, articles } = await seeded();
+    const day = 24 * 60 * 60 * 1000;
+    await insertView(user, {
+      articleId: articles.a3.id,
+      occurredAt: new Date(NOW.getTime() - 90 * day - 1).toISOString(),
+      activeSeconds: 7,
+    });
+    await insertView(user, {
+      articleId: articles.a3.id,
+      occurredAt: new Date(NOW.getTime() - 90 * day).toISOString(),
+      activeSeconds: 11,
+    });
+    const response = await summary(platform, user, {
+      since: "2026-01-01T00:00:00Z",
+      until: "2026-11-01T00:00:00Z",
+      groupBy: "article",
+    });
+    expect(await response.json()).toMatchObject({
+      totals: { views: 1, activeSeconds: 11, articles: 1, linkOpens: 0 },
+    });
+  });
+
+  it("曜日 × 時は、夏時間が終わって同じ時刻が 2 回来る日も、その地域の時計で分ける", async () => {
+    const { platform, user, articles } = await seeded();
+    // 2026-11-01（日）の America/New_York は、1 時台が夏時間と標準時間で 2 回来る
+    await insertView(user, {
+      articleId: articles.a3.id,
+      occurredAt: "2026-11-01T05:30:00Z",
+      activeSeconds: 10,
+    });
+    await insertView(user, {
+      articleId: articles.a3.id,
+      occurredAt: "2026-11-01T06:30:00Z",
+      activeSeconds: 20,
+    });
+    const response = await summary(platform, user, {
+      since: "2026-11-01T00:00:00Z",
+      until: "2026-11-02T00:00:00Z",
+      groupBy: "weekday_hour",
+      timeZone: "America/New_York",
+    });
+    expect(await response.json()).toMatchObject({
+      slots: [{ weekday: 7, hour: 1, views: 2, activeSeconds: 30 }],
+    });
+  });
+
+  it("名前はいちばん新しい行（同じ時刻なら ID の大きい行）から取り、読んでいた時間が同じなら最後の時刻、記事の ID の順に並べる", async () => {
+    const { platform, user, feeds, articles } = await seeded();
+    const at = "2026-10-01T00:00:00Z";
+    const range = { since: "2026-10-01T00:00:00Z", until: "2026-10-02T00:00:00Z" };
+    const feedId = feeds[0]?.id ?? "";
+    await insertView(user, {
+      id: "b",
+      articleId: articles.a1.id,
+      occurredAt: at,
+      activeSeconds: 10,
+      feedId,
+      feedTitle: "新しい名前",
+      articleTitle: "新しいタイトル",
+    });
+    await insertView(user, {
+      id: "a",
+      articleId: articles.a1.id,
+      occurredAt: at,
+      activeSeconds: 10,
+      feedId,
+      feedTitle: "古い名前",
+      articleTitle: "古いタイトル",
+    });
+    // 読んでいた時間は a1 と同じ 20 秒。最後の時刻が新しい a3 が先、同じ a2 と a4 は ID の順
+    await insertView(user, {
+      articleId: articles.a3.id,
+      occurredAt: "2026-10-01T00:00:01Z",
+      activeSeconds: 20,
+    });
+    for (const article of [articles.a2, articles.a4]) {
+      await insertView(user, { articleId: article.id, occurredAt: at, activeSeconds: 20 });
+    }
+    const byArticle = (await (
+      await summary(platform, user, { ...range, groupBy: "article" })
+    ).json()) as { articles: { article: { id: string; title: string | null } }[] };
+    const tied = [articles.a1.id, articles.a2.id, articles.a4.id].sort();
+    expect(byArticle.articles.map((item) => item.article.id)).toEqual([articles.a3.id, ...tied]);
+    expect(
+      byArticle.articles.find((item) => item.article.id === articles.a1.id)?.article.title,
+    ).toBe("新しいタイトル");
+
+    const byFeed = await summary(platform, user, { ...range, groupBy: "feed" });
+    expect(await byFeed.json()).toMatchObject({
+      feeds: [{ feed: { id: feedId, title: "新しい名前" }, views: 2, activeSeconds: 20 }],
+    });
+  });
+
   it("入力の誤りを断る", async () => {
     const { platform, user } = await seeded();
     const statusOf = async (path: string) => (await api(platform, user, path)).status;
@@ -302,6 +479,12 @@ describe("読書の記録の期間の集計（docs/decisions/activity.md の 8�
     expect(await statusOf(query({ ...TODAY, groupBy: "article", limit: "0" }))).toBe(400);
     expect(await statusOf(query({ ...TODAY, groupBy: "article", limit: "101" }))).toBe(400);
     expect(await statusOf(query({ ...TODAY, groupBy: "article", limit: "100" }))).toBe(200);
+    for (const limit of ["1e1", " 5", "0x10", "5.0", "-1"]) {
+      expect(await statusOf(query({ ...TODAY, groupBy: "article", limit }))).toBe(400);
+    }
+    expect(await statusOf(query({ ...TODAY, groupBy: "weekday_hour", timeZone: "+09:00" }))).toBe(
+      400,
+    );
     expect(await statusOf(query({ ...TODAY, groupBy: "article", workspaceIds: "" }))).toBe(400);
     expect(await statusOf(query({ ...TODAY, groupBy: "article", workspaceIds: "a,,b" }))).toBe(400);
     expect(await statusOf(query({ ...TODAY, groupBy: "article", workspaceIds: "a," }))).toBe(400);
@@ -345,5 +528,17 @@ describe("読書の記録の期間の集計（docs/decisions/activity.md の 8�
       arguments: { ...TODAY, groupBy: "weekday_hour" },
     });
     expect(invalid.isError).toBe(true);
+    for (const workspaceIds of [
+      [""],
+      Array.from({ length: 101 }, (_, i) => `ws-${i}`),
+      ["a".repeat(65)],
+      [],
+    ]) {
+      const rejected = await client.callTool({
+        name: "summarize_activity",
+        arguments: { ...TODAY, groupBy: "article", workspaceIds },
+      });
+      expect(rejected.isError).toBe(true);
+    }
   });
 });

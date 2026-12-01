@@ -89,9 +89,14 @@ const route = createRoute({
       since: z.iso.datetime({ offset: true }).openapi({ description: "期間の始め（含む）" }),
       until: z.iso.datetime({ offset: true }).openapi({ description: "期間の終わり（含まない）" }),
       groupBy: z.enum(["article", "feed", "weekday_hour"]),
-      limit: z.coerce.number().int().optional().openapi({
-        description: "article と feed の件数（1〜100、既定 20）。weekday_hour には渡さない",
-      }),
+      limit: z
+        .string()
+        .regex(/^[0-9]+$/)
+        .pipe(z.coerce.number<string>().int())
+        .optional()
+        .openapi({
+          description: "article と feed の件数（1〜100、既定 20）。weekday_hour には渡さない",
+        }),
       timeZone: z
         .string()
         .max(64)
@@ -121,9 +126,6 @@ export function activitySummaryApi(platform: Platform) {
     async (c) => {
       const query = c.req.valid("query");
       let workspaceIds: string[] | undefined;
-      if ((c.req.queries("workspaceIds")?.length ?? 0) > 1) {
-        return c.json(errorBody("invalid_request", "workspaceIds must be given once"), 400);
-      }
       if (query.workspaceIds !== undefined) {
         workspaceIds = query.workspaceIds.split(",");
         if (workspaceIds.some((id) => id === "")) {
