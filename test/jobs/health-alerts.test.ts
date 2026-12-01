@@ -56,6 +56,7 @@ function fakeMetric() {
   // 指標を外したあとの記録と同じく、名前と、数と単位をそのまま書く（一覧の指標の書き方は「知らせの中身」で）
   const metric: HealthMetric = {
     name: "fake",
+    currentJudgement: "on_request",
     label: "unused",
     judge: () => current.judgements,
     describeWorst: () => "unused",

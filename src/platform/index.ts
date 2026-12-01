@@ -12,6 +12,7 @@ import type { ArticleCursor, ArticleListInput, InboxArticle } from "../db/inbox"
 import type { SessionIdentity } from "../db/sessions";
 import type { Job } from "../jobs/job";
 import type { SyncNotifier } from "../lib/sync-notify";
+import type { HealthRegistry } from "../system-status/current-health";
 import type { ExternalCallCounter } from "../system-status/external-calls";
 import type { TranslationEffort } from "./config";
 import type { ConfigValues } from "./config-values";
@@ -451,6 +452,11 @@ export interface Platform {
    * 標本が使う（docs/decisions/system-status.md の 12 の external-service）
    */
   externalCalls: ExternalCallCounter;
+  /**
+   * 健全性の指標の一覧と、標本と見張りが最後に判定した結果（プロセスのメモリ）。今の状態の API が、指標ごとの
+   * 今の判定を返すのに使う（docs/decisions/system-status.md の 6、8）
+   */
+  health: HealthRegistry;
   /** 記事を訳す。API キーがなければない（docs/decisions/translation.md の 15） */
   translator?: Translator;
 }

@@ -4,6 +4,7 @@
  */
 import path from "node:path";
 import type { Database } from "../../db";
+import { createHealthRegistry } from "../../system-status/current-health";
 import { countingFetch, createExternalCallCounter } from "../../system-status/external-calls";
 import { createClaudeTranslator } from "../../translation/claude";
 import type {
@@ -135,6 +136,7 @@ export function createNodePlatform(input: {
     configValues: input.configValues,
     startedAt,
     externalCalls,
+    health: createHealthRegistry(),
     memory() {
       const usage = process.memoryUsage();
       return { rssBytes: usage.rss, heapUsedBytes: usage.heapUsed };
