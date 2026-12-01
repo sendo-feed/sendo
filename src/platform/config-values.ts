@@ -1220,6 +1220,26 @@ export const FIXED_VALUES = {
     unit: "chars",
     decision: { file: "activity.md", item: "5" },
   },
+  activitySummaryDefaultItemsCount: {
+    value: 20,
+    unit: "count",
+    decision: { file: "activity.md", item: "8" },
+  },
+  activitySummaryItemsCount: {
+    value: 100,
+    unit: "count",
+    decision: { file: "activity.md", item: "8" },
+  },
+  activitySummaryWorkspacesCount: {
+    value: 100,
+    unit: "count",
+    decision: { file: "activity.md", item: "8" },
+  },
+  activitySummaryWorkspaceIdChars: {
+    value: 64,
+    unit: "chars",
+    decision: { file: "activity.md", item: "8" },
+  },
   // ワークスペース（docs/decisions/workspaces.md）
   workspaceNameChars: { value: 200, unit: "chars", decision: { file: "workspaces.md", item: "4" } },
   markReadIdsCount: { value: 90, unit: "count", decision: { file: "workspaces.md", item: "6" } },

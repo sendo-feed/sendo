@@ -2,6 +2,7 @@ import { createRoute, OpenAPIHono, z } from "@hono/zod-openapi";
 import { MCP_ICON_PATH, MCP_ICON_PNG, MCP_ICON_TYPE } from "../mcp/icon";
 import type { Platform } from "../platform";
 import { activityApi } from "./activity";
+import { activitySummaryApi } from "./activity-summary";
 import { adminApi } from "./admin";
 import { articleTagsApi } from "./article-tags";
 import { articlesApi } from "./articles";
@@ -95,6 +96,7 @@ export function createApi(platform: Platform) {
   protectedApi.route("/", articlesApi(platform));
   protectedApi.route("/", translationsApi(platform));
   protectedApi.route("/", activityApi(platform));
+  protectedApi.route("/", activitySummaryApi(platform));
   protectedApi.route("/", foldersApi(platform));
   protectedApi.route("/", workspacesApi(platform));
   protectedApi.route("/", imagesApi(platform));

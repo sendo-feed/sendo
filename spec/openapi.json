@@ -887,6 +887,271 @@
           }
         }
       },
+      "ActivitySummary": {
+        "type": "object",
+        "properties": {
+          "totals": {
+            "type": "object",
+            "properties": {
+              "views": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "閲覧の数"
+              },
+              "activeSeconds": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "読んでいた時間の合計（秒）"
+              },
+              "articles": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "読んだ記事の数（閲覧かリンクのどちらかがある記事）"
+              },
+              "linkOpens": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "リンクを開いた数"
+              }
+            },
+            "required": [
+              "views",
+              "activeSeconds",
+              "articles",
+              "linkOpens"
+            ]
+          },
+          "workspaces": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "name"
+              ]
+            },
+            "description": "渡したワークスペースのうち本人の有効なものに当たったもの（名前の順）。絞らなかったときは null"
+          },
+          "articles": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "object",
+              "properties": {
+                "article": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "title": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "url": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "title",
+                    "url"
+                  ]
+                },
+                "feed": {
+                  "type": [
+                    "object",
+                    "null"
+                  ],
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "title": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "title"
+                  ]
+                },
+                "views": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "activeSeconds": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "maxDepth": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "minimum": 0,
+                  "maximum": 100,
+                  "description": "どこまで読んだかの最大。リンクだけの記事は null"
+                },
+                "linkOpens": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "firstAt": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "lastAt": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "starred": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ],
+                  "description": "今スターが付いているか。受信箱にもうなければ null"
+                }
+              },
+              "required": [
+                "article",
+                "feed",
+                "views",
+                "activeSeconds",
+                "maxDepth",
+                "linkOpens",
+                "firstAt",
+                "lastAt",
+                "starred"
+              ]
+            },
+            "description": "切り口が article のとき。読んでいた時間の合計の長い順"
+          },
+          "feeds": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "object",
+              "properties": {
+                "feed": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "title": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "title"
+                  ]
+                },
+                "views": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "articles": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "activeSeconds": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "linkOpens": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              },
+              "required": [
+                "feed",
+                "views",
+                "articles",
+                "activeSeconds",
+                "linkOpens"
+              ]
+            },
+            "description": "切り口が feed のとき。読んでいた時間の合計の長い順"
+          },
+          "slots": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "object",
+              "properties": {
+                "weekday": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 7,
+                  "description": "月曜 1〜日曜 7"
+                },
+                "hour": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 23
+                },
+                "views": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "activeSeconds": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              },
+              "required": [
+                "weekday",
+                "hour",
+                "views",
+                "activeSeconds"
+              ]
+            },
+            "description": "切り口が weekday_hour のとき。閲覧のある枠だけを曜日と時の順に"
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "件数を超えた分があった（続きは取れない）"
+          }
+        },
+        "required": [
+          "totals",
+          "workspaces",
+          "articles",
+          "feeds",
+          "slots",
+          "truncated"
+        ]
+      },
       "Folder": {
         "type": "object",
         "properties": {
@@ -4295,6 +4560,103 @@
           },
           "400": {
             "description": "events が 1〜50 件の項目の並びになっていない",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/activity/summary": {
+      "get": {
+        "summary": "読書の記録を期間で集計する",
+        "description": "期間に始めた閲覧と、期間に開いたリンクを、記事ごと・フィードごと・曜日 × 時間帯で集計する。workspaceIds を渡すと、今の有効な購読がそのワークスペースに属する記録だけを数える。記事のタイトルと URL、フィードの名前は外から来たデータ。",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "format": "date-time",
+              "description": "期間の始め（含む）"
+            },
+            "required": true,
+            "description": "期間の始め（含む）",
+            "name": "since",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "format": "date-time",
+              "description": "期間の終わり（含まない）"
+            },
+            "required": true,
+            "description": "期間の終わり（含まない）",
+            "name": "until",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "enum": [
+                "article",
+                "feed",
+                "weekday_hour"
+              ]
+            },
+            "required": true,
+            "name": "groupBy",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9]+$",
+              "description": "article と feed の件数（1〜100、既定 20）。weekday_hour には渡さない"
+            },
+            "required": false,
+            "description": "article と feed の件数（1〜100、既定 20）。weekday_hour には渡さない",
+            "name": "limit",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "maxLength": 64,
+              "description": "weekday_hour で分けるタイムゾーン（IANA の名前）"
+            },
+            "required": false,
+            "description": "weekday_hour で分けるタイムゾーン（IANA の名前）",
+            "name": "timeZone",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "description": "絞るワークスペースの ID をカンマで区切って並べる（1〜100 個、1 つ 1〜64 文字）"
+            },
+            "required": false,
+            "description": "絞るワークスペースの ID をカンマで区切って並べる（1〜100 個、1 つ 1〜64 文字）",
+            "name": "workspaceIds",
+            "in": "query"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "集計",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActivitySummary"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "入力が正しくない",
             "content": {
               "application/json": {
                 "schema": {
