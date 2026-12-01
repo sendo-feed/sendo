@@ -33,7 +33,7 @@ export async function recordArticleViews(
   const now = input.now.getTime();
   const latest = now + MAX_FUTURE_OFFSET_MS;
   // 同じイベント ID は、項目ごとに切り詰めてから、値ごとに大きいほうでまとめる。始めた時刻と
-  // 記事は最初の項目のものを使い、記事が違う項目は捨てる
+  // 記事は、形と時刻の確かめを通った最初の項目のものを使い、記事が違う項目は捨てる
   const merged = new Map<
     string,
     { id: string; articleId: string; at: number; active: number; depth: number }
@@ -69,7 +69,8 @@ export async function recordArticleViews(
     candidates as (
       select e.id, e.article_id, e.started_at, e.depth,
         h.id as existing,
-        min(e.active, max(0, (${latest} - coalesce(h.occurred_at, e.started_at)) / 1000)) as active,
+        -- libsql は数を REAL で渡すので、割り算を整数に切り捨てる（INTEGER の列に小数を入れない）
+        min(e.active, max(0, cast((${latest} - coalesce(h.occurred_at, e.started_at)) / 1000 as integer))) as active,
         u.article_id is not null as in_inbox,
         a.title, a.url, u.feed_id, coalesce(s.display_name, f.title) as feed_title
       from events e

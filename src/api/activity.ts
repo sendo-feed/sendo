@@ -24,7 +24,10 @@ const LegacyArticleOpenEventSchema = z
     articleId: z.string().min(1).max(64),
     occurredAt: z.iso.datetime({ offset: true }),
   })
-  .openapi("LegacyArticleOpenEvent");
+  .openapi("LegacyArticleOpenEvent", {
+    description:
+      "前の版の reader が送る形。誤りにせず受けるが、記録しない。新しいクライアントは送らない",
+  });
 
 /** 1 つの項目。種類ごとに足していく */
 const ActivityEventSchema = z.union([ArticleViewEventSchema, LegacyArticleOpenEventSchema]);
@@ -36,7 +39,7 @@ const ActivityEventSchema = z.union([ArticleViewEventSchema, LegacyArticleOpenEv
  * 項目の形を出す
  */
 const ActivityEventInputSchema = z.unknown().openapi({
-  oneOf: [
+  anyOf: [
     { $ref: "#/components/schemas/ArticleViewEvent" },
     { $ref: "#/components/schemas/LegacyArticleOpenEvent" },
   ],

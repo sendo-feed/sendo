@@ -98,7 +98,8 @@
           "id",
           "articleId",
           "occurredAt"
-        ]
+        ],
+        "description": "前の版の reader が送る形。誤りにせず受けるが、記録しない。新しいクライアントは送らない"
       },
       "Error": {
         "type": "object",
@@ -4107,7 +4108,7 @@
                   "events": {
                     "type": "array",
                     "items": {
-                      "oneOf": [
+                      "anyOf": [
                         {
                           "$ref": "#/components/schemas/ArticleViewEvent"
                         },
