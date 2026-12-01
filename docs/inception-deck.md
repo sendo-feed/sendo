@@ -88,7 +88,7 @@
 flowchart LR
   subgraph In["入力"]
     I1["RSS / Atom / JSON Feed"]
-    I2["Web ページの変化"]
+    I2["記事の一覧のページ"]
     I3["メールマガジン"]
   end
 
