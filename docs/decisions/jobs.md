@@ -41,7 +41,7 @@
    - `stalled` のフィードは、7 日と設定の間隔の長いほうを使う。取得が成功すれば（304 を含む）、失敗の記録を消し、通常の間隔に戻す
    - 失敗の開始時刻、停止状態の印、直近の失敗理由のコードを共有のフィードの行に持つ。既存の失敗中のフィードは、導入後に最初に数えた失敗から 30 日を測る。`last_fetched_at` は取得を試した時刻として使い続ける
 10. **購読の REST API と差分同期で、取得状態と直近の失敗理由のコードを返す。**
-    - `status` は `active`（数えた失敗なし）、`failing`（失敗中）、`stalled`（Sendo での取得が長期に失敗、または 410）。`lastErrorCode` で DNS・時間切れ・フィードの解析失敗・429 などを区別する。記事の一覧のページから作るフィードには、`robots_disallowed`・`no_articles`・`page_layout_changed` も使う（[記事の一覧のページから記事を見つける](page-feed-discovery.md)の 11）。429 のみなら `active` のまま `rate_limited` を返す
+    - `status` は `active`（数えた失敗なし）、`failing`（失敗中）、`stalled`（Sendo での取得が長期に失敗、または 410）。`lastErrorCode` で DNS・時間切れ・フィードの解析失敗・429 などを区別する。記事の一覧のページから作るフィードには、`robots_disallowed`・`no_articles`・`page_layout_changed`・`sitemap_too_large`・`sitemap_unreadable` も使う（[記事の一覧のページから記事を見つける](page-feed-discovery.md)の 11）。429 のみなら `active` のまま `rate_limited` を返す
     - 取得状態か理由のコードが変わったときだけ、その変更で購読の変更番号を進める。取得時刻と失敗回数だけの更新では進めない
     - 取得の例外から名前解決のエラーコードを読み、DNS の失敗を見分ける
 11. **記事の出る時刻に癖（「枠」）のあるフィードは、枠の時刻に合わせて取得する。** 記事の一覧のページから作るフィードでは、枠で決める時刻にも 7 の下限を当てる（[記事の一覧のページから記事を見つける](page-feed-discovery.md)の 8）。取得に成功するたびに（304 も含む）、7 の代わりに次のように決め直す。
