@@ -279,6 +279,46 @@ describe("GET /api/v1/feeds/preview", () => {
     expect(body.error.message).not.toContain("ignore");
   });
 
+  it("要素の入れ子が深すぎるページは、解析せずに 422（fetch_failed）を返す", async () => {
+    const s = site(() => ({
+      "/deep": () => htmlResponse(html(`${"<div>".repeat(2_000)}${card("/blog/a", "記事")}`)),
+    }));
+    const { platform } = createTestPlatform({ fetch: s.fetch, pageFeed });
+
+    const res = await preview(platform, `${s.origin}/deep`);
+
+    expect(res.status).toBe(422);
+    expect(await res.json()).toMatchObject({ error: { code: "fetch_failed" } });
+  });
+
+  it("並べて頼まれても、カードを読むのは同時に 1 本だけ", async () => {
+    let running = 0;
+    let most = 0;
+    const counting: typeof pageFeed = {
+      findCards: async (input) => {
+        running += 1;
+        most = Math.max(most, running);
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        running -= 1;
+        return pageFeed.findCards(input);
+      },
+    };
+    const sites = [0, 1, 2].map(() =>
+      site(() => ({ "/blog": () => htmlResponse(html(card("/blog/a", "記事"))) })),
+    );
+    const fetch: typeof globalThis.fetch = (input, init) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      const owner = sites.find((s) => s.host === url.hostname);
+      return owner ? owner.fetch(input, init) : Promise.resolve(new Response("", { status: 404 }));
+    };
+    const { platform } = createTestPlatform({ fetch, pageFeed: counting });
+
+    const responses = await Promise.all(sites.map((s) => preview(platform, `${s.origin}/blog`)));
+
+    expect(responses.map((res) => res.status)).toEqual([200, 200, 200]);
+    expect(most).toBe(1);
+  });
+
   it("取得が許されていない URL は 400 を返す", async () => {
     const { platform } = createTestPlatform({ pageFeed });
 

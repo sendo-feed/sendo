@@ -193,7 +193,8 @@ fn ignores_build_hashes_in_class_names() {
 
 #[test]
 fn handles_deep_nesting_in_linear_time() {
-    let depth = 5_000;
+    // 入れ子の深さの上限（MAX_NESTING）より浅いところで、いちばん深くする
+    let depth = MAX_NESTING - 16;
     let list: String = (1..=3)
         .map(|i| card(&format!("p{i}"), "記事", ""))
         .collect();
@@ -320,7 +321,8 @@ fn reads_headers_inside_articles_but_not_the_page_header() {
 #[test]
 fn finds_cards_with_same_url_links_deep_inside_in_linear_time() {
     // 深い入れ子の底に、同じ URL のリンクを並べたページ（リンクごとに根まで上がると二乗になる）
-    let depth = 5_000;
+    // 入れ子の深さの上限（MAX_NESTING）より浅いところで、いちばん深くする
+    let depth = MAX_NESTING - 16;
     let html = format!(
         "<html><body>{}{}{}</body></html>",
         "<div>".repeat(depth),
@@ -521,4 +523,41 @@ fn reads_dates_split_by_inline_elements_and_separates_blocks() {
         found.cards[0].published_at_ms,
         parse_card_date("2026-11-29")
     );
+}
+
+#[test]
+fn does_not_parse_too_deeply_nested_pages() {
+    let list: String = (1..=3)
+        .map(|i| card(&format!("p{i}"), "記事", ""))
+        .collect();
+    // html・body と閉じない div と、カードの article・a・h3 で、いちばん深いところが 1,025 段なら、解析せずに断る
+    let deep = format!(
+        "<html><body>{}{list}</body></html>",
+        "<div>".repeat(MAX_NESTING - 4)
+    );
+    let found = find_cards(deep.as_bytes(), None, BASE).unwrap();
+    assert!(found.too_deep);
+    assert!(found.cards.is_empty());
+    // 1,024 段ちょうどは読む
+    let exact = format!(
+        "<html><body>{}{list}</body></html>",
+        "<div>".repeat(MAX_NESTING - 5)
+    );
+    let found = find_cards(exact.as_bytes(), None, BASE).unwrap();
+    assert!(!found.too_deep);
+    assert_eq!(found.cards.len(), 3);
+    // 閉じタグを省いた p や li、script の中の `<div>`、コメントは数えない
+    let loose = format!(
+        "<html><body><ul>{}</ul><script>{}</script><!--{}-->{list}</body></html>",
+        "<li><p>項目".repeat(5_000),
+        "'<div>'".repeat(5_000),
+        "<div>".repeat(5_000)
+    );
+    let found = find_cards(loose.as_bytes(), None, BASE).unwrap();
+    assert!(!found.too_deep);
+    // 3MB の深い入れ子でも、すぐに断る
+    let huge = "<div>".repeat(600_000);
+    let started = std::time::Instant::now();
+    assert!(find_cards(huge.as_bytes(), None, BASE).unwrap().too_deep);
+    assert!(started.elapsed() < std::time::Duration::from_secs(2));
 }

@@ -591,6 +591,8 @@ pub struct PageCards {
     pub truncated: bool,
     /// 一覧のページの名前（`<title>`、なければ `og:site_name`）
     pub page_title: Option<String>,
+    /// 要素の入れ子が深すぎて、読まなかったか
+    pub too_deep: bool,
 }
 
 pub struct FindCardsTask {
@@ -629,6 +631,7 @@ impl Task for FindCardsTask {
                 .collect(),
             truncated: output.truncated,
             page_title: output.page_title,
+            too_deep: output.too_deep,
         })
     }
 }

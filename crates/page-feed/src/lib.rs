@@ -55,6 +55,8 @@ pub struct Cards {
     pub truncated: bool,
     /// 一覧のページの名前：`<title>`（SVG と MathML の中を除く）、なければ `og:site_name`。空白をまとめたもの
     pub page_title: Option<String>,
+    /// 要素の入れ子が深すぎて、読まなかったか（MAX_NESTING）
+    pub too_deep: bool,
 }
 
 /// ページを読めなかった理由
@@ -88,6 +90,14 @@ pub fn find_cards(
         return Err(CardsError::InvalidInput("expected an HTTP URL".into()));
     }
     let html = sendo_extract::decode(bytes, content_type);
+    // HTML の解析は、閉じない要素の深い入れ子で二乗の時間になる。相手が自由に作れるページなので、
+    // 解析する前に入れ子の深さを見積もり、深すぎるページは読まない
+    if nesting_depth(html.as_bytes()) > MAX_NESTING {
+        return Ok(Cards {
+            too_deep: true,
+            ..Cards::default()
+        });
+    }
     let doc = Document::from(html.as_str());
     let page = Page::read(&doc, &base);
     // 見出しのリンクのカードを探し、少なければ、見出しのないリンクの一覧として探し直す。探し直したカードは、
@@ -101,6 +111,81 @@ pub fn find_cards(
     }
     cards.page_title = page_title(&doc);
     Ok(cards)
+}
+
+/// 解析する前に見積もる、要素の入れ子の深さの上限。ふつうのページは数十段で、この深さまでなら解析は
+/// すぐに終わる
+pub const MAX_NESTING: usize = 1_024;
+
+/// 閉じタグを省ける要素（数えない）と、中身のない要素（数えない）
+const NOT_NESTED: &[&str] = &[
+    "p", "li", "dt", "dd", "option", "optgroup", "tr", "td", "th", "thead", "tbody", "tfoot",
+    "colgroup", "rb", "rt", "rp", "area", "base", "br", "col", "embed", "hr", "img", "input",
+    "link", "meta", "source", "track", "wbr", "param", "keygen",
+];
+/// 中身を HTML として読まない要素
+const RAW_TEXT: &[&str] = &[
+    "script", "style", "textarea", "title", "xmp", "noembed", "iframe",
+];
+
+/// 開くタグと閉じるタグを数えて、入れ子のいちばん深いところを見積もる。バイト列を 1 回たどる
+fn nesting_depth(bytes: &[u8]) -> usize {
+    let find = |from: usize, needle: &[u8]| {
+        bytes
+            .get(from..)
+            .and_then(|rest| {
+                rest.windows(needle.len())
+                    .position(|w| w.eq_ignore_ascii_case(needle))
+            })
+            .map(|position| from + position)
+    };
+    let (mut depth, mut deepest, mut i) = (0usize, 0usize, 0usize);
+    while i < bytes.len() {
+        if bytes[i] != b'<' {
+            i += 1;
+            continue;
+        }
+        if bytes[i..].starts_with(b"<!--") {
+            i = find(i + 4, b"-->").map_or(bytes.len(), |end| end + 3);
+            continue;
+        }
+        let closing = bytes.get(i + 1) == Some(&b'/');
+        let start = if closing { i + 2 } else { i + 1 };
+        let mut end = start;
+        while bytes
+            .get(end)
+            .is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'-')
+        {
+            end += 1;
+        }
+        if end == start || !bytes[start].is_ascii_alphabetic() {
+            i += 1;
+            continue;
+        }
+        let name = String::from_utf8_lossy(&bytes[start..end]).to_ascii_lowercase();
+        let tag_end = find(end, b">").unwrap_or(bytes.len());
+        let counted = !NOT_NESTED.contains(&name.as_str());
+        if closing {
+            if counted {
+                depth = depth.saturating_sub(1);
+            }
+            i = tag_end + 1;
+            continue;
+        }
+        let self_closing = tag_end > 0 && bytes.get(tag_end - 1) == Some(&b'/');
+        if counted && !self_closing {
+            depth += 1;
+            deepest = deepest.max(depth);
+        }
+        i = tag_end + 1;
+        if RAW_TEXT.contains(&name.as_str()) && !self_closing {
+            // 閉じタグまで飛ばす（中の `<` を数えない）
+            let mut close = b"</".to_vec();
+            close.extend_from_slice(name.as_bytes());
+            i = find(i, &close).unwrap_or(bytes.len());
+        }
+    }
+    deepest
 }
 
 /// 一覧のページの名前（決定の 1）。同じサイトの別の一覧のページを見分けられるよう、`<title>` を先にする

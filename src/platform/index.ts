@@ -160,6 +160,8 @@ export interface PageFeedReader {
     truncated: boolean;
     /** 一覧のページの名前：`<title>`、なければ `og:site_name`。空白をまとめたもの */
     pageTitle: string | null;
+    /** 要素の入れ子が深すぎて、読まなかったか（解析が二乗の時間になるページを断る） */
+    tooDeep: boolean;
   }>;
 }
 

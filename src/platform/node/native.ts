@@ -65,6 +65,7 @@ export interface NativeModule {
     cards: (Omit<PageCard, "publishedAt"> & { publishedAt?: number | null })[];
     truncated: boolean;
     pageTitle?: string | null;
+    tooDeep: boolean;
   }>;
   /** napi-rs は、値のない項目を省く（null にしない） */
   readArticlePage(
@@ -178,7 +179,11 @@ export function createPageContentExtractor(native: NativeModule): PageContentExt
 export function createPageFeedReader(native: NativeModule): PageFeedReader {
   return {
     findCards: async ({ bytes, contentType, url }) => {
-      const { cards, truncated, pageTitle } = await native.findPageCards(bytes, contentType, url);
+      const { cards, truncated, pageTitle, tooDeep } = await native.findPageCards(
+        bytes,
+        contentType,
+        url,
+      );
       return {
         cards: cards.map((card) => ({
           url: card.url,
@@ -187,6 +192,7 @@ export function createPageFeedReader(native: NativeModule): PageFeedReader {
         })),
         truncated,
         pageTitle: pageTitle ?? null,
+        tooDeep,
       };
     },
   };

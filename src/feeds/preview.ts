@@ -92,11 +92,16 @@ async function previewListPage(
       error.detail?.stage === "article_http" ? ` (HTTP ${error.detail.httpStatus})` : "";
     throw new PreviewError("fetch_failed", `could not fetch the page: ${error.code}${status}`);
   }
-  const found = await platform.pageFeed.findCards({
-    bytes: page.bytes,
-    contentType: page.contentType,
-    url: page.url,
-  });
+  const found = await oneAtATime(() =>
+    platform.pageFeed.findCards({
+      bytes: page.bytes,
+      contentType: page.contentType,
+      url: page.url,
+    }),
+  );
+  if (found.tooDeep) {
+    throw new PreviewError("fetch_failed", "the page is too deeply nested to read");
+  }
   const listHost = comparableHost(page.url);
   const seen = new Set<string>();
   const articles: PreviewArticle[] = [];
@@ -168,4 +173,17 @@ export function toPreviewResponse(preview: SubscriptionPreview): PreviewResponse
 
 function cut(text: string | null): string | null {
   return text === null ? null : [...text].slice(0, TITLE_CHARS).join("");
+}
+
+/**
+ * プレビューのカードの読み取りは、プロセスの中で同時に 1 本だけにする。利用者が何度でも頼めるので、
+ * 並べて頼まれても、Rust の処理が使うスレッドプール（ほかのネイティブの処理と外への取得が分け合う）を
+ * 1 本より多く使わない
+ */
+let previewing: Promise<unknown> = Promise.resolve();
+
+function oneAtATime<T>(task: () => Promise<T>): Promise<T> {
+  const run = previewing.then(task, task);
+  previewing = run.catch(() => {});
+  return run;
 }
