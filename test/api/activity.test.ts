@@ -310,6 +310,14 @@ describe("記事の閲覧の記録（docs/decisions/activity.md）", () => {
         view(articleId, { startedAt: "2026-12-01T03:05:00Z", activeSeconds: 0, depth: 0 }),
       ]),
     ).toBe(1);
+    // 下限を 0 にしても、5 分先を 1 ms 超える時刻と、90 日前より 1 ms 早い時刻は記録しない
+    const tooOld = new Date(now.getTime() - 90 * 24 * 60 * 60 * 1000 - 1).toISOString();
+    expect(
+      await recorded(everything, user, [
+        view(articleId, { startedAt: "2026-12-01T03:05:00.001Z", activeSeconds: 0, depth: 0 }),
+        view(articleId, { startedAt: tooOld, activeSeconds: 10, depth: 0 }),
+      ]),
+    ).toBe(0);
   });
 
   it("同じイベント ID を並べて送っても行は 1 つで、値はそれぞれ大きいほうになる", async () => {
