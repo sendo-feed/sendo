@@ -52,11 +52,13 @@ afterEach(() => {
 /** 判定を外から決めるテスト用の指標 */
 function fakeMetric() {
   const current: { judgements: HealthJudgement[] } = { judgements: [] };
+  // 呼び名と値の書き方は、知らせの中身を作るときに一覧（HEALTH_METRICS）から引く。一覧の外のこの指標は、
+  // 指標を外したあとの記録と同じく、名前と、数と単位をそのまま書く（一覧の指標の書き方は「知らせの中身」で）
   const metric: HealthMetric = {
     name: "fake",
-    label: "Fake",
+    label: "unused",
     judge: () => current.judgements,
-    describeWorst: (value) => `値は最大 ${value}`,
+    describeWorst: () => "unused",
   };
   const set = (state: HealthJudgement["state"], value: number | null = 1) => {
     current.judgements = [{ metric: "fake", target: "t", state, value, unit: "items" }];
@@ -363,6 +365,37 @@ describe("管理者への健全性の知らせ（docs/decisions/system-status.md
     await testDb.exec("DELETE FROM push_registrations");
     await world.drain();
     expect(world.service.delivered(phone)).toEqual([]);
+  });
+
+  it("印を付けてから積む前に失敗したら、その知らせは出ず、記録と印は残り、知らせ直す間隔がたった標本でまた知らせる", async () => {
+    const warnings = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const world = await createWorld({
+      overrides: { configValues: defaultConfigValues({ healthAlertRepeatMinutes: 60 }) },
+    });
+    const phone = await world.register();
+    const enqueue = world.platform.jobs.enqueue.bind(world.platform.jobs);
+    let fail = true;
+    world.platform.jobs = {
+      ...world.platform.jobs,
+      enqueue: async (jobs) => {
+        if (fail && jobs.some((job) => job.type === "send-health-alert")) {
+          throw new Error("disk I/O error");
+        }
+        return enqueue(jobs);
+      },
+    };
+    await critical(world, 0, 3);
+    expect(warnings).toHaveBeenCalledWith("could not alert administrators", expect.anything());
+    const row = await eventRow();
+    expect(row).toMatchObject({ alerted_at: world.slot(2).getTime(), ended_at: null });
+    expect(await world.queued()).toEqual([]);
+
+    fail = false;
+    await critical(world, 3, 5);
+    expect(await world.queued()).toEqual([]);
+    await critical(world, 8, 1);
+    await world.drain();
+    expect(payloads(world.service, phone)).toHaveLength(1);
   });
 
   it("プッシュサービスが 410 を返したら、登録を消してやり直さない（ベルの通知と同じ）", async () => {

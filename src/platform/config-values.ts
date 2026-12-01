@@ -408,7 +408,7 @@ export const CONFIG_VALUES = {
     default: 3,
     min: 1,
     max: 144,
-    unit: "count",
+    unit: "times",
     decision: { file: "system-status.md", item: "11" },
     summary:
       "管理者に知らせるまでに、健全性の指標が続けて critical になる標本の数（取れなかった標本と、起動し直した直後で状態が分からない標本は、数えず、途切れにもしない）",
