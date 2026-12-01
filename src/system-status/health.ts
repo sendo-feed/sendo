@@ -7,6 +7,7 @@
 import type { BacklogStatus } from "../db/backlogs";
 import type { HealthState } from "../db/schema";
 import type { GaveUpRunCounts, JobQueueTypeCounts } from "../db/system-status";
+import type { Job } from "../jobs/job";
 import { type ConfigValues, FIXED_VALUES } from "../platform/config-values";
 
 /** 判定の材料。標本で集めた値 */
@@ -169,7 +170,7 @@ export const jobQueueDelayMetric: HealthMetric = {
  * 諦めた仕事のうち、数えない種類。Web Push を送る仕事は、1 つの端末のプッシュサービスが失敗し続けるだけで
  * 諦めが重なり、端末ごとの問題と見分けられない（送る失敗は external-service で見る）
  */
-const UNCOUNTED_GAVE_UP_TYPES: ReadonlySet<string> = new Set([
+const UNCOUNTED_GAVE_UP_TYPES: ReadonlySet<string> = new Set<Job["type"]>([
   "send-bell-notification",
   "send-health-alert",
 ]);

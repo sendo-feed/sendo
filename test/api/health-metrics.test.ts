@@ -13,9 +13,11 @@ import { TEST_USER } from "../fixtures/user";
 import { createTestPlatform, requestApp } from "../helpers";
 
 /*
- * 健全性の指標のうち、標本にある値から決めるもの（docs/decisions/system-status.md の 12 の storage-usage、
- * memory、job-queue-delay）。標本は本番と同じく 10 分の区切りの定期実行で取り、記録の行で確かめる。
- * 保存容量の使用量、RSS、ジョブの表の待った長さは、作るのに時間や量が要るので、表とメモリを直接決める。
+ * 健全性の指標（docs/decisions/system-status.md の 12）のうち、標本にある値から決めるもの（storage-usage、
+ * memory、job-queue-delay）と、実行の記録から決めるもの（job-gave-up、job-lease-expired）。標本は本番と同じく
+ * 10 分の区切りの定期実行で取り、記録の行で確かめる。保存容量の使用量、RSS、ジョブの表の待った長さ、窓の端の
+ * 実行の記録は、作るのに時間や量が要るので、表とメモリを直接決める。諦めることと、落ち続けた仕事を消すことは、
+ * 本番と同じくジョブの表で起こす。
  */
 
 const MINUTE = 60 * 1000;
