@@ -227,7 +227,7 @@
    | [差分同期](sync.md)の 4、9 | `initialSyncDays`（30 日）、`syncNotifyCoalesceSeconds`（1 秒） |
    | [クライアントの設定](settings.md)の 3、6 | `deletedSettingRetentionDays`（30 日）、`settingNameChars`（128 文字）、`settingClientChars`（32 文字）、`settingValueBytes`（8KB）、`settingValueDepthCount`（16 段）、`settingRequestItemsCount`（100 項目）、`settingRequestBytes`（1MB）、`settingItemsCount`（1,000）、`settingTotalBytes`（256KB） |
    | [あとで読むページ](saved.md)の 1、5 | `savedPageUrlChars`（2,048 文字）、`savedPageTitleChars`（300 文字）、`savedPageActiveCount`（2,000 件）、`savedPageTotalCount`（4,000 件）、`savedPageRemovalRetentionDays`（30 日） |
-   | [記事の閲覧の記録](activity.md)の 3、5、6、8 | `activityBatchCount`（50 件）、`activityRetentionDays`（90 日）、`activityFutureOffsetMinutes`（5 分。読んでいた時間を切り詰めるときも同じ）、`activityPerUserCount`（20,000 行）、`activityLinkUrlChars`（2,048 文字）、`activitySummaryItemsCount`（100 件）、`activitySummaryWorkspacesCount`（100 個）、`activitySummaryWorkspaceIdChars`（64 文字） |
+   | [記事の閲覧の記録](activity.md)の 3、5、6、8 | `activityBatchCount`（50 件）、`activityRetentionDays`（90 日）、`activityFutureOffsetMinutes`（5 分。読んでいた時間を切り詰めるときも同じ）、`activityPerUserCount`（20,000 行）、`activityLinkUrlChars`（2,048 文字）、`activitySummaryDefaultItemsCount`（20 件）、`activitySummaryItemsCount`（100 件）、`activitySummaryWorkspacesCount`（100 個）、`activitySummaryWorkspaceIdChars`（64 文字） |
    | [ワークスペース](workspaces.md)の 4、6 | `workspaceNameChars`（200 文字）、`markReadIdsCount`（90 件） |
    | [MCP サーバー](mcp.md)の 5、7、9、10 | `oauthUnusedClientDays`（1 日）、`oauthPendingClientsCount`（100）、`oauthAccessTokenMinutes`（60 分）、`oauthRefreshTokenDays`（30 日）、`folderNameChars`（200 文字）、`mcpMoveIdsCount`（90 件） |
    | [ユーザーと認証](accounts.md)の 7 | `accessTokenBytes`（32 バイト） |
