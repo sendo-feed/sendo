@@ -75,6 +75,12 @@
    | `TAG_REJUDGE_STALLED_PER_SCHEDULE_COUNT` | 100 | 1〜1000 | 人 | [自動のタグ付け](auto-tagging.md)の 4〜6 |
    | `BELL_JUDGE_PER_JOB_COUNT` | 50 | 1〜200 | 件 | [通知](notifications.md)の 8 |
 
+   **閲覧の記録**
+
+   | 環境変数 | 既定 | 範囲 | 単位 | もとの決定 |
+   |---|---|---|---|---|
+   | `ACTIVITY_MIN_VIEW_SECONDS` | 3 | 0〜60 | 秒 | [記事の閲覧の記録](activity.md)の 2 |
+
    **翻訳**
 
    | 環境変数 | 既定 | 範囲 | 単位 | もとの決定 |
@@ -168,6 +174,9 @@
    - `BELL_JUDGE_PER_JOB_COUNT`（ベルの判定で、1 回の取得の仕事が判定する記事の数。公開日時の新しい順で、残りは判定しない）
      - 既定の理由：ベル 100 個 × 8 語の文字列の検索を、1 回の取得の仕事の中で短く終える。1 回の取得で 50 件を超える新しい記事は少ない
      - 変えるとき：一度に多くの記事を出すフィードで、通知が届かない記事が出るときは増やす。取得の仕事が遅れるときは減らす
+   - `ACTIVITY_MIN_VIEW_SECONDS`（記事の閲覧を記録する、読んでいた時間の下限。これより短い閲覧は記録しない）
+     - 既定の理由：j/k で送っただけの記事を残さず、見出しを流し見るより長く、短い記事でも読めば超える長さ
+     - 変えるとき：記事を開いてすぐ閉じる閲覧まで残したいときは縮める（0 なら捨てない）。流し読みが記録に混ざるときは延ばす
    - `TRANSLATION_LONG_THRESHOLD_CHARS`（自動の翻訳で、長文の段階にする、送る本文の文字数）
      - 既定の理由：3,000 文字を超える本文は、送るトークンの大半を占める。長文だけを安いモデルにすれば、費用の多くを抑え、短い記事の訳の質は保てる
      - 変えるとき：費用を抑えたいときは下げ、質を上げたいときは上げる
@@ -197,7 +206,7 @@
    | [差分同期](sync.md)の 4、9 | `initialSyncDays`（30 日）、`syncNotifyCoalesceSeconds`（1 秒） |
    | [クライアントの設定](settings.md)の 3、6 | `deletedSettingRetentionDays`（30 日）、`settingNameChars`（128 文字）、`settingClientChars`（32 文字）、`settingValueBytes`（8KB）、`settingValueDepthCount`（16 段）、`settingRequestItemsCount`（100 項目）、`settingRequestBytes`（1MB）、`settingItemsCount`（1,000）、`settingTotalBytes`（256KB） |
    | [あとで読むページ](saved.md)の 1、5 | `savedPageUrlChars`（2,048 文字）、`savedPageTitleChars`（300 文字）、`savedPageActiveCount`（2,000 件）、`savedPageTotalCount`（4,000 件）、`savedPageRemovalRetentionDays`（30 日） |
-   | [記事を開いた履歴](activity.md)の 1、3 | `activityBatchCount`（50 件）、`activityRetentionDays`（90 日）、`activityFutureOffsetMinutes`（5 分）、`activityPerUserCount`（20,000 件） |
+   | [記事の閲覧の記録](activity.md)の 3、5、6、8 | `activityBatchCount`（50 件）、`activityRetentionDays`（90 日）、`activityFutureOffsetMinutes`（5 分。読んでいた時間を切り詰めるときも同じ）、`activityPerUserCount`（20,000 行）、`activityLinkUrlChars`（2,048 文字）、`activitySummaryItemsCount`（100 件） |
    | [ワークスペース](workspaces.md)の 4、6 | `workspaceNameChars`（200 文字）、`markReadIdsCount`（90 件） |
    | [MCP サーバー](mcp.md)の 5、7、9、10 | `oauthUnusedClientDays`（1 日）、`oauthPendingClientsCount`（100）、`oauthAccessTokenMinutes`（60 分）、`oauthRefreshTokenDays`（30 日）、`folderNameChars`（200 文字）、`mcpMoveIdsCount`（90 件） |
    | [ユーザーと認証](accounts.md)の 7 | `accessTokenBytes`（32 バイト） |
