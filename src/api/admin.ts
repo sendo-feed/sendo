@@ -252,7 +252,7 @@ const CurrentHealthSchema = z
         "指標の名前（英語の固定の名前。docs/decisions/system-status.md の 12）。指標は今後増えるので、知らない値も文字のまま扱う",
     }),
     state: z.string().openapi({
-      description: `指標としてまとめた今の状態。${currentStateDescription}。対象を分ける指標は、状態の決まった対象のうちいちばん悪いもので、状態の決まった対象がなく unknown の対象だけなら unknown。判定に出てくる対象が 1 つもなければ ok`,
+      description: `指標としてまとめた今の状態。${currentStateDescription}。対象を分ける指標は、状態の決まった対象のうちいちばん悪いもので、状態の決まった対象がなく unknown の対象だけなら unknown。判定に出てくる対象が 1 つもなければ ok。最後の標本や見張りの判定を返す指標（external-service、sampling-stall）で、起動してからまだ判定していなければ unknown`,
     }),
     ...healthValueFields,
     judgedAt: dateTime.nullable().openapi({

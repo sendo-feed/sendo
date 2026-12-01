@@ -28,7 +28,8 @@ export async function watchSampling(
     lastTakenAt: sampler.lastTakenBefore(boundary),
     startedAt: platform.startedAt,
   });
-  // 今の判定（決定の 6）が返す、見張りの最後の判定。記録と知らせの成否によらず置く
+  // 今の判定（決定の 6）が返す、見張りの最後の判定。記録と知らせの成否によらず置く。前の回が終わらずに飛ばした
+  // 区切りでは呼ばれないので、前の結果が残る
   platform.health.remember(SAMPLING_STALL, [judgement], boundary);
   try {
     const scope = { only: [SAMPLING_STALL] };

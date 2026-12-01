@@ -74,7 +74,7 @@ async function sample(platform: Platform, clock: { now: Date }, sampler: SystemS
   clock.now = at;
   await runScheduled(platform, at, { sampler });
   await vi.waitFor(() => expect(sampler.lastTakenBefore(new Date(at.getTime() + 1))).toEqual(at));
-  // 判定と記録まで終わるのを待つ（stop は新しく取るのをやめるので、標本ごとに作り直す使い方でだけ使う）
+  // 判定をメモリに置くまで待つ（置くのは記録の前。stop は新しく取るのをやめるので、標本ごとに作り直す使い方でだけ使う）
   await vi.waitFor(async () => {
     const latest = platform.health.latest("external-service");
     expect(latest?.judgedAt).toEqual(at);
@@ -288,7 +288,7 @@ describe("最後の標本と見張りの判定を返す指標", () => {
     const slot = slots();
     platform.externalCalls.record("claude-api", { failed: true, kind: "401" });
     await sample(platform, clock, sampler, slot(0));
-    expect(hook.fired()).toBe(true);
+    await vi.waitFor(() => expect(hook.fired()).toBe(true));
     expect(await testDb.prepare("SELECT COUNT(*) AS n FROM health_events").first()).toEqual({
       n: 0,
     });
@@ -297,6 +297,39 @@ describe("最後の標本と見張りの判定を返す指標", () => {
       judgedAt: slot(0).toISOString(),
     });
     await sampler.stop();
+  });
+
+  it("標本を集める途中で失敗した回は、前の結果を、その判定した時刻のまま返す", async () => {
+    let failHeavyRead = false;
+    const base = createTestPlatform().platform;
+    const { platform, clock } = admin({
+      heavyRead: {
+        all(query) {
+          if (failHeavyRead) return Promise.reject(new Error("injected"));
+          return base.heavyRead.all(query);
+        },
+      },
+    });
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const sampler = createSystemSampler(platform);
+    const slot = slots();
+    platform.externalCalls.record("claude-api", { failed: true, kind: "401" });
+    await sample(platform, clock, sampler, slot(0));
+
+    // 次の区切りの標本は、重い読み取りで失敗して取れない（行も判定もない）
+    platform.externalCalls.record("claude-api", { failed: false });
+    failHeavyRead = true;
+    clock.now = slot(1);
+    await runScheduled(platform, slot(1), { sampler }).catch(() => undefined);
+    await sampler.stop();
+    failHeavyRead = false;
+    expect(sampler.lastTakenBefore(new Date(slot(1).getTime() + 1))).toEqual(slot(0));
+
+    expect((await health(platform))["external-service"]).toMatchObject({
+      state: "critical",
+      value: 1,
+      judgedAt: slot(0).toISOString(),
+    });
   });
 
   it("同じ時刻の標本の行がすでにあって入れなかった回は、前の結果のまま", async () => {
