@@ -1512,6 +1512,11 @@ export const healthEvents = sqliteTable(
     unit: text("unit"),
     /** 危険（critical）が続けて何回か。warning の標本で 0 に戻す */
     criticalStreak: integer("critical_streak").notNull(),
+    /**
+     * 最後に管理者へ知らせた標本の時刻（docs/decisions/system-status.md の 11）。まだ知らせていなければ
+     * null。知らせる条件を確かめる文と同じ文で付ける
+     */
+    alertedAt: integer("alerted_at", { mode: "timestamp_ms" }),
   },
   (table) => [
     uniqueIndex("health_events_ongoing_idx")

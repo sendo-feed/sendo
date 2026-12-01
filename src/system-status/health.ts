@@ -30,7 +30,11 @@ export interface HealthJudgement {
 
 export interface HealthMetric {
   name: string;
+  /** 管理者への知らせの title に出す短い呼び名（英語。reader の Recent issues と同じ） */
+  label: string;
   judge(input: HealthInput): HealthJudgement[];
+  /** 管理者への知らせの本文に出す、いちばん悪かった値の書き方（日本語） */
+  describeWorst(value: number): string;
 }
 
 /**
@@ -40,6 +44,8 @@ export interface HealthMetric {
  */
 export const backlogDelayMetric: HealthMetric = {
   name: "backlog-delay",
+  label: "Backlog delay",
+  describeWorst: (value) => `待った長さは最大 ${formatMinutes(value)}`,
   judge({ at, backlogs }) {
     return backlogs.map((backlog) => {
       const waitedMinutes =
@@ -64,6 +70,16 @@ export const backlogDelayMetric: HealthMetric = {
     });
   },
 };
+
+/** 分を「1 日 2 時間」「3 時間 20 分」「45 分」の形にする（0 の部分は書かない。0 分は「0 分」） */
+export function formatMinutes(minutes: number): string {
+  const days = Math.floor(minutes / (24 * 60));
+  const hours = Math.floor((minutes % (24 * 60)) / 60);
+  const rest = minutes % 60;
+  if (days > 0) return hours > 0 ? `${days} 日 ${hours} 時間` : `${days} 日`;
+  if (hours > 0) return rest > 0 ? `${hours} 時間 ${rest} 分` : `${hours} 時間`;
+  return `${rest} 分`;
+}
 
 /** 判定する指標の一覧 */
 export const HEALTH_METRICS: readonly HealthMetric[] = [backlogDelayMetric];

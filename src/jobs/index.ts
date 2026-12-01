@@ -6,6 +6,7 @@ import { indexArticleSearch } from "./article-search";
 import { runBundleBellNotification, runSendBellNotification } from "./bell-notifications";
 import { runCleanUp, sweepBellNotifications, sweepJobRuns } from "./clean-up";
 import { runFetchFeed } from "./fetch-feed";
+import { runSendHealthAlert } from "./health-alerts";
 import { runImportFeeds } from "./import-feeds";
 import type { Job } from "./job";
 import { runJudgeTags, runRejudgeTags } from "./tag-judging";
@@ -81,6 +82,10 @@ export async function runJob(platform: Platform, job: Job): Promise<void> {
     }
     case "send-bell-notification": {
       await runSendBellNotification(platform, job);
+      return;
+    }
+    case "send-health-alert": {
+      await runSendHealthAlert(platform, job);
       return;
     }
     case "extract-page": {
