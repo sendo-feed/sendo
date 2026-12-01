@@ -565,6 +565,33 @@ describe("失敗と容量", () => {
     expect(await indexed()).toBe(3);
   });
 
+  for (const [over, stored] of [
+    [0, true],
+    [1, false],
+  ] as const) {
+    it(`書いたあとの使用量が上限の 80% ${over === 0 ? "ちょうどなら書き" : "を 1 バイト超えるなら書かない"}`, async () => {
+      const t = await setUp({ searchIndexPerJobCount: 1 });
+      const [id] = await insertPlainArticles(t.platform, 1);
+      if (!id) throw new Error("no article");
+      // 記事「記事 0」の索引の見積もりは 512 + 8 バイト × 8 = 576 バイト。上限 5,000 バイトの 80% は 4,000
+      const before = await testDb
+        .prepare("SELECT bytes FROM storage_usage WHERE id = 1")
+        .first<{ bytes: number }>();
+      await testDb.exec(`UPDATE storage_usage SET bytes = ${4000 - 576 + over} WHERE id = 1`);
+      try {
+        const limited = withStorageLimitBytes(t.platform, 5000);
+        await enqueueArticleSearch(limited);
+        await t.runIndexOnce(limited);
+        expect(await indexed()).toBe(stored ? 1 : 0);
+        expect(await pendingRow(id)).toEqual(stored ? null : expect.anything());
+      } finally {
+        await testDb.exec(
+          `UPDATE storage_usage SET bytes = ${before?.bytes ?? 0}, limit_bytes = 268435456 WHERE id = 1`,
+        );
+      }
+    });
+  }
+
   it("容量が上限の 80% を超えるときは、索引を書かずに待ちに残し、続きの仕事を積まない", async () => {
     const t = await setUp({ searchIndexPerJobCount: 1 });
     const ids = await insertPlainArticles(t.platform, 2);

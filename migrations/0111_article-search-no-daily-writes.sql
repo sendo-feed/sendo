@@ -20,3 +20,8 @@ CREATE TRIGGER article_search_update AFTER UPDATE ON article_search_documents BE
   UPDATE storage_usage SET bytes = bytes + NEW.bytes - OLD.bytes WHERE id = 1;
   DELETE FROM article_search_pending WHERE article_id = NEW.article_id;
 END;
+--> statement-breakpoint
+-- 前の版は、索引の仕事を枠なしで積んでいた。枠なしの未着手の仕事を消し、同時に 1 本の枠（article-search）の
+-- 外で動かないようにする。積み残しは、定期実行（裏の区切り）が枠のある仕事を積んで拾う
+DELETE FROM job_queue
+WHERE slot IS NULL AND attempts = 0 AND json_extract(job, '$.type') = 'index-article-search';

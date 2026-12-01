@@ -27,11 +27,15 @@ export function createSqliteArticleSearch(db: Database): ArticleSearch {
       return db.all<SearchInput>(sql`
         select a.id as articleId, a.title, a.summary, a.content_key as contentKey,
           case when p.status = 'extracted' then p.html end as pageHtml, ${revision} as revision
-        from article_search_pending q
+        from (
+          -- 待ちの表だけで limit 件を選んでから、記事と本文を読む（待ちが多くても、選ばない行の本文を読まない）
+          select article_id, queued_at from article_search_pending
+          where retry_at <= unixepoch()
+          order by queued_at = 0, queued_at, article_id limit ${limit}
+        ) q
         join articles a on a.id = q.article_id
         left join page_contents p on p.article_id = a.id
-        where q.retry_at <= unixepoch()
-        order by q.queued_at = 0, q.queued_at, q.article_id limit ${limit}
+        order by q.queued_at = 0, q.queued_at, q.article_id
       `);
     },
     async hasDue() {

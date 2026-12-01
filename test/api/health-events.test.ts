@@ -82,8 +82,8 @@ const eventRows = async (metric?: string) =>
 
 const byTarget = async () => (await eventRows()).sort((a, b) => a.target.localeCompare(b.target));
 
-/** 検索の索引の待ちを count 件作る（いちばん古い待ちは、今の時刻） */
-async function searchBacklog(platform: Platform, count: number) {
+/** 取り込んだばかりの記事を count 件作る（検索の索引と解析の待ちになる。いちばん古い待ちは、今の時刻） */
+async function articleBacklog(platform: Platform, count: number) {
   await insertFeed(platform.db, {
     id: "feed",
     url: "https://example.com/feed",
@@ -158,7 +158,7 @@ describe("健全性の記録：積み残しの遅れ（docs/decisions/system-sta
     });
     const slot = slots();
     // 1 回に拾える数（10）を超える待ち（解析を待つ、取り込んだばかりの記事）
-    await searchBacklog(platform, 11);
+    await articleBacklog(platform, 11);
 
     // 待ち始めて 20 分以内：delay_expected → warning
     await sample(platform, clock, slot(0));
@@ -200,7 +200,7 @@ describe("健全性の記録：積み残しの遅れ（docs/decisions/system-sta
     expect(rows[0]).toMatchObject({ ended_at: slot(6).getTime(), last_bad_at: slot(5).getTime() });
 
     // また待ちが遅れれば、新しい行を作る
-    await searchBacklog(platform, 1);
+    await articleBacklog(platform, 1);
     await sample(platform, clock, slot(10));
     rows = (await eventRows()).filter((row) => row.target === "article-analysis");
     expect(rows).toHaveLength(2);

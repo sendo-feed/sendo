@@ -771,7 +771,6 @@ describe("Discord の購読", () => {
   });
 });
 
-/** 積んだ仕事の呼び出しから、取り込んだ投稿の解析の仕事だけの呼び出しを除く */
 /** 積んだ呼び出しから、取り込んだ投稿の解析と検索の索引の仕事だけの呼び出しを除く */
 function withoutAnalysis<T extends [readonly Job[], ...unknown[]]>(calls: T[]) {
   return calls.filter(
