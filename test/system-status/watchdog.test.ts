@@ -1,11 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runScheduled } from "../../src/jobs/schedule";
 import type { Platform } from "../../src/platform";
-import { createSystemSampler, type SystemSampler } from "../../src/system-status/sampler";
+import {
+  createSystemSampler,
+  type SystemSampler,
+  takeSystemSample,
+} from "../../src/system-status/sampler";
 import { watchSampling } from "../../src/system-status/watchdog";
 import { testDb } from "../db";
 import { TEST_USER } from "../fixtures/user";
-import { createTestPlatform } from "../helpers";
+import { createTestPlatform, statementHook } from "../helpers";
 
 /*
  * 標本の止まりの見張り（docs/decisions/system-status.md の 13）。標本は本番と同じく定期実行（runScheduled）から
@@ -169,5 +173,20 @@ describe("標本の止まり（sampling-stall）", () => {
     sampler.take(slot(2));
     for (const i of [1, 2, 3]) await watchSampling(platform, sampler, slot(i));
     expect((await stallRows())[0]).toMatchObject({ state: "critical", worst_value: 30 });
+  });
+
+  it("標本の時刻は、行を入れた直後に持つ（記録と知らせの終わりを待たない）", async () => {
+    const slot = slots();
+    const release = Promise.withResolvers<void>();
+    // 標本の行を入れたあと、記録を書く文で止める
+    const hook = statementHook(/health_events/i, () => release.promise);
+    const { platform } = setup(new Date(slot(0).getTime() - 60 * MINUTE));
+    const hooked = { ...platform, db: hook.db };
+    const inserted: Date[] = [];
+    const taking = takeSystemSample(hooked, slot(0), { onInserted: (at) => inserted.push(at) });
+    await vi.waitFor(() => expect(hook.fired()).toBe(true));
+    expect(inserted).toEqual([slot(0)]);
+    release.resolve();
+    expect(await taking).toBe(true);
   });
 });

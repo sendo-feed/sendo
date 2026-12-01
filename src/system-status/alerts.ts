@@ -3,7 +3,7 @@
  * 付け、解けた行と合わせて、管理者の端末ごとに送る仕事を積む。中身は送る仕事が、送るときの記録の行から
  * 組み立てる（jobs/health-alerts.ts）
  */
-import { markHealthAlerts } from "../db/health-events";
+import { type HealthScope, markHealthAlerts } from "../db/health-events";
 import { listAdminPushRegistrations } from "../db/push-registrations";
 import type { Platform } from "../platform";
 
@@ -19,6 +19,8 @@ export async function alertHealth(
   platform: AlertPlatform,
   takenAt: Date,
   resolved: readonly string[],
+  /** 印を付ける行の指標の範囲（標本は sampling-stall を除く全部、見張りは sampling-stall だけ） */
+  scope: HealthScope,
 ): Promise<void> {
   if (!platform.push) return;
   const adminEmails = [...platform.auth.adminEmails];
@@ -27,6 +29,7 @@ export async function alertHealth(
     samplesCount: platform.configValues.healthAlertSamplesCount,
     repeatMs: platform.configValues.healthAlertRepeatMinutes * 60_000,
     adminEmails,
+    scope,
   });
   const eventIds = [...alerted, ...resolved];
   if (eventIds.length === 0) return;

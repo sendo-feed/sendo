@@ -46,6 +46,8 @@ export interface SystemSampler {
 export interface SamplerOptions {
   /** 判定する健全性の指標（既定は HEALTH_METRICS） */
   metrics?: readonly HealthMetric[];
+  /** 標本の行を入れた直後に呼ぶ（見張りが最後に取った標本の時刻を知るため。決定の 13） */
+  onInserted?: (scheduledTime: Date) => void;
 }
 
 /**
@@ -79,6 +81,7 @@ export async function takeSystemSample(
   // 同じ時刻の標本の行がもうあれば、その行の値で記録してある（決定の 9。入れてから記録する前に落ちた回は
   // 数えない）。集め直した値では記録しない
   if (!inserted) return false;
+  options.onInserted?.(scheduledTime);
   platform.externalCalls.subtract(externalCalls);
   try {
     const judgements = judgeHealth(options.metrics ?? HEALTH_METRICS, {
@@ -96,12 +99,16 @@ export async function takeSystemSample(
       rssBytes: memory.rssBytes,
       configValues: platform.configValues,
     });
-    const { resolved } = await recordHealthJudgements(platform.db, scheduledTime, judgements, {
-      except: [SAMPLING_STALL],
-    });
+    const scope = { except: [SAMPLING_STALL] };
+    const { resolved } = await recordHealthJudgements(
+      platform.db,
+      scheduledTime,
+      judgements,
+      scope,
+    );
     // 管理者への知らせ（決定の 11）。失敗しても記録は残し、ログに出す
     try {
-      await alertHealth(platform, scheduledTime, resolved);
+      await alertHealth(platform, scheduledTime, resolved, scope);
     } catch (error) {
       console.warn("could not alert administrators", {
         scheduledTime: scheduledTime.toISOString(),
@@ -135,11 +142,13 @@ export function createSystemSampler(
         });
         return;
       }
-      running = takeSystemSample(platform, scheduledTime, options)
-        .then((inserted) => {
-          if (!inserted) return;
-          taken = [scheduledTime, ...taken].sort((a, b) => b.getTime() - a.getTime()).slice(0, 2);
-        })
+      // 行を入れた直後に時刻を持つ（記録と知らせの終わりを待たない。決定の 13）
+      const onInserted = (at: Date) => {
+        taken = [at, ...taken].sort((a, b) => b.getTime() - a.getTime()).slice(0, 2);
+        options.onInserted?.(at);
+      };
+      running = takeSystemSample(platform, scheduledTime, { ...options, onInserted })
+        .then(() => undefined)
         .catch((error) => {
           console.warn("could not take a system sample", {
             scheduledTime: scheduledTime.toISOString(),

@@ -29,10 +29,9 @@ export async function watchSampling(
     startedAt: platform.startedAt,
   });
   try {
-    const { resolved } = await recordHealthJudgements(platform.db, boundary, [judgement], {
-      only: [SAMPLING_STALL],
-    });
-    await alertHealth(platform, boundary, resolved);
+    const scope = { only: [SAMPLING_STALL] };
+    const { resolved } = await recordHealthJudgements(platform.db, boundary, [judgement], scope);
+    await alertHealth(platform, boundary, resolved, scope);
   } catch (error) {
     console.warn("could not watch system sampling", {
       boundary: boundary.toISOString(),

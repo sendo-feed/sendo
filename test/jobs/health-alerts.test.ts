@@ -233,6 +233,7 @@ describe("管理者への健全性の知らせ（docs/decisions/system-status.md
         samplesCount: 3,
         repeatMs: 60 * MINUTE,
         adminEmails: [world.admin.email],
+        scope: { except: [] },
       }),
     ).toEqual([]);
 
@@ -460,6 +461,72 @@ describe("標本の止まり（sampling-stall）の知らせ", () => {
     expect(payload?.notification.body).toMatch(
       /^悪い状態が 20 分続き、危険です（最後の標本から最大 \d+ 分）$/,
     );
+  });
+});
+
+describe("標本と見張りの知らせの印", () => {
+  it("同じ区切りで、標本と見張りは互いの指標の行に知らせの印を付けない", async () => {
+    const { watchSampling } = await import("../../src/system-status/watchdog");
+    const world = await createWorld();
+    await world.register();
+    const at = world.slot(3);
+    // 同じ区切りで、どちらも知らせる条件を満たした行（ほかの指標と、標本の止まり）
+    for (const [id, metric] of [
+      ["mem", "memory"],
+      ["stall", "sampling-stall"],
+    ]) {
+      await testDb
+        .prepare(
+          `INSERT INTO health_events (id, metric, target, state, last_state, started_at, last_bad_at,
+            worst_value, unit, critical_streak) VALUES (?, ?, '', 'critical', 'critical', ?, ?, 1, 'minutes', 3)`,
+        )
+        .bind(id, metric, world.slot(1).getTime(), at.getTime())
+        .run();
+    }
+    const alerted = async (id: string) =>
+      (await testDb.prepare("SELECT alerted_at FROM health_events WHERE id = ?").bind(id).first())
+        ?.alerted_at ?? null;
+
+    // 標本は、sampling-stall の行に印を付けない（memory の行は自分の範囲なので、印を付けてよい）
+    world.metric.set("ok");
+    await takeSystemSample(world.platform, at, { metrics: [world.metric.metric] });
+    expect(await alerted("stall")).toBeNull();
+
+    // 見張りは、memory の行に印を付けない（sampling-stall の行は自分の範囲なので、印を付けてよい）
+    await testDb.exec("UPDATE health_events SET alerted_at = NULL");
+    await watchSampling(world.platform, { lastTakenBefore: () => world.slot(1) }, at);
+    expect(await alerted("mem")).toBeNull();
+    expect(await alerted("stall")).toBe(at.getTime());
+  });
+
+  it("定期実行の 1 回が返らなくなっても、別のタイマーの見張りは動き続け、続けて 3 回で知らせる", async () => {
+    const { watchSampling } = await import("../../src/system-status/watchdog");
+    const { startScheduler } = await import("../../src/platform/node/scheduler");
+    const world = await createWorld({
+      overrides: { startedAt: new Date(Date.now() - 60 * MINUTE) },
+    });
+    await world.register();
+    const sampler = createSystemSampler(world.platform);
+    // 定期実行：最初の 1 回が返らない（標本も取らない）
+    const scheduled = startScheduler(() => new Promise<void>(() => {}), { intervalMs: 20 });
+    // 見張り：別のタイマー（区切りの時刻を、標本の時刻として使う）
+    const watchdog = startScheduler(
+      (boundary) => watchSampling(world.platform, sampler, boundary),
+      {
+        intervalMs: 20,
+      },
+    );
+    try {
+      await vi.waitFor(async () => expect(await world.queued()).not.toEqual([]), { timeout: 3000 });
+    } finally {
+      await watchdog.stop();
+      void scheduled.stop();
+    }
+    const row = await testDb
+      .prepare("SELECT state, critical_streak FROM health_events WHERE metric = 'sampling-stall'")
+      .first<{ state: string; critical_streak: number }>();
+    expect(row?.state).toBe("critical");
+    expect(row?.critical_streak).toBeGreaterThanOrEqual(3);
   });
 });
 

@@ -24,21 +24,27 @@ import type { BadHealthState } from "./schema";
  *
  * @returns この標本で終えた行のうち、一度でも管理者に知らせた行の ID（解けたことを知らせる。決定の 11）
  */
+/**
+ * 記録を書く側が扱う指標の範囲。標本は見張りの指標（sampling-stall）を除く全部、見張りは自分の指標だけ
+ * （決定の 9、13）。判定に出てこなかった行を終えるときと、知らせの印を付けるときに当てる
+ */
+export type HealthScope = { only: readonly string[] } | { except: readonly string[] };
+
+function scopeSql(scope: HealthScope): SQL {
+  return "only" in scope
+    ? sql`health_events.metric in (select value from json_each(${JSON.stringify(scope.only)}))`
+    : sql`health_events.metric not in (select value from json_each(${JSON.stringify(scope.except)}))`;
+}
+
 export async function recordHealthJudgements(
   db: Database,
   takenAt: Date,
   judgements: readonly HealthJudgement[],
-  /**
-   * 判定に出てこなかったときに終える行の指標。標本は見張りの指標（sampling-stall）を除く全部、見張りは
-   * 自分の指標だけ（決定の 9、13）
-   */
-  scope: { only: readonly string[] } | { except: readonly string[] },
+  /** 判定に出てこなかったときに終える行の指標の範囲 */
+  scope: HealthScope,
 ): Promise<{ resolved: string[] }> {
   const at = takenAt.getTime();
-  const inScope =
-    "only" in scope
-      ? sql`health_events.metric in (select value from json_each(${JSON.stringify(scope.only)}))`
-      : sql`health_events.metric not in (select value from json_each(${JSON.stringify(scope.except)}))`;
+  const inScope = scopeSql(scope);
   // 続いている行を残す指標と対象（悪い状態か、分からないもの）
   const kept = judgements
     .filter((judgement) => judgement.state !== "ok")
@@ -78,12 +84,19 @@ export async function recordHealthJudgements(
  */
 export async function markHealthAlerts(
   db: Database,
-  input: { takenAt: Date; samplesCount: number; repeatMs: number; adminEmails: readonly string[] },
+  input: {
+    takenAt: Date;
+    samplesCount: number;
+    repeatMs: number;
+    adminEmails: readonly string[];
+    /** 印を付ける行の指標の範囲（標本と見張りが、互いの指標の行に印を付けないため） */
+    scope: HealthScope;
+  },
 ): Promise<string[]> {
   const at = input.takenAt.getTime();
   const rows = await db.all<{ id: string }>(sql`
     update health_events set alerted_at = ${at}
-    where ended_at is null and last_bad_at = ${at} and last_state = 'critical'
+    where ended_at is null and last_bad_at = ${at} and last_state = 'critical' and ${scopeSql(input.scope)}
       and critical_streak >= ${input.samplesCount}
       and (alerted_at is null or alerted_at <= ${at - input.repeatMs})
       and exists (
