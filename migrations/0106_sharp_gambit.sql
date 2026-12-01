@@ -1,0 +1,1 @@
+ALTER TABLE `system_samples` ADD `gave_up_runs` text;

@@ -61,6 +61,7 @@ export async function takeSystemSample(
     storageUsedBytes: usage.bytes,
     storageLimitBytes: usage.limitBytes,
     storageMeasured: usage.unmeasured === 0,
+    gaveUpRuns: heavy.gaveUpRuns,
     databaseBytes: heavy.databaseBytes,
     rssBytes: memory.rssBytes,
     heapUsedBytes: memory.heapUsedBytes,
@@ -73,6 +74,7 @@ export async function takeSystemSample(
       at: heavy.at,
       backlogs: heavy.backlogs,
       jobQueue: heavy.jobQueue,
+      gaveUpRuns: heavy.gaveUpRuns,
       storage: {
         usedBytes: usage.bytes,
         limitBytes: usage.limitBytes,

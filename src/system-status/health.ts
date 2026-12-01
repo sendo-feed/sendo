@@ -6,7 +6,7 @@
  */
 import type { BacklogStatus } from "../db/backlogs";
 import type { HealthState } from "../db/schema";
-import type { JobQueueTypeCounts } from "../db/system-status";
+import type { GaveUpRunCounts, JobQueueTypeCounts } from "../db/system-status";
 import { type ConfigValues, FIXED_VALUES } from "../platform/config-values";
 
 /** 判定の材料。標本で集めた値 */
@@ -17,12 +17,17 @@ export interface HealthInput {
   backlogs: readonly BacklogStatus[];
   /** ジョブの表の種類ごとの数 */
   jobQueue: readonly JobQueueTypeCounts[];
+  /** 直近 60 分に諦めた仕事の、種類ごとの数 */
+  gaveUpRuns: readonly GaveUpRunCounts[];
   /** 保存容量の見積もりの使用量と上限、使用量の集計が終わったか */
   storage: { usedBytes: number; limitBytes: number; measured: boolean };
   /** sendo のプロセスの RSS（バイト） */
   rssBytes: number;
   /** 目安の数の値 */
-  configValues: Pick<ConfigValues, "jobQueueDelayMinutes" | "memoryRssCriticalMib">;
+  configValues: Pick<
+    ConfigValues,
+    "jobQueueDelayMinutes" | "memoryRssCriticalMib" | "jobGaveUpCriticalCount"
+  >;
 }
 
 /** 判定の 1 件。状態を決められない対象は unknown（記録では、その標本を数えない） */
@@ -160,6 +165,65 @@ export const jobQueueDelayMetric: HealthMetric = {
   },
 };
 
+/**
+ * 諦めた仕事のうち、数えない種類。Web Push を送る仕事は、1 つの端末のプッシュサービスが失敗し続けるだけで
+ * 諦めが重なり、端末ごとの問題と見分けられない（送る失敗は external-service で見る）
+ */
+const UNCOUNTED_GAVE_UP_TYPES: ReadonlySet<string> = new Set([
+  "send-bell-notification",
+  "send-health-alert",
+]);
+
+/**
+ * 諦めた仕事。仕事の種類ごとに、直近 60 分に gave_up で終えた記録（lease_expired を除く。invalid_job を
+ * 含む）が JOB_GAVE_UP_CRITICAL_COUNT 以上なら critical、1 件以上なら warning。数が 0 の種類は判定に出さない
+ */
+export const jobGaveUpMetric: HealthMetric = {
+  name: "job-gave-up",
+  label: "Job gave up",
+  describeWorst: (value) => `直近 1 時間に諦めた仕事は最大 ${value} 件`,
+  judge({ gaveUpRuns, configValues }) {
+    return gaveUpRuns.flatMap((row): HealthJudgement[] =>
+      row.gaveUp === 0 || UNCOUNTED_GAVE_UP_TYPES.has(row.type)
+        ? []
+        : [
+            {
+              metric: "job-gave-up",
+              target: row.type,
+              state: row.gaveUp >= configValues.jobGaveUpCriticalCount ? "critical" : "warning",
+              value: row.gaveUp,
+              unit: "runs",
+            },
+          ],
+    );
+  },
+};
+
+/**
+ * 途中で落ちた仕事。仕事の種類ごとに、直近 60 分に gave_up で、失敗の種類が lease_expired の記録（取り出した
+ * まま落ちるか、借りの期限を超えて動くことが続き、動かさずに消した仕事）が 1 件以上なら critical
+ */
+export const jobLeaseExpiredMetric: HealthMetric = {
+  name: "job-lease-expired",
+  label: "Job lease expired",
+  describeWorst: (value) => `直近 1 時間に途中で落ちて消した仕事は最大 ${value} 件`,
+  judge({ gaveUpRuns }) {
+    return gaveUpRuns.flatMap((row): HealthJudgement[] =>
+      row.leaseExpired === 0
+        ? []
+        : [
+            {
+              metric: "job-lease-expired",
+              target: row.type,
+              state: "critical",
+              value: row.leaseExpired,
+              unit: "runs",
+            },
+          ],
+    );
+  },
+};
+
 /** 分を「1 日 2 時間」「3 時間 20 分」「45 分」の形にする（0 の部分は書かない。0 分は「0 分」） */
 export function formatMinutes(minutes: number): string {
   const days = Math.floor(minutes / (24 * 60));
@@ -176,6 +240,8 @@ export const HEALTH_METRICS: readonly HealthMetric[] = [
   storageUsageMetric,
   memoryMetric,
   jobQueueDelayMetric,
+  jobGaveUpMetric,
+  jobLeaseExpiredMetric,
 ];
 
 /** 一覧の指標をすべて判定する */

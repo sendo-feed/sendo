@@ -107,6 +107,19 @@ const JobQueueTypeSchema = z
   })
   .openapi("AdminJobQueueType");
 
+const GaveUpRunsSchema = z
+  .object({
+    type: z.string().openapi({ description: "仕事の種類" }),
+    gaveUp: z.int().nonnegative().openapi({
+      description:
+        "結果が gave_up で、失敗の種類が lease_expired でないもの（invalid_job を含む）の数",
+    }),
+    leaseExpired: z.int().nonnegative().openapi({
+      description: "結果が gave_up で、失敗の種類が lease_expired のものの数",
+    }),
+  })
+  .openapi("AdminGaveUpRuns");
+
 const RunningJobSchema = z
   .object({
     type: z.string(),
@@ -198,6 +211,10 @@ const statusRoute = createRoute({
             collectedAt: dateTime,
             backlogs: z.array(BacklogSchema),
             jobQueue: z.array(JobQueueTypeSchema),
+            gaveUpRuns: z.array(GaveUpRunsSchema).openapi({
+              description:
+                "直近 60 分に終えた実行の記録のうち、結果が gave_up のものの種類ごとの数（数が 0 の種類は載せない）。健全性の指標 job-gave-up と job-lease-expired の材料",
+            }),
             running: z.array(RunningJobSchema),
             storage: z.object({
               usedBytes: z.int().nonnegative().openapi({
@@ -232,6 +249,10 @@ const SampleSchema = z
     takenAt: dateTime.openapi({ description: "取った時刻（予定された 10 分の区切りの時刻）" }),
     backlogs: z.array(SampleBacklogSchema),
     jobQueue: z.array(JobQueueTypeSchema),
+    gaveUpRuns: z.array(GaveUpRunsSchema).nullable().openapi({
+      description:
+        "直近 60 分に諦めた仕事の種類ごとの数（今の状態と同じ）。前の版の sendo が取った標本では null",
+    }),
     storage: z.object({
       usedBytes: z.int().nonnegative(),
       limitBytes: z.int().nonnegative(),
@@ -479,7 +500,7 @@ export function adminApi(platform: Platform) {
   app.use("/admin/*", requireAdmin(platform));
   return app
     .openapi(statusRoute, async (c) => {
-      const { at, backlogs, jobQueue, databaseBytes } = await collectStatus(platform);
+      const { at, backlogs, jobQueue, databaseBytes, gaveUpRuns } = await collectStatus(platform);
       const usage = await readStorageUsage(platform.db);
       return c.json(
         {
@@ -494,6 +515,7 @@ export function adminApi(platform: Platform) {
             oldestUnclaimedDueAt: row.oldestUnclaimedDueAt?.toISOString() ?? null,
             oldestRunnableDueAt: row.oldestRunnableDueAt?.toISOString() ?? null,
           })),
+          gaveUpRuns,
           running: platform.jobs.running().map((job) => ({
             type: job.type,
             attempt: job.attempt,
@@ -555,6 +577,7 @@ export function adminApi(platform: Platform) {
               oldestUnclaimedDueAt: row.oldestUnclaimedDueAt?.toISOString() ?? null,
               oldestRunnableDueAt: row.oldestRunnableDueAt?.toISOString() ?? null,
             })),
+            gaveUpRuns: sample.gaveUpRuns,
             storage: {
               usedBytes: sample.storageUsedBytes,
               limitBytes: sample.storageLimitBytes,

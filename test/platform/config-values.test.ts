@@ -23,6 +23,7 @@ const DEFAULTS = {
   healthAlertSamplesCount: 3,
   healthAlertRepeatMinutes: 360,
   jobQueueDelayMinutes: 30,
+  jobGaveUpCriticalCount: 3,
   memoryRssCriticalMib: 1536,
   translationLongThresholdChars: 3000,
   feedLeaseRoundsPerScheduleCount: 20,
