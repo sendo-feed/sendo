@@ -335,6 +335,52 @@ export const externalServiceMetric: HealthMetric = {
   },
 };
 
+/** 標本の止まりの指標の名前。標本ではなく見張り（watchdog.ts）が判定し、記録する */
+export const SAMPLING_STALL = "sampling-stall";
+
+/**
+ * 標本の止まり（決定の 13）。標本の判定（judge）では何も返さず、見張りが judgeSamplingStall で判定する。一覧に
+ * 載せるのは、知らせの呼び名と本文の値の書き方を引くため
+ */
+export const samplingStallMetric: HealthMetric = {
+  name: SAMPLING_STALL,
+  label: "Sampling stalled",
+  describeWorst: (value) => `最後の標本から最大 ${formatMinutes(value)}`,
+  judge: () => [],
+};
+
+/**
+ * 区切りの時刻 boundary に、最後に取った標本の時刻（その区切りより前のもの）と sendo が起動した時刻のうち
+ * 新しいほうから測った長さで、標本の止まりを決める。20 分を超えれば critical、標本の間隔（10 分）を超えれば
+ * warning、それ以外は ok。起動した時刻から測ったときは、critical でなければ分からない（起動し直した直後に、
+ * 続いている行を終えない）
+ */
+export function judgeSamplingStall(input: {
+  boundary: Date;
+  lastTakenAt: Date | null;
+  startedAt: Date;
+}): HealthJudgement {
+  const fromStartup =
+    input.lastTakenAt === null || input.lastTakenAt.getTime() < input.startedAt.getTime();
+  const from = fromStartup ? input.startedAt : (input.lastTakenAt as Date);
+  const gapMs = Math.max(0, input.boundary.getTime() - from.getTime());
+  const state: HealthJudgement["state"] =
+    gapMs > FIXED_VALUES.samplingStallMinutes.value * MINUTE_MS
+      ? "critical"
+      : fromStartup
+        ? "unknown"
+        : gapMs > FIXED_VALUES.systemSampleIntervalMinutes.value * MINUTE_MS
+          ? "warning"
+          : "ok";
+  return {
+    metric: SAMPLING_STALL,
+    target: "",
+    state,
+    value: Math.floor(gapMs / MINUTE_MS),
+    unit: "minutes",
+  };
+}
+
 /** 分を「1 日 2 時間」「3 時間 20 分」「45 分」の形にする（0 の部分は書かない。0 分は「0 分」） */
 export function formatMinutes(minutes: number): string {
   const days = Math.floor(minutes / (24 * 60));
@@ -356,6 +402,7 @@ export const HEALTH_METRICS: readonly HealthMetric[] = [
   articleIntakeMetric,
   feedFetchFailureMetric,
   externalServiceMetric,
+  samplingStallMetric,
 ];
 
 /** 一覧の指標をすべて判定する */
