@@ -356,14 +356,14 @@ describe("健全性の記録の決まり（docs/decisions/system-status.md の 9
       { metric: "fake", target: "a", state, value, unit: "items" },
       { metric: "fake", target: "b", state, value, unit: "items" },
     ];
-    await recordHealthJudgements(platform.db, slot(0), bad("critical", 2));
-    await recordHealthJudgements(platform.db, slot(0), bad("critical", 2));
+    await recordHealthJudgements(platform.db, slot(0), bad("critical", 2), { except: [] });
+    await recordHealthJudgements(platform.db, slot(0), bad("critical", 2), { except: [] });
     expect(await byTarget()).toEqual([
       expect.objectContaining({ target: "a", critical_streak: 1, worst_value: 2 }),
       expect.objectContaining({ target: "b", critical_streak: 1, worst_value: 2 }),
     ]);
-    await recordHealthJudgements(platform.db, slot(1), []);
-    await recordHealthJudgements(platform.db, slot(1), []);
+    await recordHealthJudgements(platform.db, slot(1), [], { except: [] });
+    await recordHealthJudgements(platform.db, slot(1), [], { except: [] });
     expect(await byTarget()).toEqual([
       expect.objectContaining({ target: "a", ended_at: slot(1).getTime() }),
       expect.objectContaining({ target: "b", ended_at: slot(1).getTime() }),

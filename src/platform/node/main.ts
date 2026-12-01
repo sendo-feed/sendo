@@ -18,7 +18,9 @@ import { runJob } from "../../jobs";
 import { enqueueLanguageDetection, runScheduled } from "../../jobs/schedule";
 import { prepareTagJudging } from "../../jobs/tag-judging";
 import { createSystemSampler } from "../../system-status/sampler";
+import { watchSampling } from "../../system-status/watchdog";
 import { parseOrigin } from "..";
+import { FIXED_VALUES } from "../config-values";
 import { openDatabase } from "./database";
 import { startDiscordIngestion } from "./discord-ingestion";
 import { createWorkerHeavyRead } from "./heavy-read";
@@ -154,6 +156,11 @@ async function runServer(env: NodeEnv): Promise<void> {
   const scheduler = startScheduler((scheduledTime) =>
     runScheduled(platform, scheduledTime, { sampler }),
   );
+  // 標本の止まりの見張り（docs/decisions/system-status.md の 13）。定期実行とは別のタイマーで、標本の区切り
+  // ごとに動く。前の回が終わっていなければ、その回は飛ばす
+  const watchdog = startScheduler((boundary) => watchSampling(platform, sampler, boundary), {
+    intervalMs: FIXED_VALUES.systemSampleIntervalMinutes.value * 60 * 1000,
+  });
   const hostname = env.HOST?.trim() || "0.0.0.0";
   const server = createNodeServer(
     withPublicOrigin(app.fetch, publicOrigin ?? undefined),
@@ -183,7 +190,8 @@ async function runServer(env: NodeEnv): Promise<void> {
     server.closeIdleConnections();
     await Promise.all([closed, notificationsClosed, discord?.stop()]);
     await scheduler.stop();
-    // 走っている標本の終わりを待ってから、DB を閉じる
+    // 走っている見張りと標本の終わりを待ってから、DB を閉じる
+    await watchdog.stop();
     await sampler.stop();
     await jobs.stop();
     await heavyRead.close();
