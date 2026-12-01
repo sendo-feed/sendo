@@ -750,6 +750,13 @@
       "when": 1796099252328,
       "tag": "0106_sharp_gambit",
       "breakpoints": true
+    },
+    {
+      "idx": 107,
+      "version": "6",
+      "when": 1796100200975,
+      "tag": "0107_plain_santa_claus",
+      "breakpoints": true
     }
   ]
 }

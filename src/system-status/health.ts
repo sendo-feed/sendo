@@ -6,7 +6,7 @@
  */
 import type { BacklogStatus } from "../db/backlogs";
 import type { HealthState } from "../db/schema";
-import type { GaveUpRunCounts, JobQueueTypeCounts } from "../db/system-status";
+import type { FeedActivity, GaveUpRunCounts, JobQueueTypeCounts } from "../db/system-status";
 import type { Job } from "../jobs/job";
 import { type ConfigValues, FIXED_VALUES } from "../platform/config-values";
 
@@ -20,6 +20,8 @@ export interface HealthInput {
   jobQueue: readonly JobQueueTypeCounts[];
   /** 直近 60 分に諦めた仕事の、種類ごとの数 */
   gaveUpRuns: readonly GaveUpRunCounts[];
+  /** 記事の取り込みと、直近 60 分のフィードの取得の結果 */
+  feedActivity: FeedActivity;
   /** 保存容量の見積もりの使用量と上限、使用量の集計が終わったか */
   storage: { usedBytes: number; limitBytes: number; measured: boolean };
   /** sendo のプロセスの RSS（バイト） */
@@ -27,7 +29,10 @@ export interface HealthInput {
   /** 目安の数の値 */
   configValues: Pick<
     ConfigValues,
-    "jobQueueDelayMinutes" | "memoryRssCriticalMib" | "jobGaveUpCriticalCount"
+    | "jobQueueDelayMinutes"
+    | "memoryRssCriticalMib"
+    | "jobGaveUpCriticalCount"
+    | "articleIntakeStallMinutes"
   >;
 }
 
@@ -225,6 +230,68 @@ export const jobLeaseExpiredMetric: HealthMetric = {
   },
 };
 
+/**
+ * 記事の取り込み。購読中のフィードがあるのに、最後に記事を取り込んでから ARTICLE_INTAKE_STALL_MINUTES を超えたら
+ * critical。購読中のフィードがなければ ok（入らないのが正しい）、記事が 1 件もなければ分からない。公開フィードと
+ * Discord の記事を合わせて見る
+ */
+export const articleIntakeMetric: HealthMetric = {
+  name: "article-intake",
+  label: "Article intake",
+  describeWorst: (value) => `最後の取り込みから最大 ${formatMinutes(value)}`,
+  judge({ at, feedActivity, configValues }) {
+    const judgement = (state: HealthJudgement["state"], value: number | null): HealthJudgement => ({
+      metric: "article-intake",
+      target: "",
+      state,
+      value,
+      unit: value === null ? null : "minutes",
+    });
+    if (feedActivity.lastArticleAt === null) {
+      return [judgement(feedActivity.subscribedFeeds === 0 ? "ok" : "unknown", null)];
+    }
+    const sinceMs = Math.max(0, at.getTime() - feedActivity.lastArticleAt.getTime());
+    const stalled =
+      feedActivity.subscribedFeeds > 0 &&
+      sinceMs > configValues.articleIntakeStallMinutes * MINUTE_MS;
+    return [judgement(stalled ? "critical" : "ok", Math.floor(sinceMs / MINUTE_MS))];
+  },
+};
+
+/**
+ * 取得の失敗の割合。購読中のフィードのうち、直近 60 分に取得を試したものの中で、最後の試行が失敗したものの割合が
+ * 50% 以上なら critical、25% 以上なら warning。試したものが 10 未満なら分からない。管理者には割合だけを出し、
+ * どのフィードかは出さない（決定の 6）
+ */
+export const feedFetchFailureMetric: HealthMetric = {
+  name: "feed-fetch-failure",
+  label: "Feed fetch failure",
+  describeWorst: (value) => `取得を試したフィードの最大 ${value}% が失敗`,
+  judge({ feedActivity }) {
+    const { fetchAttempted: attempted, fetchFailed: failed } = feedActivity;
+    if (attempted < FIXED_VALUES.feedFailureLowestCount.value) {
+      return [
+        { metric: "feed-fetch-failure", target: "", state: "unknown", value: null, unit: null },
+      ];
+    }
+    const ratio = failed / attempted;
+    return [
+      {
+        metric: "feed-fetch-failure",
+        target: "",
+        state:
+          ratio >= FIXED_VALUES.feedFailureCriticalRatio.value
+            ? "critical"
+            : ratio >= FIXED_VALUES.feedFailureWarningRatio.value
+              ? "warning"
+              : "ok",
+        value: Math.floor((failed * 100) / attempted),
+        unit: "percent",
+      },
+    ];
+  },
+};
+
 /** 分を「1 日 2 時間」「3 時間 20 分」「45 分」の形にする（0 の部分は書かない。0 分は「0 分」） */
 export function formatMinutes(minutes: number): string {
   const days = Math.floor(minutes / (24 * 60));
@@ -243,6 +310,8 @@ export const HEALTH_METRICS: readonly HealthMetric[] = [
   jobQueueDelayMetric,
   jobGaveUpMetric,
   jobLeaseExpiredMetric,
+  articleIntakeMetric,
+  feedFetchFailureMetric,
 ];
 
 /** 一覧の指標をすべて判定する */

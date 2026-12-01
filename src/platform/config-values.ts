@@ -459,6 +459,20 @@ export const CONFIG_VALUES = {
     whenToChange:
       "外のサービスが不安定で、正常なのに鳴るときは増やす。諦めた仕事を 1 件でも知らせてほしいときは 1 にする",
   },
+  articleIntakeStallMinutes: {
+    env: "ARTICLE_INTAKE_STALL_MINUTES",
+    default: 720,
+    min: 60,
+    max: 43200,
+    unit: "minutes",
+    decision: { file: "system-status.md", item: "12" },
+    summary:
+      "記事の取り込み（article-intake）を危険とする長さ。購読中のフィードがあるのに、最後に記事を取り込んでからこれを超えたら critical",
+    reason:
+      "数十のフィードを購読していれば、夜の静かな時間をまたいでも 12 時間記事が入らないことはなく、その日のうちに気づける",
+    whenToChange:
+      "購読が少ないか、更新のまれなフィードだけを購読していて、正常なのに鳴るときは延ばす。多くのフィードを購読していて、早く気づきたいときは縮める",
+  },
   memoryRssCriticalMib: {
     env: "MEMORY_RSS_CRITICAL_MIB",
     default: 1536,
@@ -1003,6 +1017,24 @@ export const FIXED_VALUES = {
   healthWindowMinutes: {
     value: 60,
     unit: "minutes",
+    decision: { file: "system-status.md", item: "12" },
+  },
+  /** 取得の失敗の割合を判定する、直近に試したフィードの最小の数（これ未満は分からない） */
+  feedFailureLowestCount: {
+    value: 10,
+    unit: "count",
+    decision: { file: "system-status.md", item: "12" },
+  },
+  /** 取得の失敗の割合がこれ以上なら warning */
+  feedFailureWarningRatio: {
+    value: 0.25,
+    unit: "ratio",
+    decision: { file: "system-status.md", item: "12" },
+  },
+  /** 取得の失敗の割合がこれ以上なら critical */
+  feedFailureCriticalRatio: {
+    value: 0.5,
+    unit: "ratio",
     decision: { file: "system-status.md", item: "12" },
   },
   // 記事の翻訳（docs/decisions/translation.md）

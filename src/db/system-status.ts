@@ -235,6 +235,59 @@ export async function countGaveUpJobRuns(
   }));
 }
 
+/**
+ * 記事の取り込みと、フィードの取得の結果（決定の 3。健全性の指標の article-intake と feed-fetch-failure が使う）。
+ * 数と時刻だけで、どのフィードかは持たない（決定の 6）
+ */
+export interface FeedActivity {
+  /** 最後に記事を取り込んだ時刻（記事の行の取り込み時刻のいちばん新しいもの）。記事がなければ null */
+  lastArticleAt: Date | null;
+  /** 購読中のフィード（消した印のない購読が 1 つ以上あるフィード）の数 */
+  subscribedFeeds: number;
+  /** 購読中のフィードのうち、窓の中に取得を試したものの数 */
+  fetchAttempted: number;
+  /** そのうち、最後の試行が失敗したもの（429 を受けた回は失敗に数えない）の数 */
+  fetchFailed: number;
+}
+
+/**
+ * 記事の取り込みとフィードの取得の結果を数える。取得を試した時刻が (until − windowMs, until] のフィードを、
+ * 試したものとして数える。失敗は、最後の試行の理由のコードが残っているもの（成功すると消える。429 の
+ * rate_limited は jobs.md の 9 と同じく失敗に数えない）。重い読み取りで流す（決定の 3、6）
+ */
+export async function readFeedActivity(
+  heavyRead: HeavyRead,
+  input: { until: Date; windowMs: number },
+): Promise<FeedActivity> {
+  const [articles] = await heavyRead.all<{ last_article_at: number | null }>(sql`
+    select max(created_at) as last_article_at from articles
+  `);
+  const [fetches] = await heavyRead.all<{
+    subscribed: number | null;
+    attempted: number | null;
+    failed: number | null;
+  }>(sql`
+    select
+      count(*) as subscribed,
+      sum(f.last_fetched_at > ${input.until.getTime() - input.windowMs}
+        and f.last_fetched_at <= ${input.until.getTime()}) as attempted,
+      sum(f.last_fetched_at > ${input.until.getTime() - input.windowMs}
+        and f.last_fetched_at <= ${input.until.getTime()}
+        and f.last_error_code is not null and f.last_error_code != 'rate_limited') as failed
+    from feeds f
+    where exists (select 1 from subscriptions s where s.feed_id = f.id and s.deleted_at is null)
+  `);
+  return {
+    lastArticleAt:
+      articles?.last_article_at === null || articles?.last_article_at === undefined
+        ? null
+        : new Date(articles.last_article_at),
+    subscribedFeeds: fetches?.subscribed ?? 0,
+    fetchAttempted: fetches?.attempted ?? 0,
+    fetchFailed: fetches?.failed ?? 0,
+  };
+}
+
 /** ジョブの表の、種類ごとの数（決定の 3） */
 export interface JobQueueTypeCounts {
   /** 仕事の種類。中身の読めない行は invalid */
@@ -330,6 +383,8 @@ export interface SystemSample {
   storageMeasured: boolean | null;
   /** 直近 60 分に諦めた仕事の、種類ごとの数。前の版の sendo が取った行は null */
   gaveUpRuns: GaveUpRunCounts[] | null;
+  /** 記事の取り込みと、直近 60 分のフィードの取得の結果。前の版の sendo が取った行は null */
+  feedActivity: FeedActivity | null;
   databaseBytes: number;
   rssBytes: number;
   heapUsedBytes: number;
@@ -339,12 +394,16 @@ export interface SystemSample {
 export async function insertSystemSample(db: Database, sample: SystemSample): Promise<boolean> {
   const rows = await db.all<{ takenAt: number }>(sql`
     insert into system_samples (taken_at, backlogs, job_queue, storage_used_bytes, storage_limit_bytes,
-      storage_measured, gave_up_runs, database_bytes, rss_bytes, heap_used_bytes)
+      storage_measured, gave_up_runs, last_article_at, subscribed_feeds, fetch_attempted, fetch_failed,
+      database_bytes, rss_bytes, heap_used_bytes)
     values (${sample.takenAt.getTime()}, ${JSON.stringify(sample.backlogs.map(backlogToJson))},
       ${JSON.stringify(sample.jobQueue.map(jobQueueToJson))}, ${sample.storageUsedBytes},
       ${sample.storageLimitBytes},
       ${sample.storageMeasured === null ? null : sample.storageMeasured ? 1 : 0},
       ${sample.gaveUpRuns === null ? null : JSON.stringify(sample.gaveUpRuns)},
+      ${sample.feedActivity?.lastArticleAt?.getTime() ?? null},
+      ${sample.feedActivity?.subscribedFeeds ?? null}, ${sample.feedActivity?.fetchAttempted ?? null},
+      ${sample.feedActivity?.fetchFailed ?? null},
       ${sample.databaseBytes}, ${sample.rssBytes}, ${sample.heapUsedBytes})
     on conflict (taken_at) do nothing
     returning taken_at as takenAt
@@ -394,12 +453,17 @@ export async function listSystemSamples(
     storage_limit_bytes: number;
     storage_measured: number | null;
     gave_up_runs: string | null;
+    last_article_at: number | null;
+    subscribed_feeds: number | null;
+    fetch_attempted: number | null;
+    fetch_failed: number | null;
     database_bytes: number;
     rss_bytes: number;
     heap_used_bytes: number;
   }>(sql`
     select taken_at, backlogs, job_queue, storage_used_bytes, storage_limit_bytes, storage_measured,
-      gave_up_runs, database_bytes, rss_bytes, heap_used_bytes
+      gave_up_runs, last_article_at, subscribed_feeds, fetch_attempted, fetch_failed, database_bytes,
+      rss_bytes, heap_used_bytes
     from system_samples
     where taken_at in (
       select min(taken_at) from system_samples
@@ -418,6 +482,16 @@ export async function listSystemSamples(
     storageMeasured: row.storage_measured === null ? null : row.storage_measured !== 0,
     gaveUpRuns:
       row.gave_up_runs === null ? null : (JSON.parse(row.gave_up_runs) as GaveUpRunCounts[]),
+    // 取得の数のない行は、前の版の sendo が取った行（記事がないときは、取り込みの時刻だけが null）
+    feedActivity:
+      row.subscribed_feeds === null || row.fetch_attempted === null || row.fetch_failed === null
+        ? null
+        : {
+            lastArticleAt: row.last_article_at === null ? null : new Date(row.last_article_at),
+            subscribedFeeds: row.subscribed_feeds,
+            fetchAttempted: row.fetch_attempted,
+            fetchFailed: row.fetch_failed,
+          },
     databaseBytes: row.database_bytes,
     rssBytes: row.rss_bytes,
     heapUsedBytes: row.heap_used_bytes,
