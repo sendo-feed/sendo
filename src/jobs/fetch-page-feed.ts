@@ -1,6 +1,6 @@
 import {
-  countUnqueuedPageArticles,
   type FoundPageArticle,
+  findUnqueuedPageArticles,
   insertPageArticleCandidates,
   MAX_CANDIDATE_URL_CHARS,
 } from "../db/page-article-queue";
@@ -13,6 +13,7 @@ import type { PageCard, Platform } from "../platform";
 import { FIXED_VALUES } from "../platform/config-values";
 import { normalizeSourceUrl } from "../translation/source-url";
 import { enqueuePageArticles } from "./page-articles";
+import { decidePageLayout, decodeUrlSet, encodeUrlSet, hashPageUrl } from "./page-layout";
 
 /*
  * 記事の一覧のページから作るフィードの取得（docs/decisions/page-feed-discovery.md の 5、7、8、10、11）。
@@ -29,6 +30,8 @@ export class PageFeedFetchError extends Error {
     message: string,
     /** 429 ／ 503 の Retry-After が伝えた、待ってほしい長さ（ミリ秒） */
     readonly retryAfterMs?: number,
+    /** 取り込みを保留した回（page_layout_changed）の、保留中にする今回の集まり（jobs/page-layout.ts） */
+    readonly pageHold?: { pending: Uint8Array },
   ) {
     super(message);
   }
@@ -48,6 +51,8 @@ export type PageFeedReadResult =
       title: string | null;
       /** 一覧のページの URL（リダイレクトのあと） */
       siteUrl: string;
+      /** 書き換える基準の集まり（docs/decisions/page-feed-discovery.md の 9。jobs/page-layout.ts） */
+      baseline: Uint8Array;
     };
 
 /** 一覧のページの見出しとフィードの名前を切る長さ */
@@ -57,13 +62,30 @@ const TITLE_CHARS = FIXED_VALUES.pageArticleTitleChars.value;
  * 一覧のページを読み、記事も待ちの行もない URL を、上から PAGE_FEED_NEW_PER_FETCH_COUNT 件まで待ちの行に入れる。
  * 行を入れたら、そのフィードの記事のページの仕事を積む（docs/decisions/page-feeds.md の 1）。
  *
- * 行に書く前回の成功時刻は、この取得が始めに読んだフィードの前回の成功時刻（feed.lastSuccessfulFetchAt）
+ * 行を入れる前に、今回見えた URL の集まりを、フィードの行の基準の集まりと保留中の集まりと比べ、ふつうに受け入れる・
+ * 新しい一覧として受け入れる・保留するを決める（docs/decisions/page-feed-discovery.md の 9。jobs/page-layout.ts）。
+ * 行に書く前回の成功時刻は、ふつうに受け入れた回の、前の基準の集まりになかった URL の行だけ、この取得が始めに
+ * 読んだフィードの前回の成功時刻（feed.lastSuccessfulFetchAt）にし、ほかの行は空にする（5 の後半）。
+ * 集まりは、行を入れたあとで呼ぶ側が取得の記録と同じ文で書く（10）。行を入れたあとで落ちても、集まりも
+ * 条件付き GET の記録も変わらないので、次の取得が同じ一覧を同じように読み直し、行を重ねて入れない
  *
- * @throws PageFeedFetchError 一覧のページが取れない、robots.txt で許されていない、カードがない
+ * @throws PageFeedFetchError 一覧のページが取れない、robots.txt で許されていない、カードがない、取り込みを
+ *   保留した（page_layout_changed。pageHold に保留中にする集まりを持つ）
  */
 export async function readPageFeed(
   platform: Pick<Platform, "db" | "fetch" | "now" | "jobs" | "configValues" | "pageFeed">,
-  feed: Pick<Feed, "id" | "url" | "etag" | "lastModified" | "lastSuccessfulFetchAt">,
+  feed: Pick<
+    Feed,
+    | "id"
+    | "url"
+    | "etag"
+    | "lastModified"
+    | "lastSuccessfulFetchAt"
+    | "pageBaseline"
+    | "pagePending"
+    | "pageHoldCount"
+    | "pageAcceptedAt"
+  >,
   startedAt: Date,
 ): Promise<PageFeedReadResult> {
   let page: Awaited<ReturnType<typeof politeFetchPage>>;
@@ -88,22 +110,62 @@ export async function readPageFeed(
   // カードが 0 件の回は失敗にし、待ちの行も ETag も変えない（docs/decisions/page-feed-discovery.md の 9）
   if (articles.length === 0) throw new PageFeedFetchError("no_articles", "no article cards found");
 
+  const hashes = await Promise.all(articles.map((article) => hashPageUrl(article.guid)));
+  const baseline = decodeUrlSet(feed.pageBaseline);
+  const decision = decidePageLayout(
+    {
+      baseline,
+      pending: decodeUrlSet(feed.pagePending),
+      holdCount: feed.pageHoldCount,
+      acceptedAt: feed.pageAcceptedAt,
+    },
+    new Set(hashes),
+    startedAt,
+  );
+  // 5 件以上あった基準の集まりと 1 件も重ならず、新しい一覧ともみなせない回は、行を入れずに保留する
+  if (decision === "hold") {
+    throw new PageFeedFetchError(
+      "page_layout_changed",
+      "the list shares no article with the last accepted list",
+      undefined,
+      { pending: encodeUrlSet(hashes) },
+    );
+  }
+  // ふつうに受け入れた回は、前の基準の集まりになかった URL の行だけをベルで判定する。購読して最初の取得と、
+  // 新しい一覧として受け入れた回は、どの行も判定しない
+  const inBaseline = (index: number) =>
+    decision === "normal" && baseline !== null && baseline.has(hashes[index] ?? "");
+  const unjudged = new Set(
+    articles
+      .filter((_, index) => decision !== "normal" || inBaseline(index))
+      .map((article) => article.guid),
+  );
+
   const inserted = await insertPageArticleCandidates(platform.db, {
     feedId: feed.id,
     articles,
     foundAt: startedAt,
     previousSuccessAt: feed.lastSuccessfulFetchAt,
+    unjudged,
     limit: platform.configValues.pageFeedNewPerFetchCount,
   });
   if (inserted > 0) await enqueuePageArticles(platform, feed.id);
-  const unqueued = await countUnqueuedPageArticles(platform.db, {
+  const unqueued = await findUnqueuedPageArticles(platform.db, {
     feedId: feed.id,
     guids: articles.map((article) => article.guid),
   });
+  // 基準の集まり：ふつうに受け入れた回は、見えた URL のうち、前の基準にあったものと、記事か待ちの行があるもの。
+  // 上限などで入れなかった新しい URL は入れず、次の回に入れるときにベルで判定する。購読して最初の取得と、
+  // 新しい一覧として受け入れた回は、見えた URL のすべて
+  const nextBaseline = hashes.filter(
+    (_, index) =>
+      decision !== "normal" || inBaseline(index) || !unqueued.has(articles[index]?.guid ?? ""),
+  );
   return {
     status: "fetched",
     inserted,
-    complete: unqueued === 0,
+    complete: unqueued.size === 0,
+    baseline: encodeUrlSet(nextBaseline),
     etag: page.etag ?? null,
     lastModified: page.lastModified ?? null,
     title: normalizeText(found.pageTitle ?? undefined, TITLE_CHARS),

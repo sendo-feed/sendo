@@ -67,11 +67,17 @@ export const FeedStatusSchema = z.enum(["active", "failing", "stalled"]).openapi
 });
 
 export const FeedErrorCodeSchema = z
-  .enum([...FETCH_FEED_ERROR_CODES, "invalid_feed", "robots_disallowed", "no_articles"])
+  .enum([
+    ...FETCH_FEED_ERROR_CODES,
+    "invalid_feed",
+    "robots_disallowed",
+    "no_articles",
+    "page_layout_changed",
+  ])
   .nullable()
   .openapi({
     description:
-      "直近の取得失敗の理由。成功後や、理由を記録していない場合は null。記事の一覧のページから作るフィードでは、robots.txt で許されていない（robots_disallowed）と、記事のカードが見つからない（no_articles）も返す",
+      "直近の取得失敗の理由。成功後や、理由を記録していない場合は null。記事の一覧のページから作るフィードでは、robots.txt で許されていない（robots_disallowed）、記事のカードが見つからない（no_articles）、ページの作りが変わったとみて取り込みを保留した（page_layout_changed）も返す",
   });
 
 export const FeedRelocationCandidateSchema = z

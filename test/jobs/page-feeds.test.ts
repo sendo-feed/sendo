@@ -1419,3 +1419,465 @@ describe("ベル（docs/decisions/notifications.md の 8）", () => {
     );
   });
 });
+
+/** 正規化した URL の SHA-256 の先頭 16 バイト（16 進）。基準の集まりと保留中の集まりの 1 件 */
+async function urlHash(url: string) {
+  const guid = normalizeSourceUrl(url);
+  if (guid === null) throw new Error(`not an article URL: ${url}`);
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(guid));
+  return [...new Uint8Array(digest).slice(0, 16)]
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+/** URL の並びの集まり（行に持つ形を 16 進にしたもの） */
+async function urlSet(urls: readonly string[]) {
+  return (await Promise.all(urls.map(urlHash))).join("");
+}
+
+type LayoutRow = {
+  baseline: string | null;
+  pending: string | null;
+  holds: number;
+  acceptedAt: number | null;
+  etag: string | null;
+  code: string | null;
+};
+
+/** フィードの行の、一覧の作りの判定に使う状態と取得の記録 */
+async function layoutOf(feedId: string) {
+  return testDb
+    .prepare(
+      `SELECT CASE WHEN page_baseline IS NULL THEN NULL ELSE lower(hex(page_baseline)) END AS baseline,
+        CASE WHEN page_pending IS NULL THEN NULL ELSE lower(hex(page_pending)) END AS pending,
+        page_hold_count AS holds, page_accepted_at AS acceptedAt, etag, last_error_code AS code
+      FROM feeds WHERE id = ?`,
+    )
+    .bind(feedId)
+    .first<LayoutRow>();
+}
+
+/** 記事のページを置いたカードを n 枚作る。記事のページの公開日時は、今の 1 分前 */
+function makeCards(world: World, n: number, title: string): Card[] {
+  return Array.from({ length: n }, (_, i) => ({
+    url: world.article({ published: iso(world.now().getTime() - MINUTE) }),
+    title: `${title} ${i + 1}`,
+  }));
+}
+
+/** 時計を進めて、一覧のページを取得する仕事を 1 回動かす（記事のページの仕事は動かさない） */
+async function fetchListOnce(world: World, feedId: string, after = HOUR) {
+  world.advance(after);
+  passHostInterval();
+  await runJob(world.platform, { type: "fetch-feed", feedId });
+}
+
+/** 言葉のベルを付け、通知を受ける端末を登録して、その端末の宛先を返す */
+async function ringOn(world: World, token: string, userId: string, feedId: string, words: string) {
+  const bell = await requestApp(world.platform, "/api/v1/bells", {
+    method: "POST",
+    json: { words, feedId },
+    token,
+  });
+  expect(bell.status).toBe(201);
+  const device = await createDevice();
+  const endpoint = world.service.endpoint(device);
+  const registered = await requestApp(world.platform, "/api/v1/push/registration", {
+    method: "PUT",
+    token: null,
+    headers: await createSessionHeaders(userId),
+    json: { endpoint, expirationTime: null, keys: device.keys },
+  });
+  expect(registered.status).toBe(204);
+  world.advance(SECOND);
+  return endpoint;
+}
+
+/** 届いた通知の中身に出た記事の見出し */
+function deliveredTitles(world: World, endpoint: string, titles: readonly string[]) {
+  const payloads = world.service.delivered(endpoint).map((d) => JSON.stringify(d.payload));
+  return titles.filter((title) => payloads.some((payload) => payload.includes(title)));
+}
+
+describe("ページの作りが変わったら確かめてから取り込む（docs/decisions/page-feed-discovery.md の 5、9、10）", () => {
+  it("購読して最初の取得では見えた URL のすべてを基準の集まりにし、上限で入れなかった古い記事は、あとの回で入れてもベルで鳴らない", async () => {
+    const world = createWorld({ push: true, configValues: { pageFeedNewPerFetchCount: 2 } });
+    const old = makeCards(world, 4, "Rust の古い記事");
+    world.list.cards = old;
+    const user = await createUser();
+    const feedId = await subscribed(world, user.token);
+    const endpoint = await ringOn(world, user.token, user.id, feedId, "Rust");
+
+    // 最初の取得：2 件だけ入れ、見えた 4 件すべてを基準にする
+    await world.drain();
+    expect(await articleRows(feedId)).toHaveLength(2);
+    expect(await layoutOf(feedId)).toMatchObject({
+      baseline: await urlSet(old.map((card) => card.url)),
+      pending: null,
+      holds: 0,
+      acceptedAt: world.now().getTime(),
+    });
+
+    // 2 回目：残りの古い 2 件を入れるが、基準にあった URL なので判定しない
+    world.advance(HOUR);
+    await fetchList(world, feedId);
+    expect(await articleRows(feedId)).toHaveLength(4);
+    expect(world.service.delivered(endpoint)).toEqual([]);
+
+    // 3 回目：新しく出た記事は判定して鳴る
+    world.advance(HOUR);
+    const fresh = makeCards(world, 1, "Rust の新しい記事");
+    world.list.cards = [...fresh, ...old];
+    await fetchList(world, feedId);
+    expect(await articleRows(feedId)).toHaveLength(5);
+    expect(deliveredTitles(world, endpoint, ["Rust の新しい記事 1", "Rust の古い記事"])).toEqual([
+      "Rust の新しい記事 1",
+    ]);
+    expect(world.service.delivered(endpoint)).toHaveLength(1);
+  });
+
+  it("基準と 1 件でも重なる回はふつうに受け入れ、前の基準にない URL の行だけを判定する。上限で入れなかった新しい URL は基準に入れず、次の回に入れるときに判定して鳴る", async () => {
+    const world = createWorld({ push: true, configValues: { pageFeedNewPerFetchCount: 2 } });
+    const old = makeCards(world, 1, "Rust の古い記事");
+    world.list.cards = old;
+    const user = await createUser();
+    const feedId = await subscribed(world, user.token);
+    const endpoint = await ringOn(world, user.token, user.id, feedId, "Rust");
+    await world.drain();
+
+    world.advance(HOUR);
+    const fresh = makeCards(world, 3, "Rust の新しい記事");
+    world.list.cards = [...fresh, ...old];
+    await fetchList(world, feedId);
+    // 上から 2 件を入れて判定する。入れなかった 3 件目は基準に入れない
+    expect(
+      deliveredTitles(world, endpoint, ["Rust の新しい記事 1", "Rust の新しい記事 2"]),
+    ).toEqual(["Rust の新しい記事 1", "Rust の新しい記事 2"]);
+    expect((await layoutOf(feedId))?.baseline).toBe(
+      await urlSet([fresh[0], fresh[1], old[0]].map((card) => card?.url ?? "")),
+    );
+
+    world.advance(HOUR);
+    world.list.cards = [...fresh, ...old];
+    await fetchList(world, feedId);
+    expect(await articleRows(feedId)).toHaveLength(4);
+    expect(world.service.delivered(endpoint)).toHaveLength(3);
+    expect(deliveredTitles(world, endpoint, ["Rust の新しい記事 3"])).toEqual([
+      "Rust の新しい記事 3",
+    ]);
+    expect((await layoutOf(feedId))?.baseline).toBe(
+      await urlSet([...fresh, ...old].map((card) => card.url)),
+    );
+  });
+
+  it("基準がちょうど 5 件で 1 件も重ならない回は、行を入れず page_layout_changed を記録して今回の集まりを保留中にする。次の回に元の一覧に戻れば、ふつうに受け入れて保留を消す", async () => {
+    const world = createWorld();
+    const original = makeCards(world, 5, "元の記事");
+    world.list.cards = original;
+    const user = await createUser();
+    const feedId = await subscribed(world, user.token);
+    await dropJobs();
+    await fetchListOnce(world, feedId, 0);
+    const acceptedAt = world.now().getTime();
+    const baseline = await urlSet(original.map((card) => card.url));
+    expect(await queueRows(feedId)).toHaveLength(5);
+
+    const wrong = makeCards(world, 3, "工事中");
+    world.list.cards = wrong;
+    await fetchListOnce(world, feedId);
+
+    expect(await queueRows(feedId)).toHaveLength(5);
+    expect(await queuedJobs("fetch-page-articles", feedId)).toHaveLength(1);
+    expect(await layoutOf(feedId)).toEqual({
+      baseline,
+      pending: await urlSet(wrong.map((card) => card.url)),
+      holds: 1,
+      acceptedAt,
+      etag: null,
+      code: "page_layout_changed",
+    });
+    const res = await requestApp(world.platform, "/api/v1/feeds", { token: user.token });
+    const { items } = (await res.json()) as { items: { id: string; lastErrorCode: string }[] };
+    expect(items.find((f) => f.id === feedId)?.lastErrorCode).toBe("page_layout_changed");
+
+    // 元の一覧に、新しい記事が 1 件足されて戻る
+    const fresh = makeCards(world, 1, "新しい記事");
+    world.list.cards = [...fresh, ...original];
+    await fetchListOnce(world, feedId);
+
+    const rows = await queueRows(feedId);
+    expect(rows.map((row) => row.url)).toEqual([...original, ...fresh].map((card) => card.url));
+    // 前の基準になかった新しい記事の行だけを、ベルで判定する
+    expect(rows.at(-1)?.previous_success_at).toBe(acceptedAt);
+    expect(await layoutOf(feedId)).toEqual({
+      baseline: await urlSet([...fresh, ...original].map((card) => card.url)),
+      pending: null,
+      holds: 0,
+      acceptedAt: world.now().getTime(),
+      etag: null,
+      code: null,
+    });
+  });
+
+  it("保留した回は条件付き GET の記録を進めず、元の一覧に戻って 304 が返れば、受け入れて保留を消す", async () => {
+    const world = createWorld();
+    const original = makeCards(world, 5, "元の記事");
+    world.list.cards = original;
+    world.list.etag = '"v1"';
+    const user = await createUser();
+    const feedId = await subscribed(world, user.token);
+    await dropJobs();
+    await fetchListOnce(world, feedId, 0);
+    const baseline = await urlSet(original.map((card) => card.url));
+
+    world.list.cards = makeCards(world, 5, "工事中");
+    world.list.etag = '"v2"';
+    await fetchListOnce(world, feedId);
+    expect(await layoutOf(feedId)).toMatchObject({
+      baseline,
+      holds: 1,
+      etag: '"v1"',
+      code: "page_layout_changed",
+    });
+
+    world.list.cards = original;
+    world.list.etag = '"v1"';
+    await fetchListOnce(world, feedId);
+
+    const lists = world.fetched.filter((call) => call.url === world.listUrl);
+    expect(lists.slice(-2).map((call) => call.ifNoneMatch)).toEqual(['"v1"', '"v1"']);
+    expect(await layoutOf(feedId)).toEqual({
+      baseline,
+      pending: null,
+      holds: 0,
+      acceptedAt: world.now().getTime(),
+      etag: '"v1"',
+      code: null,
+    });
+    expect(await queueRows(feedId)).toHaveLength(5);
+  });
+
+  it("基準が 4 件なら、1 件も重ならなくてもふつうに受け入れ、新しい URL の行をベルで判定する", async () => {
+    const world = createWorld();
+    world.list.cards = makeCards(world, 4, "元の記事");
+    const user = await createUser();
+    const feedId = await subscribed(world, user.token);
+    await dropJobs();
+    await fetchListOnce(world, feedId, 0);
+    const acceptedAt = world.now().getTime();
+
+    const replaced = makeCards(world, 4, "入れ替わった記事");
+    world.list.cards = replaced;
+    await fetchListOnce(world, feedId);
+
+    const rows = await queueRows(feedId);
+    expect(rows).toHaveLength(8);
+    expect(rows.slice(4).map((row) => row.previous_success_at)).toEqual(Array(4).fill(acceptedAt));
+    expect(await layoutOf(feedId)).toMatchObject({
+      baseline: await urlSet(replaced.map((card) => card.url)),
+      pending: null,
+      holds: 0,
+      code: null,
+    });
+  });
+
+  it("1 件も重ならない回が 2 回続いたあとの回は、新しい一覧として受け入れてベルで判定しない（保留中の集まりと半分に満たない重なりの回は保留する）", async () => {
+    const world = createWorld({ push: true });
+    const original = makeCards(world, 5, "Rust の元の記事");
+    world.list.cards = original;
+    const user = await createUser();
+    const feedId = await subscribed(world, user.token);
+    const endpoint = await ringOn(world, user.token, user.id, feedId, "Rust");
+    await world.drain();
+    const acceptedAt = (await layoutOf(feedId))?.acceptedAt;
+
+    // 1 回目の保留（6 件）
+    const first = makeCards(world, 6, "Rust の作り替え");
+    world.list.cards = first;
+    await fetchListOnce(world, feedId);
+    expect(await layoutOf(feedId)).toMatchObject({ holds: 1, code: "page_layout_changed" });
+
+    // 2 回目：保留中の 6 件と 2 件だけ重なる（小さいほうの半分の 3 件に満たない）ので、また保留する
+    const second = [...first.slice(0, 2), ...makeCards(world, 4, "Rust の別の作り替え")];
+    world.list.cards = second;
+    await fetchListOnce(world, feedId);
+    expect(await layoutOf(feedId)).toMatchObject({
+      pending: await urlSet(second.map((card) => card.url)),
+      holds: 2,
+      acceptedAt,
+      code: "page_layout_changed",
+    });
+    expect(await queueRows(feedId)).toEqual([]);
+
+    // 3 回目：どの集まりとも重ならないが、2 回続けて保留したので新しい一覧として受け入れる
+    world.advance(HOUR);
+    const third = makeCards(world, 3, "Rust の新しい一覧");
+    world.list.cards = third;
+    await fetchList(world, feedId);
+    expect(await articleRows(feedId)).toHaveLength(8);
+    expect(world.service.delivered(endpoint)).toEqual([]);
+    expect(await layoutOf(feedId)).toMatchObject({
+      baseline: await urlSet(third.map((card) => card.url)),
+      pending: null,
+      holds: 0,
+      code: null,
+    });
+
+    // 受け入れた一覧のあとに出た記事は鳴る
+    world.advance(HOUR);
+    world.list.cards = [...makeCards(world, 1, "Rust の続き"), ...third];
+    await fetchList(world, feedId);
+    expect(deliveredTitles(world, endpoint, ["Rust の続き 1", "Rust の新しい一覧"])).toEqual([
+      "Rust の続き 1",
+    ]);
+  });
+
+  it("保留中の集まりと、小さいほうの集まりのちょうど半分重なる回は、新しい一覧として受け入れ、ベルで判定しない", async () => {
+    const world = createWorld();
+    world.list.cards = makeCards(world, 5, "元の記事");
+    const user = await createUser();
+    const feedId = await subscribed(world, user.token);
+    await dropJobs();
+    await fetchListOnce(world, feedId, 0);
+
+    const held = makeCards(world, 6, "新しい作り");
+    world.list.cards = held;
+    await fetchListOnce(world, feedId);
+    expect(await layoutOf(feedId)).toMatchObject({ holds: 1, code: "page_layout_changed" });
+
+    // 6 件のうち 3 件が保留中の集まりと重なる。8 件の一覧でも、小さいほう（6 件）の半分で比べる
+    const next = [...held.slice(0, 3), ...makeCards(world, 5, "新しい作りの続き")];
+    world.list.cards = next;
+    await fetchListOnce(world, feedId);
+
+    const rows = (await queueRows(feedId)).slice(5);
+    expect(rows.map((row) => row.url)).toEqual(next.map((card) => card.url));
+    expect(rows.every((row) => row.previous_success_at === null)).toBe(true);
+    expect(await layoutOf(feedId)).toMatchObject({
+      baseline: await urlSet(next.map((card) => card.url)),
+      pending: null,
+      holds: 0,
+      code: null,
+    });
+  });
+
+  it("前回受け入れてからちょうど 1 日たった回は、重ならなくても新しい一覧として受け入れる（1 日に満たなければ保留する）", async () => {
+    const world = createWorld();
+    world.list.cards = makeCards(world, 5, "元の記事");
+    const user = await createUser();
+    const feedId = await subscribed(world, user.token);
+    await dropJobs();
+    await fetchListOnce(world, feedId, 0);
+
+    world.list.cards = makeCards(world, 5, "工事中");
+    await fetchListOnce(world, feedId, DAY - SECOND);
+    expect(await layoutOf(feedId)).toMatchObject({ holds: 1, code: "page_layout_changed" });
+
+    const next = makeCards(world, 5, "新しい一覧");
+    world.list.cards = next;
+    await fetchListOnce(world, feedId, SECOND);
+
+    const rows = (await queueRows(feedId)).slice(5);
+    expect(rows.map((row) => row.url)).toEqual(next.map((card) => card.url));
+    expect(rows.every((row) => row.previous_success_at === null)).toBe(true);
+    expect(await layoutOf(feedId)).toMatchObject({
+      baseline: await urlSet(next.map((card) => card.url)),
+      pending: null,
+      holds: 0,
+      acceptedAt: world.now().getTime(),
+      code: null,
+    });
+  });
+
+  it("カードが 0 件の回は、集まり・保留の回数・ETag・待ちの行を変えない", async () => {
+    const world = createWorld();
+    world.list.cards = makeCards(world, 5, "元の記事");
+    world.list.etag = '"v1"';
+    const user = await createUser();
+    const feedId = await subscribed(world, user.token);
+    await dropJobs();
+    await fetchListOnce(world, feedId, 0);
+    world.list.cards = makeCards(world, 5, "工事中");
+    world.list.etag = '"v2"';
+    await fetchListOnce(world, feedId);
+    const before = await layoutOf(feedId);
+    expect(before).toMatchObject({ holds: 1, etag: '"v1"' });
+    const rows = await queueRows(feedId);
+
+    world.list.cards = [];
+    world.list.etag = '"v3"';
+    await fetchListOnce(world, feedId);
+
+    expect(await layoutOf(feedId)).toEqual({ ...before, code: "no_articles" });
+    expect(await queueRows(feedId)).toEqual(rows);
+  });
+});
+
+describe("ページの作りの判定の途中で失敗する・ほかの操作と重なる（docs/decisions/page-feed-discovery.md の 9、10）", () => {
+  it("行を入れたあとで集まりと取得の記録を書く前に落ちても、次の取得が同じ一覧を読み直し、行を重ねて入れない", async () => {
+    const world = createWorld();
+    const original = makeCards(world, 5, "元の記事");
+    world.list.cards = original;
+    world.list.etag = '"v1"';
+    const user = await createUser();
+    const feedId = await subscribed(world, user.token);
+    await dropJobs();
+    await fetchListOnce(world, feedId, 0);
+    const before = await layoutOf(feedId);
+
+    const fresh = makeCards(world, 2, "新しい記事");
+    world.list.cards = [...fresh, ...original];
+    world.list.etag = '"v2"';
+    world.before(/^update "feeds" set .*"page_baseline"/s, async () => {
+      throw new Error("落ちた");
+    });
+    world.advance(HOUR);
+    passHostInterval();
+    await expect(runJob(world.platform, { type: "fetch-feed", feedId })).rejects.toThrow();
+    const inserted = await queueRows(feedId);
+    expect(inserted).toHaveLength(7);
+    expect(await layoutOf(feedId)).toEqual(before);
+
+    await fetchListOnce(world, feedId);
+
+    // 条件付き GET の記録が進んでいないので、同じ一覧を読み直す
+    const lists = world.fetched.filter((call) => call.url === world.listUrl);
+    expect(lists.at(-1)?.ifNoneMatch).toBe('"v1"');
+    expect(await queueRows(feedId)).toEqual(inserted);
+    expect(await layoutOf(feedId)).toMatchObject({
+      baseline: await urlSet([...fresh, ...original].map((card) => card.url)),
+      etag: '"v2"',
+      code: null,
+    });
+  });
+
+  it("行を入れてから集まりを書くまでに、記事のページの仕事が行を記事にして消しても、その URL を基準の集まりに入れる", async () => {
+    const world = createWorld();
+    const original = makeCards(world, 5, "元の記事");
+    world.list.cards = original;
+    const user = await createUser();
+    const feedId = await subscribed(world, user.token);
+    await dropJobs();
+    await fetchListOnce(world, feedId, 0);
+    await testDb
+      .prepare("UPDATE page_article_queue SET next_attempt_at = ? WHERE feed_id = ?")
+      .bind(world.now().getTime() + DAY, feedId)
+      .run();
+
+    const fresh = makeCards(world, 1, "新しい記事");
+    world.list.cards = [...fresh, ...original];
+    world.before(/select c\.value as guid from json_each/, async () => {
+      passHostInterval();
+      await runJob(world.platform, { type: "fetch-page-articles", feedId });
+    });
+    await fetchListOnce(world, feedId);
+
+    expect(await articleByUrl(feedId, fresh[0]?.url ?? "")).toBeDefined();
+    expect((await queueRows(feedId)).map((row) => row.url)).toEqual(
+      original.map((card) => card.url),
+    );
+    expect((await layoutOf(feedId))?.baseline).toBe(
+      await urlSet([...fresh, ...original].map((card) => card.url)),
+    );
+  });
+});

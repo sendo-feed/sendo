@@ -196,6 +196,12 @@ export async function recordFetchSuccess(
     iconUrl?: string | undefined;
     title?: string | null;
     siteUrl?: string | null;
+    /**
+     * 記事の一覧のページから作るフィードで、一覧を受け入れた（docs/decisions/page-feed-discovery.md の 9）。
+     * 保留中の集まりを消し、続けて保留した回数を 0 に戻し、受け入れた時刻を now にする。baseline を渡せば
+     * 基準の集まりを書き換え、省けば今のままにする（変わっていない一覧の 304）
+     */
+    pageLayout?: { baseline?: Uint8Array };
   },
 ): Promise<Pick<Feed, "id" | "siteUrl" | "iconUrl" | "iconCheckedAt"> | undefined> {
   const sameConnection = input.discord && eq(feeds.discordConnectionId, input.discord.connectionId);
@@ -232,6 +238,12 @@ export async function recordFetchSuccess(
       ...(input.title !== undefined && { title: input.title }),
       ...(input.siteUrl !== undefined && { siteUrl: input.siteUrl }),
       ...(input.iconUrl !== undefined && { iconUrl: input.iconUrl }),
+      ...(input.pageLayout && {
+        ...(input.pageLayout.baseline !== undefined && { pageBaseline: input.pageLayout.baseline }),
+        pagePending: null,
+        pageHoldCount: 0,
+        pageAcceptedAt: input.now,
+      }),
     })
     .where(and(eq(feeds.id, id), current))
     .returning({
@@ -320,6 +332,12 @@ export async function recordFetchFailure(
     failureStartedAt: Date | null;
     fetchStalled: boolean;
     relocationCandidate?: Feed["relocationCandidate"] | undefined;
+    /**
+     * 記事の一覧のページから作るフィードで、取り込みを保留した（docs/decisions/page-feed-discovery.md の 9）。
+     * 今回の集まりを保留中の集まりにし、続けて保留した回数を 1 増やす。基準の集まり、受け入れた時刻、条件付き
+     * GET の記録は変えない
+     */
+    pageHold?: { pending: Uint8Array } | undefined;
   },
 ): Promise<boolean> {
   const previous = feed.lastFetchedAt?.getTime() ?? null;
@@ -336,6 +354,10 @@ export async function recordFetchFailure(
       fetchStalled: input.fetchStalled,
       ...(input.relocationCandidate !== undefined && {
         relocationCandidate: input.relocationCandidate,
+      }),
+      ...(input.pageHold && {
+        pagePending: input.pageHold.pending,
+        pageHoldCount: sql`${feeds.pageHoldCount} + 1`,
       }),
     })
     // 失敗回数と次の間隔は、呼び出し元が読んだ結果がまだ最新のときだけ書く
