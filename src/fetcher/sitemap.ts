@@ -70,9 +70,20 @@ async function inHostTurn<T>(
   }
 }
 
+/** 条件付き GET に使う、応答の検証子（ETag と Last-Modified） */
+export type SitemapValidators = { etag: string | null; lastModified: string | null };
+
+/** 条件付き GET の記録の、ファイル 1 つ分（docs/decisions/page-feed-sitemaps.md の 8） */
+export type SitemapFileValidator = SitemapValidators & { url: string };
+
 /** サイトマップのファイルを 1 つ読んだ結果 */
 export type SitemapFileResult =
-  | { status: "read"; file: SitemapFile & { kind: "urlset" | "sitemapindex" } }
+  | {
+      status: "read";
+      file: SitemapFile & { kind: "urlset" | "sitemapindex" };
+      /** 応答の ETag と Last-Modified（条件付き GET の記録にする） */
+      validators: SitemapValidators;
+    }
   /** 取る量か伸ばしたあとの大きさが上限を超えた、`<loc>` が上限を超えた（sitemap_too_large） */
   | { status: "too_large" }
   /** 時間の上限（timeoutMs）に届いた。一時的な失敗（決定の 4 の「時間切れなど」） */
@@ -113,21 +124,95 @@ export async function readSitemapFile(
 ): Promise<SitemapFileResult> {
   const site = comparableHost(`https://${input.listHost}`);
   // 取ったバイト列は、この関数の変数に置かない（Rust に渡したら手放し、読み終えるまで持ち続けない）
+  let validators: SitemapValidators = { etag: null, lastModified: null };
   const file = await fetchSitemapBytes(platform, url, {
     ticket: input.ticket,
     site,
     timeoutMs: input.timeoutMs ?? SITEMAP_FILE_MS,
     ...(input.queueSignal && { queueSignal: input.queueSignal }),
-  }).then<SitemapFile | SitemapFailure>((fetched) =>
-    fetched instanceof Uint8Array
-      ? // Rust は先頭の `www.` を 1 回だけ外して比べるので、ホストは外さずに渡す
-        platform.pageFeed.readSitemap({ bytes: fetched, host: input.listHost })
-      : fetched,
-  );
+  }).then<SitemapFile | SitemapFailure>((fetched) => {
+    if ("status" in fetched) return fetched;
+    validators = fetched.validators;
+    // Rust は先頭の `www.` を 1 回だけ外して比べるので、ホストは外さずに渡す
+    return platform.pageFeed.readSitemap({ bytes: fetched.bytes, host: input.listHost });
+  });
   if (!("kind" in file)) return file;
   if (file.tooManyLocs) return { status: "too_large" };
   if (file.kind === "other") return { status: "unreadable", reason: "not_sitemap" };
-  return { status: "read", file: { ...file, kind: file.kind } };
+  return { status: "read", file: { ...file, kind: file.kind }, validators };
+}
+
+/**
+ * 覚えたファイル 1 つに条件付きで要求し、変わっていない（304）かを返す（docs/decisions/page-feed-sitemaps.md の
+ * 8）。中身が返ったら読まずに捨て、false を返す（変わったファイルがあれば、すべてのファイルを条件なしで読み直す
+ * ので）。取れなかったときも false。守り、robots.txt、同じホストへの順番は readSitemapFile と同じ。例外は
+ * 投げない（取得の失敗でない例外を除く）
+ */
+export async function sitemapFileUnchanged(
+  platform: Pick<Platform, "fetch" | "now">,
+  file: SitemapFileValidator,
+  input: {
+    listHost: string;
+    ticket: GateTicket;
+    timeoutMs: () => number;
+    queueSignal?: AbortSignal;
+  },
+): Promise<boolean> {
+  const site = comparableHost(`https://${input.listHost}`);
+  try {
+    const page = await politeFetchPage(platform, file.url, input.ticket, {
+      accept: ACCEPT,
+      anyMediaType: true,
+      maxBytes: SITEMAP_FILE_BYTES,
+      allowUrl: (target) => comparableHost(target) === site,
+      timeoutMs: input.timeoutMs,
+      conditional: { etag: file.etag, lastModified: file.lastModified },
+      discardBody: true,
+      ...(input.queueSignal && { queueSignal: input.queueSignal }),
+    });
+    return page.notModified === true;
+  } catch (error) {
+    if (error instanceof FetchPageError) return false;
+    throw error;
+  }
+}
+
+/** 記録する ETag の長さの上限。超える値は覚えない（相手が決める値を、フィードの行に大きく置かない） */
+const VALIDATOR_ETAG_CHARS = 256;
+
+/** 記録する Last-Modified の長さの上限（HTTP の日付は 29 文字） */
+const VALIDATOR_LAST_MODIFIED_CHARS = 64;
+
+/** 記録するファイルの URL の長さの上限（`Sitemap:` の行と記事の URL と同じ） */
+const VALIDATOR_URL_CHARS = FIXED_VALUES.pageArticleUrlChars.value;
+
+/** 記録するファイルの数の上限（最初に読む目次の 5 件までと、4 で数える 20 個まで） */
+const MAX_VALIDATOR_FILES =
+  FIXED_VALUES.sitemapRobotsLinesCount.value + FIXED_VALUES.sitemapFilesCount.value;
+
+/** 覚える検証子の値。空の値と、長すぎる値は覚えない（null） */
+function validatorValue(value: string | null, maxChars: number): string | null {
+  return value !== null && value.length > 0 && value.length <= maxChars ? value : null;
+}
+
+/**
+ * 最後まで読めた回のファイルの検証子を、条件付き GET の記録にする。ETag も Last-Modified もないファイルがあれば
+ * （空の値と、長すぎて覚えない値を除いたあとで）、すべてのファイルに条件付きで要求できないので null（記録を
+ * 消し、次の回も条件なしで読む）。数か URL の長さが上限を超えるときも null
+ */
+export function toSitemapValidators(
+  files: readonly SitemapFileValidator[],
+): SitemapFileValidator[] | null {
+  if (files.length === 0 || files.length > MAX_VALIDATOR_FILES) return null;
+  const kept: SitemapFileValidator[] = [];
+  for (const file of files) {
+    if (file.url.length > VALIDATOR_URL_CHARS) return null;
+    const etag = validatorValue(file.etag, VALIDATOR_ETAG_CHARS);
+    const lastModified = validatorValue(file.lastModified, VALIDATOR_LAST_MODIFIED_CHARS);
+    if (etag === null && lastModified === null) return null;
+    kept.push({ url: file.url, etag, lastModified });
+  }
+  return kept;
 }
 
 /**
@@ -143,27 +228,29 @@ async function fetchSitemapBytes(
     timeoutMs: number | (() => number);
     queueSignal?: AbortSignal;
   },
-): Promise<Uint8Array | SitemapFailure> {
+): Promise<{ bytes: Uint8Array; validators: SitemapValidators } | SitemapFailure> {
   let bytes: Uint8Array;
+  let validators: SitemapValidators;
   try {
-    bytes = (
-      await politeFetchPage(platform, url, input.ticket, {
-        accept: ACCEPT,
-        anyMediaType: true,
-        maxBytes: SITEMAP_FILE_BYTES,
-        // 目次やリダイレクトが別のホストを指すファイルは、読めなかったものとする（決定の 2）
-        allowUrl: (target) => comparableHost(target) === input.site,
-        timeoutMs: input.timeoutMs,
-        ...(input.queueSignal && { queueSignal: input.queueSignal }),
-      })
-    ).bytes;
+    // 条件なしで要求する。304 は、ほかの想定しない応答と同じく読めなかったものになる（決定の 8）
+    const page = await politeFetchPage(platform, url, input.ticket, {
+      accept: ACCEPT,
+      anyMediaType: true,
+      maxBytes: SITEMAP_FILE_BYTES,
+      // 目次やリダイレクトが別のホストを指すファイルは、読めなかったものとする（決定の 2）
+      allowUrl: (target) => comparableHost(target) === input.site,
+      timeoutMs: input.timeoutMs,
+      ...(input.queueSignal && { queueSignal: input.queueSignal }),
+    });
+    bytes = page.bytes;
+    validators = { etag: page.etag ?? null, lastModified: page.lastModified ?? null };
   } catch (error) {
     if (!(error instanceof FetchPageError)) throw error;
     return fetchFailure(error);
   }
-  if (!isGzip(bytes)) return bytes;
+  if (!isGzip(bytes)) return { bytes, validators };
   try {
-    return await gunzip(bytes, SITEMAP_FILE_BYTES);
+    return { bytes: await gunzip(bytes, SITEMAP_FILE_BYTES), validators };
   } catch (error) {
     if (error instanceof TooLargeError) return { status: "too_large" };
     return { status: "unreadable", reason: "gzip" };

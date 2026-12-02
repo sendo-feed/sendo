@@ -15,8 +15,11 @@ import {
   SITEMAP_FILE_MS,
   type SitemapFileResult,
   SitemapFiles,
+  type SitemapFileValidator,
   type SitemapPending,
+  sitemapFileUnchanged,
   sitemapRoots,
+  toSitemapValidators,
 } from "../fetcher/sitemap";
 import type { Platform } from "../platform";
 import { FIXED_VALUES } from "../platform/config-values";
@@ -32,6 +35,11 @@ import { enqueuePageArticles } from "./page-articles";
  *
  * 一覧のページは取らない（名前は購読したときに決め、記事のページの仕事がタイトルを記事のページから取る。決定の 12）。
  * 待ちの行には一覧のタイトルと日付を書かない。
+ *
+ * 条件付き GET は、全部か、なしかで使う（決定の 8）。基準があり、前回最後まで読めた回のファイルの記録があれば、
+ * 覚えたファイルに条件付きで要求し、すべて 304 なら何も変えない回にする。1 つでも中身が返るか取れなければ、その回の
+ * うちに目次からすべてのファイルを条件なしで読み直す。記録は、その回の処理をすべて書き終えたあとで、呼ぶ側が取得の
+ * 記録と同じ文で書く（落ちたら記録は前のままなので、次の回は読み直す）。
  *
  * 取得の仕事は、フィードごとのジョブの表の枠で同時に 1 本だけ動く（決定の 4。枠の名前は platform/node/job-queue.ts
  * が決める）。そのため、見た記録・基準の印・保留の回数・受け入れている途中の印は、取得どうしの重なりを考えずに、
@@ -60,7 +68,16 @@ export type SitemapFeedReadResult =
       leftover: boolean;
       /** この回に基準を作った（区切りに合う URL をすべて見た記録に書けた）。取得の記録と同じ文で印を書く */
       baseline: boolean;
+      /**
+       * 取得の記録と同じ文で書く条件付き GET の記録（決定の 8）。区切りに合う URL がすべて見た記録にある（新しい
+       * 記事の候補を見た記録にしきれた）回だけ渡し、ほかの回（1 回の上限で残した候補があるか、入れられなかった
+       * 候補がある）は undefined にして、前の記録のままにする。null は、条件付きで要求できないファイルがあったので
+       * 記録を消す
+       */
+      validators: SitemapFileValidator[] | null | undefined;
     }
+  /** 覚えたファイルがすべて 304 だった（決定の 8）。何も変えず、取得の成功だけを記録する */
+  | { status: "not-modified" }
   /**
    * 保存容量で、基準を作る回か、大きく増えた回を受け入れる回の見た記録を書ききれなかった。基準の印は付けず、
    * 受け入れている途中の印は残し、次の取得で残りを入れる
@@ -111,13 +128,25 @@ export async function readSitemapFeed(
     | "lastSuccessfulFetchAt"
     | "pageHoldCount"
     | "sitemapAcceptingAt"
+    | "sitemapValidators"
   >,
   startedAt: Date,
 ): Promise<SitemapFeedReadResult> {
   const { db } = platform;
   const prefixes = feed.sitemapPrefixes;
   if (prefixes === null) throw new Error(`not a sitemap feed: ${feed.id}`);
-  const matched = await readMatchedUrls(platform, feed.url, prefixes);
+  const budget = new FetchBudget();
+  // 基準の印がなければ、条件付きで要求しない（決定の 8）
+  if (
+    feed.sitemapBaselineAt !== null &&
+    feed.sitemapValidators !== null &&
+    feed.sitemapValidators.length > 0 &&
+    (await allUnchanged(platform, feed.url, feed.sitemapValidators, budget))
+  ) {
+    return { status: "not-modified" };
+  }
+  const { matched, files } = await readMatchedUrls(platform, feed.url, prefixes, budget);
+  const validators = toSitemapValidators(files);
   // 区切りに合う URL が 0 件なら失敗にし、印を付けない（決定の 6）
   if (matched.size === 0) {
     throw new PageFeedFetchError("no_articles", "no URL in the sitemap matches the prefixes");
@@ -133,7 +162,7 @@ export async function readSitemapFeed(
     await insertSitemapSeen(db, { feedId: feed.id, guids: [...unseen] });
     const left = await findUnseenSitemapUrls(db, { feedId: feed.id, guids });
     if (left.unseen.size === 0)
-      return { status: "fetched", inserted: 0, leftover: false, baseline: true };
+      return { status: "fetched", inserted: 0, leftover: false, baseline: true, validators };
     // 書ききれなかった。見た記録を足すのはこのフィードの取得だけで、取得は同時に 1 本なので、ふつうは保存容量の門で
     // 断られたとき。足す文の中の上限の確かめで断られたとき（守り）は上限を超える回にする。どちらも、前の文
     // （1,000 行ずつ）が書いた分は残るが、印は付けないので、次の回が基準を作り直すときに数えて落ち着く
@@ -171,7 +200,7 @@ export async function readSitemapFeed(
     await insertSitemapSeen(db, { feedId: feed.id, guids: [...unseen] });
     const left = await findUnseenSitemapUrls(db, { feedId: feed.id, guids: [...unseen] });
     if (left.unseen.size === 0)
-      return { status: "fetched", inserted: 0, leftover: false, baseline: false };
+      return { status: "fetched", inserted: 0, leftover: false, baseline: false, validators };
     if (left.seenCount + left.unseen.size > MAX_SITEMAP_SEEN) throw seenTooLarge();
     return { status: "storage-full" };
   }
@@ -208,12 +237,60 @@ export async function readSitemapFeed(
   if (left.unseen.size > 0 && left.seenCount + left.unseen.size > MAX_SITEMAP_SEEN) {
     throw seenTooLarge();
   }
+  const leftover = candidates.length > batch.length;
   return {
     status: "fetched",
     inserted,
-    leftover: candidates.length > batch.length,
+    leftover,
     baseline: false,
+    // 1 回の上限で残した候補がなく、入れた候補がすべて見た記録にある（待ちの行の上限や保存容量で入れられなかった
+    // 候補がない）回だけ、記録を書く。残りがある回に記録を進めると、次の回が 304 になり、残りが入らない（決定の 8）
+    validators: !leftover && left.unseen.size === 0 ? validators : undefined,
   };
+}
+
+/** 1 回の取得の時間（決定の 4）。条件付きで要求する段と、条件なしで読み直す段で分け合う */
+class FetchBudget {
+  /** 順番待ちを含めた打ち切り。robots.txt とファイルの順番を待つ間に来たら、取りにいかずに時間切れにする */
+  readonly cutoff = AbortSignal.timeout(CUTOFF_MS);
+  /**
+   * 取りにいった時間の合計（同じホストの順番が来てから、読み終えるまで。platform.now で数える）。Rust で読む段の
+   * 順番（readingTurn）を待つ時間も、この中に入るので 2 分に数える
+   */
+  spentMs = 0;
+}
+
+/**
+ * 覚えたファイルに、読んだ順に条件付きで要求し、すべて 304 なら true（決定の 8）。中身が返るか取れないファイルが
+ * あれば、そこで止めて false を返す（残りのファイルには要求しない。呼ぶ側が目次からすべてを条件なしで読み直す）。
+ * 時間はこの回の合計に数える
+ * @throws PageFeedFetchError 時間の上限か打ち切りに届いた（timeout）
+ */
+async function allUnchanged(
+  platform: Pick<Platform, "fetch" | "now">,
+  listUrl: string,
+  files: readonly SitemapFileValidator[],
+  budget: FetchBudget,
+): Promise<boolean> {
+  const listHost = new URL(listUrl).hostname;
+  for (const file of files) {
+    const remaining = FETCH_BUDGET_MS - budget.spentMs;
+    if (remaining <= 0) throw timeLimitReached();
+    let turnAt: number | null = null;
+    const unchanged = await sitemapFileUnchanged(platform, file, {
+      listHost,
+      ticket: new GateTicket("background"),
+      queueSignal: budget.cutoff,
+      timeoutMs: () => {
+        turnAt = platform.now().getTime();
+        return Math.max(1, Math.min(SITEMAP_FILE_MS, remaining));
+      },
+    });
+    if (turnAt !== null) budget.spentMs += Math.max(0, platform.now().getTime() - turnAt);
+    if (budget.cutoff.aborted || budget.spentMs > FETCH_BUDGET_MS) throw timeLimitReached();
+    if (!unchanged) return false;
+  }
+  return true;
 }
 
 function seenTooLarge(): PageFeedFetchError {
@@ -224,17 +301,18 @@ function seenTooLarge(): PageFeedFetchError {
 }
 
 /**
- * サイトマップを、決定の 4 の上限の中で最後まで読み、区切りに合う URL を正規化した URL ごとに返す。最後まで読めない
- * 回は、例外で知らせる（その回は何も変えない）。読んだファイルの中身は、次のファイルを読む前に手放す
+ * サイトマップを、決定の 4 の上限の中で最後まで条件なしで読み、区切りに合う URL を正規化した URL ごとに返す。読んだ
+ * ファイルの URL と検証子も、読んだ順に返す（条件付き GET の記録にする。決定の 8）。最後まで読めない回は、例外で
+ * 知らせる（その回は何も変えない）。読んだファイルの中身は、次のファイルを読む前に手放す
  */
 async function readMatchedUrls(
   platform: Pick<Platform, "fetch" | "now" | "pageFeed">,
   listUrl: string,
   prefixes: readonly string[],
-): Promise<Map<string, MatchedUrl>> {
+  budget: FetchBudget,
+): Promise<{ matched: Map<string, MatchedUrl>; files: SitemapFileValidator[] }> {
   const listHost = new URL(listUrl).hostname;
-  // 順番待ちを含めた打ち切り。robots.txt とファイルの順番を待つ間に来たら、取りにいかずに時間切れにする
-  const cutoff = AbortSignal.timeout(CUTOFF_MS);
+  const { cutoff } = budget;
   let roots: string[];
   try {
     roots = await sitemapRoots(platform, listUrl, {
@@ -247,11 +325,9 @@ async function readMatchedUrls(
   }
   const files = new SitemapFiles(roots, listUrl);
   const matched = new Map<string, MatchedUrl>();
-  // 取りにいった時間の合計（同じホストの順番が来てから、読み終えるまで。platform.now で数える）。Rust で読む段の
-  // 順番（readingTurn）を待つ時間も、この中に入るので 2 分に数える
-  let spentMs = 0;
+  const read: SitemapFileValidator[] = [];
   for (let next = files.next(); next !== undefined; next = files.next()) {
-    const remaining = FETCH_BUDGET_MS - spentMs;
+    const remaining = FETCH_BUDGET_MS - budget.spentMs;
     if (remaining <= 0) throw timeLimitReached();
     let turnAt: number | null = null;
     // Rust で読む段と数える段は、取得の仕事どうしで同時に 1 本だけ（readingTurn）。数え終えるまで持つ。順番を待つ
@@ -291,10 +367,11 @@ async function readMatchedUrls(
           },
         },
       );
-      if (turnAt !== null) spentMs += Math.max(0, platform.now().getTime() - turnAt);
+      if (turnAt !== null) budget.spentMs += Math.max(0, platform.now().getTime() - turnAt);
       // 読み終えた時点で 2 分を超えていれば、その回は使わない（最後のファイルでも。ちょうど 2 分は使う）
-      if (spentMs > FETCH_BUDGET_MS) throw timeLimitReached();
+      if (budget.spentMs > FETCH_BUDGET_MS) throw timeLimitReached();
       countFile(files, next, result, matched, prefixes);
+      if (result.status === "read") read.push({ url: next.url, ...result.validators });
     } catch (error) {
       if (error instanceof ReadingTurnTimeout) throw timeLimitReached();
       throw error;
@@ -302,7 +379,7 @@ async function readMatchedUrls(
       release?.();
     }
   }
-  return matched;
+  return { matched, files: read };
 }
 
 /** 取りにいく時間の合計（2 分）か、順番待ちを含めた打ち切り（10 分）に届いた */

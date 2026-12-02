@@ -13,6 +13,7 @@ import {
 } from "drizzle-orm/sqlite-core";
 import type { FeedRelocationCandidate } from "../fetcher/discover";
 import type { FetchFeedErrorCode } from "../fetcher/fetch-feed";
+import type { SitemapFileValidator } from "../fetcher/sitemap";
 
 /**
  * ユーザー。パスワードは持たない（docs/decisions/accounts.md）。
@@ -373,6 +374,15 @@ export const feeds = sqliteTable(
      * 回の残りを、ふつうの回として入れないため）。null なら、受け入れている途中ではない
      */
     sitemapAcceptingAt: integer("sitemap_accepting_at", { mode: "timestamp_ms" }),
+    /**
+     * サイトマップの方式のフィードの条件付き GET の記録（決定の 8）。前回最後まで読めた回のファイル（最初に読む目次の
+     * 5 件までと、4 で数える 20 個までのファイル）の URL と、ファイルごとの ETag・Last-Modified を、読んだ順に並べた
+     * もの（fetcher/sitemap.ts の toSitemapValidators。URL と値の長さに上限を置く）。その回の処理（待ちの行、見た
+     * 記録、印、保留の回数）をすべて書き終えたあとで、取得の記録と同じ文で書く。保留・失敗の回と、新しい記事の候補を
+     * 見た記録にしきれなかった回は書かない。null なら条件付きで要求しない（まだ記録がないか、ETag も Last-Modified
+     * もないファイルがあった）。基準の印がなければ使わない
+     */
+    sitemapValidators: text("sitemap_validators", { mode: "json" }).$type<SitemapFileValidator[]>(),
     createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
   },
   (t) => [

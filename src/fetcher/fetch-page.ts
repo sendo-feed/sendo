@@ -42,6 +42,11 @@ export type FetchPageOptions = {
    * blocked_url にする（サイトマップは同じホストだけを読む。docs/decisions/page-feed-sitemaps.md の 2）
    */
   allowUrl?: (url: URL) => boolean;
+  /**
+   * 200 の応答の中身を読まずに捨て、bytes を空で返す（サイトマップの条件付き GET。変わったかだけを知りたいとき。
+   * docs/decisions/page-feed-sitemaps.md の 8）
+   */
+  discardBody?: boolean;
 };
 
 export type FetchedPage = {
@@ -157,6 +162,16 @@ export async function fetchPage(url: string, options: FetchPageOptions): Promise
         throw new FetchPageError("not_html", `not an html page: ${mediaType || "(none)"}`);
       }
 
+      if (options.discardBody) {
+        await res.body?.cancel().catch(() => {});
+        return {
+          url: current.href,
+          contentType,
+          bytes: new Uint8Array(),
+          etag: res.headers.get("etag"),
+          lastModified: res.headers.get("last-modified"),
+        };
+      }
       const bytes = await readLimited(res.body, res.headers.get("content-length"), maxBytes);
       return {
         url: current.href,
