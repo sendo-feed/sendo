@@ -1,5 +1,4 @@
 import { and, desc, eq, gt, isNotNull, isNull, sql } from "drizzle-orm";
-import { MAX_ITEMS } from "../fetcher/parse-feed";
 import { FIXED_VALUES } from "../platform/config-values";
 import type { Database } from ".";
 import { chunked } from "./chunk";
@@ -112,25 +111,40 @@ export async function recentPublished(
   return rows;
 }
 
-/** フィードの現在の記事。上限で解析を打ち切った場合には、外れたとは判定しない */
+/** 「フィードに載っている」印を外すときに、1 つの文で変える行の数 */
+const UNMARK_ROWS_PER_STATEMENT = 500;
+
+/**
+ * フィードに今載っている記事の印を付け替える（docs/decisions/retention.md の 3、page-feed-discovery.md の 6）。
+ * guids の記事に印を付け、complete（フィードを最後まで読めた）のときだけ、guids にない記事の印を外す。上限の件数で
+ * 打ち切った回は、見えなかった記事を「外れた」と扱わない。
+ *
+ * 付けてから外す。間で落ちても、残るのは外し損ねた印（片付けから守られる側）だけで、次に最後まで読めた取得が
+ * 直す。外す文は、長く載り続けた記事が一度に外れても 1 つの文が長くならないよう、決まった行数ずつに分ける。
+ * どちらの文も、掲載中だけの索引と guid の索引で引き、何年分の記事があっても履歴全体を読み直さない
+ */
 export async function recordCurrentFeed(
   db: Database,
   feedId: string,
   guids: readonly string[],
-  parsedCount: number,
+  complete: boolean,
 ): Promise<void> {
   const guidsJson = JSON.stringify(guids);
-  // 掲載中だけの索引と guid の索引を使い、何年分の記事があっても履歴全体を読み直さない。
-  await db.run(sql`update articles set in_current_feed = (
-    guid in (select value from json_each(${guidsJson}))
-  ) where id in (
-    select id from articles where feed_id = ${feedId} and in_current_feed = 1
-      and ${parsedCount < MAX_ITEMS ? 1 : 0} = 1
-      and guid not in (select value from json_each(${guidsJson}))
-    union all
+  await db.run(sql`update articles set in_current_feed = 1 where id in (
     select id from articles where feed_id = ${feedId}
       and guid in (select value from json_each(${guidsJson})) and in_current_feed = 0
   )`);
+  if (!complete) return;
+  for (;;) {
+    const rows = await db.all<{ id: string }>(sql`update articles set in_current_feed = 0
+      where id in (
+        select id from articles where feed_id = ${feedId} and in_current_feed = 1
+          and guid not in (select value from json_each(${guidsJson}))
+        limit ${UNMARK_ROWS_PER_STATEMENT}
+      )
+      returning id`);
+    if (rows.length < UNMARK_ROWS_PER_STATEMENT) return;
+  }
 }
 
 /** 集計トリガーと同じ、記事情報の UTF-8 と行・索引の見積もり。本文の予約で先に確保する */

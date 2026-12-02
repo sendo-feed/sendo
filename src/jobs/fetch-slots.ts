@@ -1,5 +1,6 @@
 import type { Database } from "../db";
 import { recentPublished } from "../db/articles";
+import { recentPageArticleFoundAt } from "../db/page-article-queue";
 import { FIXED_VALUES } from "../platform/config-values";
 import {
   decideFetchInterval,
@@ -251,14 +252,20 @@ export function decideNextFetch(input: {
 
 /**
  * フィードの記事を DB から読んで、次に取りにいくまでの長さを決め直す（docs/decisions/jobs.md の 7、11）。
- * 取得に成功するたびに（304 を含む）呼ぶ
+ * 取得に成功するたびに（304 を含む）呼ぶ。
+ *
+ * 記事の一覧のページから作るフィード（pageFeed）は、記事に加えて、まだ記事にしていない待ちの行（諦めた行を除く）の
+ * 見つけた時刻も記事の出るペースに数える（docs/decisions/page-feed-discovery.md の 8）。記事は取得のあとで待ちの行
+ * から作るので、記事だけで数えると、見つけたばかりの記事がペースに入らない。見つけた時刻は公開時刻ではないので、
+ * 枠の材料には使わない。下限（minMs）は、呼ぶ側が一覧のページの下限にして渡す
  */
 export async function nextFetchInterval(
   db: Database,
-  input: { feedId: string; now: Date; minMs: number; feedCreatedAt: Date },
+  input: { feedId: string; now: Date; minMs: number; feedCreatedAt: Date; pageFeed?: boolean },
 ): Promise<number> {
   const now = input.now.getTime();
-  const [slotSamples, paceSamples] = await Promise.all([
+  const paceSince = new Date(now - PACE_WINDOW_MS);
+  const [slotSamples, articleSamples, found] = await Promise.all([
     recentPublished(db, {
       feedId: input.feedId,
       since: new Date(now - (SLOT_WINDOW_DAYS + 1) * DAY),
@@ -267,11 +274,20 @@ export async function nextFetchInterval(
     }),
     recentPublished(db, {
       feedId: input.feedId,
-      since: new Date(now - PACE_WINDOW_MS),
+      since: paceSince,
       // 枠の外の記事を選んでから 50 件にするので、多めに読む（decideNextFetch）
       limit: SLOT_SAMPLE,
     }),
+    input.pageFeed
+      ? recentPageArticleFoundAt(db, { feedId: input.feedId, since: paceSince, limit: SLOT_SAMPLE })
+      : Promise.resolve([]),
   ]);
+  const paceSamples =
+    found.length === 0
+      ? articleSamples
+      : [...articleSamples, ...found.map((foundAt) => ({ publishedAt: foundAt, timeKnown: false }))]
+          .sort((a, b) => b.publishedAt.getTime() - a.publishedAt.getTime())
+          .slice(0, SLOT_SAMPLE);
   return decideNextFetch({
     slotSamples,
     paceSamples,

@@ -19,11 +19,21 @@ import { isStorageLimitError, readStorageUsage } from "../db/storage";
 import { findFeedRelocation, MAX_FEED_LINK_PAGE_BYTES } from "../fetcher/discover";
 import { type FetchedFeedPage, FetchFeedError, fetchFeed } from "../fetcher/fetch-feed";
 import { findFeedIcon, ICON_CHECK_INTERVAL_MS } from "../fetcher/find-icon";
-import { htmlToText, type ParsedItem, ParseFeedError, parseFeed } from "../fetcher/parse-feed";
+import {
+  htmlToText,
+  MAX_ITEMS,
+  type ParsedItem,
+  ParseFeedError,
+  parseFeed,
+} from "../fetcher/parse-feed";
 import { hasMarkupBeyondText, sanitizeHtml } from "../lib/sanitize-html";
 import type { Platform } from "../platform";
 import { FIXED_VALUES } from "../platform/config-values";
-import { fetchIntervalMs, storageLimitBytes } from "../platform/resolve-config-values";
+import {
+  fetchIntervalMs,
+  pageFeedFetchIntervalMs,
+  storageLimitBytes,
+} from "../platform/resolve-config-values";
 import { enqueueArticleAnalyses } from "./article-analyses";
 import { enqueueArticleLanguages } from "./article-languages";
 import { enqueueArticleSearch } from "./article-search";
@@ -43,7 +53,9 @@ import { enqueueQueuedJudges } from "./tag-judging";
 
 /*
  * 取得の間隔は、フィードごとに記事の出るペースから決める。設定の間隔（platform.configValues.fetchIntervalMinutes）は、
- * その下限（docs/decisions/jobs.md の 6、7。決め方は fetch-interval.ts）。
+ * その下限（docs/decisions/jobs.md の 6、7。決め方は fetch-interval.ts）。記事の一覧のページから作るフィードは、
+ * 設定の間隔と PAGE_FEED_FETCH_INTERVAL_MINUTES の長いほう（pageFeedFetchIntervalMs）が下限で、下限が 1 日を
+ * 超えれば上限もそろう（docs/decisions/page-feed-discovery.md の 8）。
  */
 
 /** 置く本文の大きさの上限。ページから抜いた本文と同じ（db/content.ts） */
@@ -84,10 +96,15 @@ export async function runFetchFeed(
   jobType?: "fetch-feed" | "fetch-discord",
 ): Promise<FetchFeedOutcome> {
   const { db } = platform;
-  const minIntervalMs = fetchIntervalMs(platform.configValues);
   const feed = await getFeed(db, feedId);
   if (!feed || (feed.discordCursor !== null && feed.discordConnectionId === null))
     return { status: "missing" };
+  // 記事の一覧のページから作るフィードは、下限を PAGE_FEED_FETCH_INTERVAL_MINUTES との長いほうにする。失敗したときに
+  // 延ばす間隔と Retry-After の上限も、同じ下限から決める（docs/decisions/page-feed-discovery.md の 8）
+  const minIntervalMs =
+    feed.pageKey !== null
+      ? pageFeedFetchIntervalMs(platform.configValues)
+      : fetchIntervalMs(platform.configValues);
   if (jobType === "fetch-discord" && feed.discordCursor === null) return { status: "missing" };
   // 更新前にキューへ積まれた Discord の取得も、今の直列化を通す。
   if (jobType === "fetch-feed" && feed.discordCursor !== null) {
@@ -145,11 +162,12 @@ export async function runFetchFeed(
     fetchedPage = result;
     const parsed = parseFeed(result.body, result.url);
     const rows = await Promise.all(parsed.items.map((item) => toArticle(feed.id, item, startedAt)));
+    // 上限の件数で打ち切った回は、見えなかった記事の印を外さない
     await recordCurrentFeed(
       db,
       feed.id,
       rows.map((row) => row.guid),
-      parsed.items.length,
+      parsed.items.length < MAX_ITEMS,
     );
     if (!canStore) {
       // 前回の取り込みが配布の前で落ちていても、確保済みの受信箱の容量で配り切れる。
@@ -350,19 +368,25 @@ async function runFetchPageFeed(
   canStore: boolean,
 ): Promise<FetchFeedOutcome> {
   const { db } = platform;
-  const minIntervalMs = fetchIntervalMs(platform.configValues);
+  const minIntervalMs = pageFeedFetchIntervalMs(platform.configValues);
   // 保存容量が上限に届いているときは、行を入れない（docs/decisions/page-feeds.md の 1）
   if (!canStore) {
     await platform.jobs.enqueue([{ type: "clean-up" }]);
     return { status: "storage-full" };
   }
   const result = await readPageFeed(platform, feed, startedAt);
-  const nextIntervalMs = await nextFetchInterval(db, {
-    feedId: feed.id,
-    now: startedAt,
-    minMs: minIntervalMs,
-    feedCreatedAt: feed.createdAt,
-  });
+  // 間隔は記事と待ちの行の見つけた時刻のペースと枠から、一覧のページの下限で決める。1 回に入れる数の上限で
+  // 入れなかった URL が残った回は、次の取得を下限の間隔にする（docs/decisions/page-feed-discovery.md の 8）
+  const nextIntervalMs =
+    result.status === "fetched" && result.leftover
+      ? minIntervalMs
+      : await nextFetchInterval(db, {
+          feedId: feed.id,
+          now: startedAt,
+          minMs: minIntervalMs,
+          feedCreatedAt: feed.createdAt,
+          pageFeed: true,
+        });
   const recorded = await recordFetchSuccess(db, feed.id, {
     now: startedAt,
     nextFetchAt: new Date(startedAt.getTime() + nextIntervalMs),
