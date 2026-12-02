@@ -107,10 +107,32 @@ function describeJob(job: Job) {
 
 export function createSqliteJobQueue(
   db: Database,
-  options: { now?: () => Date; concurrency?: number } = {},
+  options: {
+    now?: () => Date;
+    concurrency?: number;
+    /**
+     * ジョブの表が変わった（仕事を積んで行ができた・取り出した・終えた）あとに呼ぶ。今の状態が変わったことの
+     * 知らせ（docs/decisions/system-status.md の 15）に使う。投げても仕事の流れは変えない
+     */
+    onChange?: () => void;
+  } = {},
 ): SqliteJobQueue {
   const now = options.now ?? (() => new Date());
   const concurrency = options.concurrency ?? DEFAULT_CONCURRENCY;
+
+  /**
+   * ジョブの表が変わった回数（このプロセスの中）。書き込みが終わってから増やすので、増えたあとに読み始めた
+   * 読み取りには、その変化が入る（docs/decisions/system-status.md の 6、15）
+   */
+  let revision = 0;
+  const changed = () => {
+    revision++;
+    try {
+      options.onChange?.();
+    } catch (error) {
+      console.warn("could not report a job queue change", loggableError(error));
+    }
+  };
 
   // 知らせ。待っている間に来たら起こし、待っていない間（表を見ている最中など）に来たら覚えておく
   let wake: (() => void) | undefined;
@@ -172,7 +194,7 @@ export function createSqliteJobQueue(
       )
       .orderBy(asc(jobQueue.runAt))
       .limit(limit);
-    return db
+    const rows = await db
       .update(jobQueue)
       .set({
         attempts: sql`${jobQueue.attempts} + 1`,
@@ -181,6 +203,8 @@ export function createSqliteJobQueue(
       .where(inArray(jobQueue.id, due))
       .returning()
       .all();
+    if (rows.length > 0) changed();
+    return rows;
   }
 
   async function remove(id: string): Promise<void> {
@@ -225,8 +249,19 @@ export function createSqliteJobQueue(
     }
   }
 
-  /** 取り出した仕事を 1 つ動かし、結果に合わせて行を消すか、やり直しに回す */
+  /**
+   * 取り出した仕事を 1 つ動かし、結果に合わせて行を消すか、やり直しに回す。終えたら（途中で失敗しても、記録か
+   * 行を変えたかもしれないので）ジョブの表が変わったことにする
+   */
   async function process(row: JobRow, run: JobRunner): Promise<void> {
+    try {
+      await settle(row, run);
+    } finally {
+      changed();
+    }
+  }
+
+  async function settle(row: JobRow, run: JobRunner): Promise<void> {
     let value: unknown;
     try {
       value = JSON.parse(row.job);
@@ -353,6 +388,9 @@ export function createSqliteJobQueue(
   }
 
   return {
+    revision() {
+      return revision;
+    },
     running() {
       return [...runningJobs.values()].sort(
         (a, b) => a.startedAt.getTime() - b.startedAt.getTime(),
@@ -377,7 +415,10 @@ export function createSqliteJobQueue(
         on conflict do nothing
         returning id
       `);
-      if (inserted.length > 0) notify();
+      if (inserted.length > 0) {
+        changed();
+        notify();
+      }
       return inserted.length;
     },
     async enqueue(jobs, options) {
@@ -389,18 +430,21 @@ export function createSqliteJobQueue(
         for (const job of jobs) {
           const slot = slotOf(job);
           if (slot === null) throw new Error(`job has no slot: ${job.type}`);
-          await db.run(sql`
+          const inserted = await db.all<{ id: string }>(sql`
             insert into ${jobQueue} ("id", "job", "slot", "attempts", "run_at")
             select ${crypto.randomUUID()}, ${JSON.stringify(job)}, ${slot}, 0, ${at.getTime()}
             where not exists (select 1 from ${jobQueue} where "slot" = ${slot} ${blocking})
             on conflict do nothing
+            returning "id"
           `);
+          // 同じ枠の仕事があって行ができなかったときは、表は変わっていない
+          if (inserted.length > 0) changed();
         }
         notify();
         return;
       }
       for (let i = 0; i < jobs.length; i += ENQUEUE_CHUNK_SIZE) {
-        await db
+        const inserted = await db
           .insert(jobQueue)
           .values(
             jobs.slice(i, i + ENQUEUE_CHUNK_SIZE).map((job) => ({
@@ -413,7 +457,9 @@ export function createSqliteJobQueue(
             })),
           )
           .onConflictDoNothing()
-          .run();
+          .returning({ id: jobQueue.id })
+          .all();
+        if (inserted.length > 0) changed();
       }
       notify();
     },

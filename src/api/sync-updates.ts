@@ -1,5 +1,6 @@
 import { createRoute, OpenAPIHono, z } from "@hono/zod-openapi";
-import { findActiveSession } from "../db/sessions";
+import type { Context } from "hono";
+import { findActiveSession, type SessionIdentity } from "../db/sessions";
 import type { Platform } from "../platform";
 import { getSessionCookie } from "./auth";
 import { defaultHook } from "./hook";
@@ -34,23 +35,38 @@ const updatesRoute = createRoute({
   },
 });
 
+/**
+ * WebSocket の入口で、101 を返す前に確かめる（docs/decisions/sync.md の 9）。Origin が公開オリジンと厳密に一致し
+ * （欠けていれば断る）、有効なブラウザのセッションのクッキーがあること（アクセストークンは受けない）。断るときは
+ * 応答を、通すときはセッションを返す。Upgrade のヘッダーは、ほかを確かめたあとで isUpgrade で確かめる
+ */
+export async function websocketSession(
+  c: Context,
+  platform: Pick<Platform, "db" | "now">,
+): Promise<{ session: SessionIdentity } | { response: Response }> {
+  if (c.req.header("origin") !== new URL(c.req.url).origin) {
+    return { response: c.body(null, 403) };
+  }
+  const token = getSessionCookie(c);
+  const session = token && (await findActiveSession(platform.db, { token, now: platform.now() }));
+  if (!session) return { response: c.body(null, 401) };
+  return { session };
+}
+
+/** WebSocket への切り替えを求めるリクエストか */
+export function isUpgrade(c: Context): boolean {
+  const upgradeRequested = c.req
+    .header("connection")
+    ?.split(",")
+    .some((token) => token.trim().toLowerCase() === "upgrade");
+  return upgradeRequested === true && c.req.header("upgrade")?.toLowerCase() === "websocket";
+}
+
 export function syncUpdatesApi(platform: Platform) {
   return new OpenAPIHono({ defaultHook }).openapi(updatesRoute, async (c) => {
-    if (c.req.header("origin") !== new URL(c.req.url).origin) {
-      return c.body(null, 403);
-    }
-    const token = getSessionCookie(c);
-    const session = token && (await findActiveSession(platform.db, { token, now: platform.now() }));
-    if (!session) {
-      return c.body(null, 401);
-    }
-    const upgradeRequested = c.req
-      .header("connection")
-      ?.split(",")
-      .some((token) => token.trim().toLowerCase() === "upgrade");
-    if (!upgradeRequested || c.req.header("upgrade")?.toLowerCase() !== "websocket") {
-      return c.body(null, 400);
-    }
-    return platform.syncUpdates.connect(c, session);
+    const checked = await websocketSession(c, platform);
+    if ("response" in checked) return checked.response;
+    if (!isUpgrade(c)) return c.body(null, 400);
+    return platform.syncUpdates.connect(c, checked.session);
   });
 }

@@ -1,9 +1,16 @@
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { Duplex } from "node:stream";
 import { createAdaptorServer, type WebSocketServerLike } from "@hono/node-server";
+import { WebSocketServer } from "ws";
 
-const SYNC_UPDATES_PATH = "/api/v1/sync/updates";
+/** WebSocket を受けるパス（同期の通知と、今の状態の知らせ） */
+const WEBSOCKET_PATHS = new Set(["/api/v1/sync/updates", "/api/v1/admin/status/updates"]);
 const UPGRADE_TIMEOUT_MS = 5_000;
+
+/** WebSocket の入口のサーバーを作る。同期の通知と今の状態の知らせで共有する（どちらも noServer） */
+export function createNodeWebSocketServer(): WebSocketServer {
+  return new WebSocketServer({ noServer: true, maxPayload: 1024 });
+}
 
 /** HTTP と WebSocket の入口を組み立てる。 */
 export function createNodeServer(
@@ -18,7 +25,7 @@ export function createNodeServer(
     serverOptions: {
       shouldUpgradeCallback: (request) =>
         request.method === "GET" &&
-        request.url?.split("?", 1)[0] === SYNC_UPDATES_PATH &&
+        WEBSOCKET_PATHS.has(request.url?.split("?", 1)[0] ?? "") &&
         request.headers.upgrade?.toLowerCase() === "websocket",
     },
     websocket: { server: webSocketServer },

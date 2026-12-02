@@ -18,6 +18,7 @@ import {
   statementHook,
   TEST_USER,
   unusedNative,
+  unusedStatusUpdates,
   unusedSyncUpdates,
 } from "../helpers";
 
@@ -38,6 +39,7 @@ function platformFor(
     heavyRead: inThreadHeavyRead(overrides.db ?? testDatabase.db),
     jobs: createSqliteJobQueue(testDatabase.db),
     syncUpdates: unusedSyncUpdates,
+    statusUpdates: unusedStatusUpdates,
     fetch:
       overrides.fetch ??
       (async () => {

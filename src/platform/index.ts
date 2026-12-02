@@ -40,6 +40,11 @@ export interface JobQueue {
     },
   ): Promise<void>;
   enqueueDueDiscordFetches(now: Date, limit: number): Promise<number>;
+  /**
+   * ジョブの表が変わった（仕事を積んで行ができた・取り出した・終えた）回数。書き込みが終わってから増える。
+   * 今の状態の API が、ジョブの表の数を使い回してよいかを決めるのに使う（docs/decisions/system-status.md の 6、15）
+   */
+  revision(): number;
   /** 今動いている仕事。始めた順（docs/decisions/system-status.md の 6） */
   running(): RunningJob[];
 }
@@ -377,6 +382,20 @@ export interface SyncUpdates {
   notify: SyncNotifier;
 }
 
+/**
+ * 今の状態が変わったことの知らせ（docs/decisions/system-status.md の 15）。管理者だけがつなげる WebSocket の接続に、
+ * 値を載せずに知らせる
+ */
+export interface StatusUpdates {
+  /** 101 を返す前の確かめ（オリジン、セッション、管理者）を終えたリクエストをつなぐ */
+  connect(context: Context, session: SessionIdentity): Promise<Response>;
+  /**
+   * 今の状態が変わった。プロセス全体でまとめて、窓の終わりに 1 回だけ送る。つないでいる管理者がいなければ
+   * 貯めない。失敗しても投げない
+   */
+  notify(): void;
+}
+
 /** 訳す文。断片ごとに ID を付ける（docs/decisions/translation.md の 10） */
 export interface TranslationSegment {
   id: string;
@@ -524,8 +543,11 @@ export interface Translator {
  * スレッドの、書き込めない接続で流す。重い読み取りは 1 つずつ流す
  */
 export interface HeavyRead {
-  /** 文を流して行を返す。書き込む文は失敗する */
-  all<T>(query: SQL): Promise<T[]>;
+  /**
+   * 文を流して行を返す。書き込む文は失敗する。関数を渡すと、前の読み取りが終わって、この文を流す直前に呼んで
+   * 文を作る（読み始めた時刻を文に入れるとき。docs/decisions/system-status.md の 6）
+   */
+  all<T>(query: SQL | (() => SQL)): Promise<T[]>;
 }
 
 /** アプリが実行環境から受け取るもの */
@@ -558,6 +580,8 @@ export interface Platform {
   /** 記事から候補の語と埋め込みを作る（Rust） */
   articleAnalysis: ArticleAnalyzer;
   syncUpdates: SyncUpdates;
+  /** 今の状態が変わったことの知らせ（docs/decisions/system-status.md の 15） */
+  statusUpdates: StatusUpdates;
   /** sendo のプロセスのメモリ（docs/decisions/system-status.md の 3） */
   memory(): ProcessMemory;
   /**

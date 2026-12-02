@@ -29,6 +29,7 @@ import {
   dataDirectory,
   type NodeEnv,
   readConfigValues,
+  readNodeAuthConfig,
   withPublicOrigin,
 } from "./index";
 import { createSqliteJobQueue } from "./job-queue";
@@ -41,7 +42,8 @@ import {
   readEmbeddingModelFiles,
 } from "./native";
 import { startScheduler } from "./scheduler";
-import { createNodeServer } from "./server";
+import { createNodeServer, createNodeWebSocketServer } from "./server";
+import { createNodeStatusUpdates } from "./status-updates";
 import { createNodeSyncUpdates } from "./sync-updates";
 import { createTokenForEmail } from "./token";
 
@@ -131,9 +133,21 @@ async function runServer(env: NodeEnv): Promise<void> {
   const configValues = readConfigValues(env);
   const native = await loadNativeFeatures(env);
   const database = await prepareDatabase(env);
-  const jobs = createSqliteJobQueue(database.db);
   const publicOrigin = readPublicOrigin(env);
-  const sync = createNodeSyncUpdates(database.db, { invalidPublicOrigin: publicOrigin === null });
+  const auth = readNodeAuthConfig(env);
+  // 同期の通知と今の状態の知らせは、WebSocket のサーバーを共有し、接続の数は別に数える
+  const webSocketServer = createNodeWebSocketServer();
+  const sync = createNodeSyncUpdates(database.db, {
+    webSocketServer,
+    invalidPublicOrigin: publicOrigin === null,
+  });
+  const status = createNodeStatusUpdates(database.db, {
+    webSocketServer,
+    adminEmails: auth.adminEmails,
+    invalidPublicOrigin: publicOrigin === null,
+  });
+  // ジョブの表が変わったら、今の状態が変わったことを知らせる（docs/decisions/system-status.md の 15）
+  const jobs = createSqliteJobQueue(database.db, { onChange: () => status.updates.notify() });
   // 重い読み取りは、別のスレッドで同じファイルを開いて流す（決定の 5）
   const heavyRead = createWorkerHeavyRead(database.url);
   const platform = createNodePlatform({
@@ -142,7 +156,9 @@ async function runServer(env: NodeEnv): Promise<void> {
     heavyRead,
     jobs,
     syncUpdates: sync.updates,
+    statusUpdates: status.updates,
     configValues,
+    auth,
     ...native,
   });
   const app = createApp(platform);
@@ -188,7 +204,7 @@ async function runServer(env: NodeEnv): Promise<void> {
     // 新しい接続を受けるのをやめ、処理中のリクエストが終わるのを待つ。待っている間の、使われていない
     // 接続（keep-alive）は閉じる。終わらなければ、上の上限で打ち切る
     const closed = new Promise<void>((resolve) => server.close(() => resolve()));
-    const notificationsClosed = sync.stop();
+    const notificationsClosed = Promise.all([sync.stop(), status.stop()]);
     server.closeIdleConnections();
     await Promise.all([closed, notificationsClosed, discord?.stop()]);
     await scheduler.stop();

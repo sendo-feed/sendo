@@ -9,11 +9,13 @@ import { countingFetch, createExternalCallCounter } from "../../system-status/ex
 import { createClaudeTranslator } from "../../translation/claude";
 import type {
   ArticleAnalyzer,
+  AuthConfig,
   HeavyRead,
   LanguageDetector,
   PageContentExtractor,
   PageFeedReader,
   Platform,
+  StatusUpdates,
   SyncUpdates,
 } from "..";
 import {
@@ -70,6 +72,11 @@ function definedSettings(env: NodeEnv): Record<string, string> {
   return settings;
 }
 
+/** ログインと管理者の設定を読む（createNodePlatform に渡し、今の状態の知らせの管理者の確かめにも使う） */
+export function readNodeAuthConfig(env: NodeEnv): AuthConfig {
+  return readAuthConfig(definedSettings(env));
+}
+
 /** データ（SQLite のファイルと記事の本文）を置くディレクトリ。既定は /data（決定の 7） */
 export function dataDirectory(env: NodeEnv): string {
   return env.DATA_DIR?.trim() || "/data";
@@ -93,8 +100,11 @@ export function createNodePlatform(input: {
   /** 記事から候補の語と埋め込みを作る（Rust のモジュール） */
   articleAnalysis: ArticleAnalyzer;
   syncUpdates: SyncUpdates;
+  statusUpdates: StatusUpdates;
   /** 起動したときに readConfigValues で求めた値 */
   configValues: ConfigValues;
+  /** readNodeAuthConfig で読んだ設定。なければ env から読む */
+  auth?: AuthConfig;
 }): Platform {
   const settings = definedSettings(input.env);
   const discord = readDiscordConfig(settings);
@@ -127,6 +137,7 @@ export function createNodePlatform(input: {
     languageDetection: input.languageDetection,
     articleAnalysis: input.articleAnalysis,
     syncUpdates: input.syncUpdates,
+    statusUpdates: input.statusUpdates,
     db: input.db,
     heavyRead: input.heavyRead,
     articleSearch: createSqliteArticleSearch(input.db),
@@ -134,7 +145,7 @@ export function createNodePlatform(input: {
     content: createFileObjectStore(path.join(dataDirectory(input.env), "content")),
     fetch,
     now,
-    auth: readAuthConfig(settings),
+    auth: input.auth ?? readAuthConfig(settings),
     configValues: input.configValues,
     startedAt,
     externalCalls,

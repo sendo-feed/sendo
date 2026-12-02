@@ -11,7 +11,12 @@ import { createNodePlatform, readConfigValues } from "../../../src/platform/node
 import { createSqliteJobQueue } from "../../../src/platform/node/job-queue";
 import { storageLimitBytes } from "../../../src/platform/resolve-config-values";
 import { MIGRATIONS_DIR, openTestDatabase } from "../../db";
-import { inThreadHeavyRead, unusedNative, unusedSyncUpdates } from "../../helpers";
+import {
+  inThreadHeavyRead,
+  unusedNative,
+  unusedStatusUpdates,
+  unusedSyncUpdates,
+} from "../../helpers";
 
 describe("保存容量", () => {
   it("環境変数を読み、SQLite でも同時の本文予約を上限内に収める", async () => {
@@ -21,6 +26,7 @@ describe("保存容量", () => {
       const env = { DATA_DIR: database.directory, STORAGE_LIMIT_MIB: "20480" };
       const platform = createNodePlatform({
         syncUpdates: unusedSyncUpdates,
+        statusUpdates: unusedStatusUpdates,
         env,
         configValues: readConfigValues(env),
         db: database.db,

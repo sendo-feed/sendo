@@ -147,6 +147,7 @@ describe("記事を取り込んだとき", () => {
       fetch: fetched.fetch,
       languageDetection: detector(),
       jobs: {
+        revision: () => 0,
         running: () => [],
         async enqueueDueDiscordFetches() {
           return 0;

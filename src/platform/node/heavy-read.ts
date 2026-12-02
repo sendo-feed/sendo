@@ -115,12 +115,13 @@ export function createWorkerHeavyRead(
   };
 
   return {
-    all<T>(query: SQL): Promise<T[]> {
-      const { sql, params } = dialect.sqlToQuery(query);
-      const result = tail.then(
-        () => run(sql, params),
-        () => run(sql, params),
-      );
+    all<T>(query: SQL | (() => SQL)): Promise<T[]> {
+      // 文は、前の読み取りが終わってから作る（関数なら、流す直前に呼ぶ）
+      const start = () => {
+        const { sql, params } = dialect.sqlToQuery(typeof query === "function" ? query() : query);
+        return run(sql, params);
+      };
+      const result = tail.then(start, start);
       tail = result.catch(() => undefined);
       return result as Promise<T[]>;
     },

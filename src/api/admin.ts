@@ -16,9 +16,11 @@ import {
 import { HEALTH_STATES, JOB_RUN_RESULTS, type User } from "../db/schema";
 import { readStorageUsage } from "../db/storage";
 import {
+  countJobQueue,
   decodeJobRunCursor,
   encodeJobRunCursor,
   type FeedActivity,
+  type JobQueueTypeCounts,
   listJobRuns,
   listSystemSamples,
   readLastSampleAt,
@@ -26,9 +28,9 @@ import {
 } from "../db/system-status";
 import type { AuthConfig, Platform } from "../platform";
 import { FIXED_VALUES } from "../platform/config-values";
-import { collectHeavyStatus, type HeavyStatus } from "../system-status/collect";
+import { collectReusedStatus, type ReusedStatus } from "../system-status/collect";
 import { type CurrentHealth, currentHealth } from "../system-status/current-health";
-import { judgeHealth } from "../system-status/health";
+import { jobQueueDelayMetric, judgeHealth } from "../system-status/health";
 import { describeHealth } from "../system-status/health-words";
 import type { AuthVariables } from "./auth";
 import { defaultHook } from "./hook";
@@ -52,6 +54,9 @@ function requireAdmin(platform: Platform): MiddlewareHandler<{ Variables: AuthVa
 
 /** 重い読み取りで集めた値を使い回す長さ（決定の 6） */
 export const STATUS_CACHE_MS = FIXED_VALUES.systemStatusReuseSeconds.value * 1000;
+
+/** ジョブの表の数を使い回す長さ。重い読み取りのスレッドで読み始めた時刻から数える（決定の 6） */
+export const JOB_QUEUE_CACHE_MS = FIXED_VALUES.jobQueueCountsReuseSeconds.value * 1000;
 
 /** 実行の記録の一覧で、1 回に返す行の数の既定と上限 */
 export const JOB_RUN_PAGE_DEFAULT = 50;
@@ -300,7 +305,7 @@ const statusRoute = createRoute({
   path: "/admin/status",
   summary: "裏の仕事の今の状態（管理者だけ）",
   description:
-    "裏の仕組みの積み残し、ジョブの表の種類ごとの数（行のない種類は返さない）、今動いている仕事、保存容量、プロセスのメモリ、健全性の指標ごとの今の判定。重い読み取りで集める値（積み残し、ジョブの表の数、DB ファイルの大きさ）は、集め終えてから 15 秒使い回し、collectedAt に数え始めた時刻を返す。今動いている仕事、保存容量の使用量と上限、メモリは求めのたびに読む。",
+    "裏の仕組みの積み残し、ジョブの表の種類ごとの数（行のない種類は返さない）、今動いている仕事、保存容量、プロセスのメモリ、健全性の指標ごとの今の判定。重い読み取りで集める値のうち、積み残し、DB ファイルの大きさ、実行の記録の数、記事とフィードの数は、集め終えてから 15 秒使い回し、collectedAt に数え始めた時刻を返す。ジョブの表の数は、読み始めてから 1 秒だけ使い回し（ジョブの表が変わったあとは、変わる前に読み始めた値を使わない）、jobQueueCollectedAt に読み始めた時刻を返す。今動いている仕事、保存容量の使用量と上限、メモリは求めのたびに読む。変わったことは GET /api/v1/admin/status/updates の WebSocket で知らせる（docs/decisions/system-status.md の 6、15）。",
   responses: {
     200: {
       description: "今の状態",
@@ -310,6 +315,10 @@ const statusRoute = createRoute({
             collectedAt: dateTime,
             backlogs: z.array(BacklogSchema),
             jobQueue: z.array(JobQueueTypeSchema),
+            jobQueueCollectedAt: dateTime.openapi({
+              description:
+                "jobQueue を重い読み取りのスレッドで読み始めた時刻。健全性の指標 job-queue-delay は、この時刻で判定する",
+            }),
             gaveUpRuns: z.array(GaveUpRunsSchema).openapi({
               description:
                 "直近 60 分に終えた実行の記録のうち、結果が gave_up のものの種類ごとの数（数が 0 の種類は載せない）。健全性の指標 job-gave-up と job-lease-expired の材料",
@@ -345,7 +354,7 @@ const statusRoute = createRoute({
             }),
             health: z.array(CurrentHealthSchema).openapi({
               description:
-                "健全性の指標ごとの今の判定（docs/decisions/system-status.md の 6）。すべての指標を、ok と unknown を含めて、決定の 12 の順に返す。external-service は最後に取った標本の判定、sampling-stall は見張りの最後の判定、ほかはこの応答の値で求めのたびに判定したもの（重い読み取りの値は 15 秒使い回すが、判定は使い回さない）。全体の結論は返さない",
+                "健全性の指標ごとの今の判定（docs/decisions/system-status.md の 6）。すべての指標を、ok と unknown を含めて、決定の 12 の順に返す。external-service は最後に取った標本の判定、sampling-stall は見張りの最後の判定、ほかはこの応答の値で求めのたびに判定したもの（重い読み取りの値は 15 秒、ジョブの表の数は 1 秒使い回すが、判定は使い回さない）。job-queue-delay の判定した時刻は jobQueueCollectedAt、ほかの求めのたびに判定する指標は collectedAt。全体の結論は返さない",
             }),
           }),
         },
@@ -596,10 +605,10 @@ const healthEventsRoute = createRoute({
  */
 const statusCaches = new WeakMap<
   Platform,
-  { value: Promise<HeavyStatus>; settledAt: number | null }
+  { value: Promise<ReusedStatus>; settledAt: number | null }
 >();
 
-function collectStatus(platform: Platform): Promise<HeavyStatus> {
+function collectStatus(platform: Platform): Promise<ReusedStatus> {
   const cached = statusCaches.get(platform);
   if (
     cached !== undefined &&
@@ -607,8 +616,8 @@ function collectStatus(platform: Platform): Promise<HeavyStatus> {
   ) {
     return cached.value;
   }
-  const entry: { value: Promise<HeavyStatus>; settledAt: number | null } = {
-    value: collectHeavyStatus(platform).then((status) => {
+  const entry: { value: Promise<ReusedStatus>; settledAt: number | null } = {
+    value: collectReusedStatus(platform).then((status) => {
       entry.settledAt = platform.now().getTime();
       return status;
     }),
@@ -622,13 +631,57 @@ function collectStatus(platform: Platform): Promise<HeavyStatus> {
   return entry.value;
 }
 
+interface JobQueueEntry {
+  /** 読み取りを積んだときの、ジョブの表が変わった回数 */
+  revision: number;
+  value: Promise<{ at: Date; counts: JobQueueTypeCounts[] }>;
+  /** 重い読み取りのスレッドで読み始めた時刻。読み終えるまでは null */
+  startedAt: number | null;
+}
+
+/**
+ * ジョブの表の数の使い回し（決定の 6、15）。使い回すのは、ジョブの表が最後に変わったあとに積んだ読み取りの値
+ * だけで、読み終えたものは読み始めてから 1 秒未満のときだけ使う。読み終えていなければ、経った長さによらず
+ * それにまとめる。ジョブの表が変わったら、変わる前に積んだ読み取りは（読み終えたあとも）使わない
+ */
+const jobQueueCaches = new WeakMap<Platform, JobQueueEntry>();
+
+function readJobQueue(platform: Platform): Promise<{ at: Date; counts: JobQueueTypeCounts[] }> {
+  const revision = platform.jobs.revision();
+  const cached = jobQueueCaches.get(platform);
+  if (
+    cached !== undefined &&
+    cached.revision === revision &&
+    (cached.startedAt === null || platform.now().getTime() - cached.startedAt < JOB_QUEUE_CACHE_MS)
+  ) {
+    return cached.value;
+  }
+  const entry: JobQueueEntry = {
+    revision,
+    value: countJobQueue(platform.heavyRead, () => platform.now()).then((result) => {
+      entry.startedAt = result.at.getTime();
+      return result;
+    }),
+    startedAt: null,
+  };
+  jobQueueCaches.set(platform, entry);
+  // 失敗したものは使い回さない
+  entry.value.catch(() => {
+    if (jobQueueCaches.get(platform) === entry) jobQueueCaches.delete(platform);
+  });
+  return entry.value;
+}
+
 export function adminApi(platform: Platform) {
   const app = new OpenAPIHono<{ Variables: AuthVariables }>({ defaultHook });
   app.use("/admin/*", requireAdmin(platform));
   return app
     .openapi(statusRoute, async (c) => {
-      const { at, backlogs, jobQueue, databaseBytes, gaveUpRuns, feedActivity } =
-        await collectStatus(platform);
+      const [{ at, backlogs, databaseBytes, gaveUpRuns, feedActivity }, queue] = await Promise.all([
+        collectStatus(platform),
+        readJobQueue(platform),
+      ]);
+      const jobQueue = queue.counts;
       const usage = await readStorageUsage(platform.db);
       const memory = platform.memory();
       const externalCalls = platform.externalCalls.snapshot();
@@ -637,21 +690,32 @@ export function adminApi(platform: Platform) {
         limitBytes: usage.limitBytes,
         measured: usage.unmeasured === 0,
       };
-      // 求めのたびに判定する指標を、この応答の値で判定する（決定の 6）。ほかの指標は、標本と見張りの最後の判定
-      const judgements = judgeHealth(
-        platform.health.metrics.filter((metric) => metric.currentJudgement === "on_request"),
-        {
-          at,
-          backlogs,
-          jobQueue,
-          gaveUpRuns,
-          feedActivity,
-          externalCalls,
-          storage,
-          rssBytes: memory.rssBytes,
-          configValues: platform.configValues,
-        },
+      // 求めのたびに判定する指標を、この応答の値で判定する（決定の 6）。ほかの指標は、標本と見張りの最後の判定。
+      // job-queue-delay は、ジョブの表の数を読み始めた時刻で判定する
+      const input = {
+        at,
+        backlogs,
+        jobQueue,
+        gaveUpRuns,
+        feedActivity,
+        externalCalls,
+        storage,
+        rssBytes: memory.rssBytes,
+        configValues: platform.configValues,
+      };
+      const onRequest = platform.health.metrics.filter(
+        (metric) => metric.currentJudgement === "on_request",
       );
+      const judgements = [
+        ...judgeHealth(
+          onRequest.filter((metric) => metric.name !== jobQueueDelayMetric.name),
+          input,
+        ),
+        ...judgeHealth(
+          onRequest.filter((metric) => metric.name === jobQueueDelayMetric.name),
+          { ...input, at: queue.at },
+        ),
+      ];
       return c.json(
         {
           collectedAt: at.toISOString(),
@@ -665,6 +729,7 @@ export function adminApi(platform: Platform) {
             oldestUnclaimedDueAt: row.oldestUnclaimedDueAt?.toISOString() ?? null,
             oldestRunnableDueAt: row.oldestRunnableDueAt?.toISOString() ?? null,
           })),
+          jobQueueCollectedAt: queue.at.toISOString(),
           gaveUpRuns,
           feedActivity: feedActivityToResponse(feedActivity),
           externalCalls,
@@ -677,7 +742,11 @@ export function adminApi(platform: Platform) {
           memory,
           // 主キーの最大を引くだけで軽いので、主の接続で読む
           lastSampleAt: (await readLastSampleAt(platform.db))?.toISOString() ?? null,
-          health: currentHealth(platform.health, { judgements, at }).map(currentHealthToResponse),
+          health: currentHealth(platform.health, {
+            judgements,
+            at,
+            atOf: { [jobQueueDelayMetric.name]: queue.at },
+          }).map(currentHealthToResponse),
         },
         200,
       );
