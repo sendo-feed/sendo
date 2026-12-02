@@ -195,9 +195,7 @@ async function readMatchedUrls(
   let spentMs = 0;
   for (let next = files.next(); next !== undefined; next = files.next()) {
     const remaining = FETCH_BUDGET_MS - spentMs;
-    if (remaining <= 0) {
-      throw new PageFeedFetchError("timeout", "reading the sitemap took more than its time limit");
-    }
+    if (remaining <= 0) throw timeLimitReached();
     let turnAt: number | null = null;
     // Rust で読む段と数える段は、取得の仕事どうしで同時に 1 本だけ（readingTurn）。数え終えるまで持つ。順番を待つ
     // 間は、取ったバイト列（伸ばしたあと 10MB まで）を、待っている仕事がそれぞれ持つ
@@ -209,7 +207,18 @@ async function readMatchedUrls(
           pageFeed: {
             ...platform.pageFeed,
             readSitemap: async (input) => {
-              release = await readingTurn.acquire();
+              // 順番を待つ間にも残りの時間を当てる。残りがなくなるか、10 分の打ち切りが来たら、待つのをやめる
+              const elapsed = turnAt === null ? 0 : platform.now().getTime() - turnAt;
+              const signal = AbortSignal.any([
+                cutoff,
+                AbortSignal.timeout(Math.max(0, remaining - elapsed)),
+              ]);
+              try {
+                release = await readingTurn.acquire(signal);
+              } catch (error) {
+                if (signal.aborted) throw new ReadingTurnTimeout();
+                throw error;
+              }
               return platform.pageFeed.readSitemap(input);
             },
           },
@@ -226,12 +235,27 @@ async function readMatchedUrls(
         },
       );
       if (turnAt !== null) spentMs += Math.max(0, platform.now().getTime() - turnAt);
+      // 読み終えた時点で 2 分を超えていれば、その回は使わない（最後のファイルでも。ちょうど 2 分は使う）
+      if (spentMs > FETCH_BUDGET_MS) throw timeLimitReached();
       countFile(files, next, result, matched, prefixes);
+    } catch (error) {
+      if (error instanceof ReadingTurnTimeout) throw timeLimitReached();
+      throw error;
     } finally {
       release?.();
     }
   }
   return matched;
+}
+
+/** 取りにいく時間の合計（2 分）か、順番待ちを含めた打ち切り（10 分）に届いた */
+function timeLimitReached(): PageFeedFetchError {
+  return new PageFeedFetchError("timeout", "reading the sitemap took more than its time limit");
+}
+
+/** Rust で読む段の順番を待つ間に、残りの時間か打ち切りが来た */
+class ReadingTurnTimeout extends Error {
+  override readonly name = "ReadingTurnTimeout";
 }
 
 /**
@@ -289,17 +313,45 @@ function countFile(
  * プレビューは別の門（feeds/preview.ts。待たずに preview_busy）を使い、取得の仕事に待たされない
  */
 class Turn {
-  #tail: Promise<void> = Promise.resolve();
+  #busy = false;
+  readonly #waiters: (() => void)[] = [];
 
-  /** 順番が来たら、離す関数を返す */
-  acquire(): Promise<() => void> {
-    let release!: () => void;
-    const released = new Promise<void>((resolve) => {
-      release = resolve;
+  /**
+   * 順番が来たら、離す関数を返す。signal が中断されたら、待つのをやめて列から外れ、signal.reason を投げる（順番は
+   * 受け取らない）
+   */
+  acquire(signal?: AbortSignal): Promise<() => void> {
+    signal?.throwIfAborted();
+    if (!this.#busy) {
+      this.#busy = true;
+      return Promise.resolve(this.#releaser());
+    }
+    return new Promise((resolve, reject) => {
+      const onAbort = () => {
+        const index = this.#waiters.indexOf(waiter);
+        if (index === -1) return;
+        this.#waiters.splice(index, 1);
+        reject(signal?.reason);
+      };
+      const waiter = () => {
+        signal?.removeEventListener("abort", onAbort);
+        resolve(this.#releaser());
+      };
+      this.#waiters.push(waiter);
+      signal?.addEventListener("abort", onAbort, { once: true });
     });
-    const turn = this.#tail.then(() => release);
-    this.#tail = this.#tail.then(() => released);
-    return turn;
+  }
+
+  /** 1 回だけ働く、離す関数。待っている次の仕事に順番を渡し、いなければ空ける */
+  #releaser(): () => void {
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      const next = this.#waiters.shift();
+      if (next) next();
+      else this.#busy = false;
+    };
   }
 }
 

@@ -229,7 +229,8 @@ export type SitemapPending = { url: string; depth: number };
  * - 最初に読むファイル（`Sitemap:` の行の 5 件まで、なければ `/sitemap.xml`）を先に並べ、目次の子はそのあとに並べる
  * - 最初に読むファイルのうち目次だったものは数えない。目次でなかったもの（読んで分かる）と、目次の子（中身によらず、
  *   並べたときに数える）を、URL の重なりを除いて数え、20 個を超えたら上限を超えたとする
- * - 目次は 1 段だけたどる。目次の子がまた目次なら、上限を超えたとする
+ * - 目次は 1 段だけたどる。目次の子がまた目次なら、上限を超えたとする。最初に読むファイルがほかの目次の子に
+ *   挙げられたときも子とみなし、目次なら上限を超えたとする（取りにいくのは 1 回だけ）
  * - 目次が別のホストを指す子は、読めなかったものとする（並べない）
  */
 export class SitemapFiles {
@@ -238,6 +239,13 @@ export class SitemapFiles {
   readonly #known: Set<string>;
   /** 数えたファイル */
   readonly #counted = new Set<string>();
+  /**
+   * 目次の子として挙げられたファイル。最初に読むファイルが子として挙げられても、取りにいくのは 1 回だけにするが、
+   * 子として数え、目次なら上限を超えたとする（並べたかどうかとは別に持つ）
+   */
+  readonly #children = new Set<string>();
+  /** 目次として読んだ、最初に読むファイル */
+  readonly #indexes = new Set<string>();
   /** 一覧のページのホスト（比べる形） */
   readonly #site: string;
 
@@ -270,7 +278,9 @@ export class SitemapFiles {
       if (pending.depth === 0) this.#counted.add(pending.url);
       return this.#counted.size > MAX_COUNTED_FILES ? "too_large" : "ok";
     }
-    if (pending.depth >= INDEX_DEPTH) return "too_large";
+    // 目次の子がまた目次なら、1 段を超える。最初に読むファイルでも、ほかの目次の子に挙げられていれば子とみなす
+    if (pending.depth >= INDEX_DEPTH || this.#children.has(pending.url)) return "too_large";
+    this.#indexes.add(pending.url);
     let otherHost = false;
     for (const child of file.sitemaps) {
       const url = sameSiteUrl(child, this.#site);
@@ -278,11 +288,15 @@ export class SitemapFiles {
         otherHost = true;
         continue;
       }
-      if (this.#known.has(url)) continue;
-      this.#known.add(url);
+      // すでに目次として読んだ最初に読むファイル（自分自身を含む）が子に挙げられた
+      if (this.#indexes.has(url)) return "too_large";
+      this.#children.add(url);
+      // 子は中身によらず数える。最初に読むファイルと重なる子も数えるが、取りにいくのは 1 回だけ
       this.#counted.add(url);
       // 上限を超えたら、残りの子は並べない（目次は 5 万件まで子を並べられる）
       if (this.#counted.size > MAX_COUNTED_FILES) return "too_large";
+      if (this.#known.has(url)) continue;
+      this.#known.add(url);
       this.#queue.push({ url, depth: pending.depth + 1 });
     }
     return otherHost ? "other_host" : "ok";

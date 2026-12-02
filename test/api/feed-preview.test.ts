@@ -579,6 +579,71 @@ describe("GET /api/v1/feeds/preview（サイトマップ）", () => {
   );
 
   it(
+    "robots.txt が目次 A と目次 B を挙げ、A が B を子に挙げると、B を目次の中の目次として 422（sitemap_too_large）を返す",
+    async () => {
+      const host = `${crypto.randomUUID()}.example.com`;
+      const origin = `https://${host}`;
+      const robots = `User-agent: *\nAllow: /\nSitemap: ${origin}/index-a.xml\nSitemap: ${origin}/index-b.xml\n`;
+      const fetched = fakeFetch((url) => {
+        if (url.pathname === "/robots.txt") return new Response(robots);
+        if (url.hostname !== host) return new Response("not found", { status: 404 });
+        if (url.pathname === "/news") return scriptPage();
+        if (url.pathname === "/index-a.xml") {
+          return xmlResponse(sitemapIndex([`${origin}/index-b.xml`, `${origin}/child-1.xml`]));
+        }
+        if (url.pathname === "/index-b.xml") {
+          return xmlResponse(sitemapIndex([`${origin}/child-2.xml`]));
+        }
+        return xmlResponse(urlset(pages(origin, "/inside/", 2)));
+      });
+      const { platform } = createTestPlatform({ fetch: fetched.fetch, pageFeed });
+
+      const res = await preview(platform, `${origin}/news`);
+
+      expect(res.status).toBe(422);
+      expect(await res.json()).toMatchObject({ error: { code: "sitemap_too_large" } });
+      expect(paths(fetched.calls)).not.toContain("/child-2.xml");
+    },
+    SLOW,
+  );
+
+  it(
+    "目次 A が、最初に読む urlset B を子に挙げても、B は重ねて読まない",
+    async () => {
+      const host = `${crypto.randomUUID()}.example.com`;
+      const origin = `https://${host}`;
+      const robots = `User-agent: *\nAllow: /\nSitemap: ${origin}/index-a.xml\nSitemap: ${origin}/posts-b.xml\n`;
+      const fetched = fakeFetch((url) => {
+        if (url.pathname === "/robots.txt") return new Response(robots);
+        if (url.hostname !== host) return new Response("not found", { status: 404 });
+        if (url.pathname === "/news") return scriptPage();
+        if (url.pathname === "/index-a.xml") {
+          return xmlResponse(sitemapIndex([`${origin}/posts-b.xml`, `${origin}/child-1.xml`]));
+        }
+        if (url.pathname === "/posts-b.xml") return xmlResponse(urlset(pages(origin, "/b/", 2)));
+        return xmlResponse(urlset(pages(origin, "/c/", 1)));
+      });
+      const { platform } = createTestPlatform({ fetch: fetched.fetch, pageFeed });
+
+      const res = await preview(platform, `${origin}/news`);
+
+      expect(res.status).toBe(200);
+      expect(await res.json()).toMatchObject({
+        page: {
+          sitemap: {
+            groups: [
+              { prefix: "/b/", count: 2 },
+              { prefix: "/c/", count: 1 },
+            ],
+          },
+        },
+      });
+      expect(paths(fetched.calls).filter((path) => path === "/posts-b.xml")).toHaveLength(1);
+    },
+    SLOW,
+  );
+
+  it(
     "最初に読む目次でないファイル 1 個と目次の子 19 個（合わせて 20 個）は、候補を返す",
     async () => {
       const host = `${crypto.randomUUID()}.example.com`;

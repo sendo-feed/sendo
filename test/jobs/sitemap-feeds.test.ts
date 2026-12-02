@@ -1324,3 +1324,171 @@ describe("サイトマップを読む段の順番（メモリ）", () => {
     await running;
   });
 });
+
+/**
+ * サイトマップを読む Rust の段を、テストが離すまで止める読み取り。止まっている間、取得の仕事は読む段の順番を持つ
+ */
+function blockingReader() {
+  let unblock!: () => void;
+  const blocked = new Promise<void>((resolve) => {
+    unblock = resolve;
+  });
+  const state = { reading: false };
+  const reader: PageFeedReader = {
+    ...pageFeed,
+    async readSitemap(input) {
+      state.reading = true;
+      await blocked;
+      return pageFeed.readSitemap(input);
+    },
+  };
+  return { reader, state, unblock };
+}
+
+describe("読む段の順番待ちと 2 分（docs/decisions/page-feed-sitemaps.md の 4）", () => {
+  it.each([
+    ["ちょうど 2 分なら、読み終えた結果を使う", 2 * MINUTE, null],
+    ["2 分を 1 秒超えたら、timeout にして何も変えない", 2 * MINUTE + SECOND, "timeout"],
+  ])("最後のファイルの読む段の順番を待つ間に時間がたった：%s", async (_, wait, code) => {
+    const user = await createUser();
+    const busy = createWorld();
+    busy.urlset("/sitemap.xml", entries(urls(busy.origin, "/inside/", 2)));
+    const busyFeedId = await subscribed(busy, user.token);
+    const world = createWorld();
+    world.urlset("/sitemap.xml", entries(urls(world.origin, "/inside/", 2)));
+    const feedId = await subscribed(world, user.token);
+    // ほかの取得の仕事が、読む段の順番を持ったまま止まる
+    const blocking = blockingReader();
+    busy.platform.pageFeed = blocking.reader;
+    const holding = fetchOnce(busy, busyFeedId);
+    await vi.waitFor(() => expect(blocking.state.reading).toBe(true));
+    world.advance(HOUR);
+    const fetchesBefore = world.fetched.filter((path) => path === "/sitemap.xml").length;
+
+    const running = runJob(world.platform, { type: "fetch-feed", feedId });
+    // サイトマップを取り終え、読む段の順番を待っている間に時間がたつ
+    await vi.waitFor(() =>
+      expect(world.fetched.filter((path) => path === "/sitemap.xml").length).toBe(
+        fetchesBefore + 1,
+      ),
+    );
+    await settle();
+    world.advance(wait);
+    blocking.unblock();
+    await running;
+    await holding;
+
+    expect(await feedRow(feedId)).toMatchObject({ last_error_code: code });
+    expect(await seenCount(feedId)).toBe(code === null ? 2 : 0);
+    expect((await feedRow(feedId)).sitemap_baseline_at === null).toBe(code !== null);
+  });
+
+  it("読む段の順番を待つ間に残りの時間がなくなったら、待つのをやめて timeout にし、Rust で読まずに何も変えない", async () => {
+    const user = await createUser();
+    const busy = createWorld();
+    busy.urlset("/sitemap.xml", entries(urls(busy.origin, "/inside/", 2)));
+    const busyFeedId = await subscribed(busy, user.token);
+    let reads = 0;
+    const world = createWorld({
+      pageFeed: {
+        ...pageFeed,
+        readSitemap(input) {
+          reads += 1;
+          return pageFeed.readSitemap(input);
+        },
+      },
+    });
+    world.urlset("/sitemap.xml", entries(urls(world.origin, "/inside/", 2)));
+    const feedId = await subscribed(world, user.token);
+    const blocking = blockingReader();
+    busy.platform.pageFeed = blocking.reader;
+    const holding = fetchOnce(busy, busyFeedId);
+    await vi.waitFor(() => expect(blocking.state.reading).toBe(true));
+    // 順番待ちに当てる残りの時間（取りにいった時間が 0 なので 2 分）を、テストが中断できる合図に差し替える
+    const left = new AbortController();
+    const timeout = AbortSignal.timeout.bind(AbortSignal);
+    const spy = vi
+      .spyOn(AbortSignal, "timeout")
+      .mockImplementation((ms) => (ms === 2 * MINUTE ? left.signal : timeout(ms)));
+    world.advance(HOUR);
+    const readsBefore = reads;
+    const fetchesBefore = world.fetched.filter((path) => path === "/sitemap.xml").length;
+
+    const running = runJob(world.platform, { type: "fetch-feed", feedId });
+    await vi.waitFor(() =>
+      expect(world.fetched.filter((path) => path === "/sitemap.xml").length).toBe(
+        fetchesBefore + 1,
+      ),
+    );
+    await settle();
+    left.abort(new DOMException("time limit", "TimeoutError"));
+    await running;
+    blocking.unblock();
+    await holding;
+
+    expect(reads).toBe(readsBefore);
+    expect(await feedRow(feedId)).toMatchObject({
+      last_error_code: "timeout",
+      sitemap_baseline_at: null,
+    });
+    expect(await seenCount(feedId)).toBe(0);
+    // 待つのをやめた仕事は、順番の列に残らない（ほかの取得の仕事はふつうに進む）
+    expect((await feedRow(busyFeedId)).sitemap_baseline_at).not.toBeNull();
+    spy.mockRestore();
+    await fetchOnce(world, feedId);
+    expect((await feedRow(feedId)).sitemap_baseline_at).not.toBeNull();
+  });
+});
+
+describe("最初に読むファイルが目次の子にもなる形（docs/decisions/page-feed-sitemaps.md の 2、4）", () => {
+  it("robots.txt が目次 A と目次 B を挙げ、A が B を子に挙げると、取得で sitemap_too_large にし、B の先は読まない", async () => {
+    const world = createWorld();
+    world.site.sitemaps = [`${world.origin}/index-a.xml`, `${world.origin}/index-b.xml`];
+    world.index("/index-a.xml", [`${world.origin}/child-1.xml`]);
+    world.index("/index-b.xml", [`${world.origin}/child-2.xml`]);
+    world.urlset("/child-1.xml", entries(urls(world.origin, "/inside/", 2)));
+    world.urlset("/child-2.xml", entries(urls(world.origin, "/inside/", 2, 10)));
+    const user = await createUser();
+    const feedId = await subscribed(world, user.token);
+    // 購読したあとで、A が B を子に挙げる
+    world.index("/index-a.xml", [`${world.origin}/child-1.xml`, `${world.origin}/index-b.xml`]);
+    const child2Before = world.fetched.filter((path) => path === "/child-2.xml").length;
+
+    await fetchOnce(world, feedId);
+
+    expect(await feedRow(feedId)).toMatchObject({
+      last_error_code: "sitemap_too_large",
+      sitemap_baseline_at: null,
+    });
+    expect(await seenCount(feedId)).toBe(0);
+    expect(world.fetched.filter((path) => path === "/child-2.xml")).toHaveLength(child2Before);
+  });
+
+  it("目次 A が、最初に読む urlset B を子に挙げると、B を子として 20 個に数え、重ねて読まない（21 個なら sitemap_too_large）", async () => {
+    const world = createWorld();
+    world.site.sitemaps = [`${world.origin}/index-a.xml`, `${world.origin}/posts-b.xml`];
+    const children = (count: number) =>
+      Array.from({ length: count }, (_, i) => `${world.origin}/child-${i + 1}.xml`);
+    for (let i = 1; i <= 20; i++) {
+      world.urlset(`/child-${i}.xml`, entries(urls(world.origin, "/inside/", 1, i)));
+    }
+    world.urlset("/posts-b.xml", entries(urls(world.origin, "/inside/", 1, 100)));
+    // 子 19 個と B で 20 個
+    world.index("/index-a.xml", [...children(19), `${world.origin}/posts-b.xml`]);
+    const user = await createUser();
+    const feedId = await subscribed(world, user.token);
+    const bBefore = world.fetched.filter((path) => path === "/posts-b.xml").length;
+
+    await fetchOnce(world, feedId);
+
+    expect(await feedRow(feedId)).toMatchObject({ last_error_code: null });
+    expect(await seenCount(feedId)).toBe(20);
+    expect(world.fetched.filter((path) => path === "/posts-b.xml")).toHaveLength(bBefore + 1);
+
+    // 子 20 個と B で 21 個
+    world.index("/index-a.xml", [...children(20), `${world.origin}/posts-b.xml`]);
+    await fetchOnce(world, feedId);
+
+    expect(await feedRow(feedId)).toMatchObject({ last_error_code: "sitemap_too_large" });
+  });
+});
