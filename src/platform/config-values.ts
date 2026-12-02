@@ -240,6 +240,33 @@ export const CONFIG_VALUES = {
       "取り込んで 1 日以内に解析を待つ記事は、ふつう数十件で、1,000 件なら区切り 1 回で拾い終わる",
     whenToChange: "1 日に取り込む記事が数万件で、拾い直しが追いつかないときは増やす",
   },
+  pageArticleRepickPerScheduleCount: {
+    env: "PAGE_ARTICLE_REPICK_PER_SCHEDULE_COUNT",
+    default: 200,
+    min: 1,
+    max: 2000,
+    unit: "count",
+    decision: { file: "page-feeds.md", item: "5" },
+    summary:
+      "記事の一覧のページで見つけた URL のうち、次に試す時刻を過ぎたものがあるフィードを、1 回の裏の区切りで拾い直して仕事を積む数",
+    reason:
+      "見つけたときに仕事を積むので、拾い直すのは積めなかった仕事とやり直しだけ。数人で使う規模なら、1 回の区切りで拾い終わる",
+    whenToChange: "一覧のページのフィードを数百購読し、拾い直しが区切りを越えて残るときは増やす",
+  },
+  pageFeedNewPerFetchCount: {
+    env: "PAGE_FEED_NEW_PER_FETCH_COUNT",
+    default: 50,
+    min: 1,
+    max: 200,
+    unit: "count",
+    decision: { file: "page-feed-discovery.md", item: "5" },
+    summary:
+      "記事の一覧のページを 1 回読んだときに、待ちの行に入れる新しい URL の数。超えた分は次の取得で入れる",
+    reason:
+      "調べた一覧のページは 7〜42 件で、50 件なら購読したときの一覧をふつうは一度に入れられる。待ちの行は、フィードごとの仕事が 10 件ずつ進める",
+    whenToChange:
+      "一度に多くの記事を出す一覧のページで、新しい記事が次の取得まで待たされるときは増やす",
+  },
   searchIndexPerJobCount: {
     env: "SEARCH_INDEX_PER_JOB_COUNT",
     default: 10,
@@ -403,6 +430,20 @@ export const CONFIG_VALUES = {
       "待ちが 1 回に拾える数以下で、止まらずに動いていれば待ちが超えない長さに、余裕を足した。本文の大きさは取得の仕事ごとに測るので、数十のフィードを購読していれば、1 時間進まないことはない",
     whenToChange:
       "正常に動いているのに delayed が出続けるとき（購読が少なく取得がまばらなときなど）は延ばす。止まったことに早く気づきたいときは縮める",
+  },
+  pageArticleBacklogDelayMinutes: {
+    env: "PAGE_ARTICLE_BACKLOG_DELAY_MINUTES",
+    default: 30,
+    min: 5,
+    max: 10080,
+    unit: "minutes",
+    decision: { file: "system-status.md", item: "2" },
+    summary:
+      "積み残し（page-article。記事の一覧のページで見つけた URL を記事にすること）を遅れとみなす長さ。待った長さ（いちばん古い次に試す時刻から測る）がこれを超えたら delayed",
+    reason:
+      "待ちが 1 回に拾える数以下で、止まらずに動いていれば待ちが超えない長さに、余裕を足した。次に試す時刻を過ぎた行は、見つけたときの仕事か裏の区切り（既定で 10 分）で拾う。フィードごとの仕事が 1 件ずつ取るので、一覧の数十件を取り終えるのに数分かかる。裏の区切りの 2 倍に、その分の余裕を足した",
+    whenToChange:
+      "正常に動いているのに delayed が出続けるとき（遅いサーバーなど）は延ばす。BACKGROUND_INTERVAL_MINUTES を延ばしたら、延ばした分だけ合わせて延ばす。遅れに早く気づきたいときは縮める（拾う間隔より短くすると、正常でも delayed が出る）",
   },
   healthAlertSamplesCount: {
     env: "HEALTH_ALERT_SAMPLES_COUNT",
@@ -667,7 +708,8 @@ export type FixedValueUnit =
  * 値を変えるときは、もとの決定を先に直し、それを実装する PR でここを直す
  */
 export interface FixedValueDefinition {
-  readonly value: number;
+  /** 値。段階ごとに違う値（やり直しの間隔など）は、段階の順に並べる */
+  readonly value: number | readonly number[];
   readonly unit: FixedValueUnit;
   /** もとの決定（docs/decisions/ からの相対のファイルと、項の番号） */
   readonly decision: { readonly file: string; readonly item: string };
@@ -1435,6 +1477,54 @@ export const FIXED_VALUES = {
     value: 500,
     unit: "chars",
     decision: { file: "page-feeds.md", item: "1" },
+  },
+  /** 諦めた待ちの行を残す日数（docs/decisions/page-feeds.md の 1） */
+  pageArticleGiveUpRetentionDays: {
+    value: 30,
+    unit: "days",
+    decision: { file: "page-feeds.md", item: "1" },
+  },
+  /** 見つけた時刻からこの長さ以上あとの公開日時は受けない（page-feeds.md の 3） */
+  pageArticleFutureToleranceDays: {
+    value: 1,
+    unit: "days",
+    decision: { file: "page-feeds.md", item: "3" },
+  },
+  /** 一時的な失敗の 1 回目から 4 回目のあとに、次に試すまでの長さ（page-feeds.md の 4） */
+  pageArticleRetryMinutes: {
+    value: [10, 60, 360, 1440],
+    unit: "minutes",
+    decision: { file: "page-feeds.md", item: "4" },
+  },
+  /** この回数の試みで一時的な失敗が続いたら諦める（page-feeds.md の 4） */
+  pageArticleMaxAttemptsCount: {
+    value: 5,
+    unit: "times",
+    decision: { file: "page-feeds.md", item: "4" },
+  },
+  /** 1 つのフィードの待ちの行（諦めた行を含む）の上限（page-feeds.md の 1） */
+  pageArticleCandidatesPerFeedCount: {
+    value: 1000,
+    unit: "count",
+    decision: { file: "page-feeds.md", item: "1" },
+  },
+  /** 待ちの行に入れる、見つけたままの URL の長さの上限。超える URL は入れない（page-feeds.md の 1） */
+  pageArticleUrlChars: {
+    value: 2048,
+    unit: "chars",
+    decision: { file: "page-feeds.md", item: "1" },
+  },
+  /** 待ちの行の 1 行の見積もり（retention.md の 2） */
+  pageArticleCandidateRowBytes: {
+    value: 256,
+    unit: "bytes",
+    decision: { file: "page-feeds.md", item: "1" },
+  },
+  /** 1 つの仕事が進める待ちの行（page-feeds.md の 5） */
+  pageArticlePerJobCount: {
+    value: 10,
+    unit: "count",
+    decision: { file: "page-feeds.md", item: "5" },
   },
   /** 1 つのページから読むカード */
   pageFeedCardsCount: {

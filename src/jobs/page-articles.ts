@@ -1,0 +1,377 @@
+import { findArticleByGuid, insertArticles } from "../db/articles";
+import { recordBacklogProgress } from "../db/backlogs";
+import { deliverNewArticles } from "../db/inbox";
+import {
+  deletePageArticleCandidate,
+  deleteUnsubscribedCandidate,
+  findPageArticleFeedsToRepick,
+  getPageArticleCandidate,
+  giveUpPageArticle,
+  nextPageArticleCandidate,
+  startPageArticleAttempt,
+  undoPageArticleAttempt,
+} from "../db/page-article-queue";
+import {
+  getPageContent,
+  recordExtractedPageContent,
+  recordFailedPageContent,
+} from "../db/page-contents";
+import type { PageArticleQueueRow } from "../db/schema";
+import { FetchPageError } from "../fetcher/fetch-page";
+import { GateTicket } from "../fetcher/host-gate";
+import { finishExtractedContent } from "../fetcher/page-content";
+import { MAX_SUMMARY_LENGTH, normalizeText } from "../fetcher/parse-feed";
+import { politeFetchPage } from "../fetcher/polite-fetch";
+import { loggableError } from "../lib/log-error";
+import type { ArticlePage, Platform } from "../platform";
+import { FIXED_VALUES } from "../platform/config-values";
+import { enqueueArticleAnalyses } from "./article-analyses";
+import { enqueueArticleLanguages } from "./article-languages";
+import { notifyBells } from "./bell-notifications";
+import { canStoreArticles, reportStorageFull } from "./storage";
+import { enqueueQueuedJudges } from "./tag-judging";
+import { enqueueDecideTranslations } from "./translations";
+
+/*
+ * 記事の一覧のページで見つけた URL を、記事のページを読んでから記事にする仕事（docs/decisions/page-feeds.md の
+ * 2〜7）。フィードごとに 1 つ（ジョブの表の一意の枠）で、そのフィードの進めてよい待ちの行を、次に試す時刻の古い
+ * 順に 1 件ずつ、1 つの仕事で 10 件まで進める。ページの側の失敗と諦めは、仕事としては成功にし、やり直しは行の
+ * 回数と次に試す時刻で行う。
+ */
+
+/** 1 つの仕事が進める待ちの行 */
+const PER_JOB = FIXED_VALUES.pageArticlePerJobCount.value;
+
+/** この回数の試みで一時的な失敗が続いたら諦める */
+const MAX_ATTEMPTS = FIXED_VALUES.pageArticleMaxAttemptsCount.value;
+
+/** 一時的な失敗の 1 回目から 4 回目のあとに、次に試すまでの長さ（ミリ秒）。5 回目の前も最後の長さにする */
+const RETRY_DELAYS_MS = FIXED_VALUES.pageArticleRetryMinutes.value.map(
+  (minutes) => minutes * 60_000,
+);
+
+/** 見つけた時刻からこの長さ以上あとの公開日時は、ないものとして扱う */
+const FUTURE_TOLERANCE_MS = FIXED_VALUES.pageArticleFutureToleranceDays.value * 24 * 60 * 60 * 1000;
+
+/** タイトルを切る長さ（ふつうのフィードと同じ） */
+const TITLE_CHARS = FIXED_VALUES.pageArticleTitleChars.value;
+
+/**
+ * そのフィードの記事のページの仕事を積む。枠に未着手の仕事があれば積まない（着手済みの仕事があっても積み、
+ * それが終わるまで取り出されない）。積めなくても呼んだ側は失敗にしない（裏の区切りの拾い直しが拾う）
+ */
+export async function enqueuePageArticles(
+  platform: Pick<Platform, "jobs">,
+  feedId: string,
+): Promise<void> {
+  try {
+    await platform.jobs.enqueue([{ type: "fetch-page-articles", feedId }], {
+      unlessWaiting: true,
+    });
+  } catch (error) {
+    console.warn("could not enqueue page articles; retrying at the next background slot", {
+      feedId,
+      error: loggableError(error),
+    });
+  }
+}
+
+/**
+ * 裏の区切りで、進めてよい待ちの行のあるフィードを PAGE_ARTICLE_REPICK_PER_SCHEDULE_COUNT まで拾い、仕事を積み
+ * 直す（決定の 5）。積めなかった仕事、やり直しの行、落ちた仕事の行はここで拾う
+ * @returns 拾ったフィードの数
+ */
+export async function enqueuePageArticleRepicks(
+  platform: Pick<Platform, "db" | "jobs" | "now" | "configValues">,
+): Promise<number> {
+  const feedIds = await findPageArticleFeedsToRepick(platform.db, {
+    now: platform.now(),
+    limit: platform.configValues.pageArticleRepickPerScheduleCount,
+  });
+  for (const feedId of feedIds) await enqueuePageArticles(platform, feedId);
+  return feedIds.length;
+}
+
+/** 1 件を進めた結果。storage は保存容量の空きを待って終えた（その仕事は残りを進めない） */
+type StepOutcome = "done" | "storage";
+
+/**
+ * フィードの待ちの行を、次に試す時刻の古い順に 1 件ずつ、10 件まで進める（決定の 5）。残りがあれば、続きの仕事を
+ * 積む。保存容量の空きを待って終えた件があれば、残りを進めず、続きの仕事も積まない（次の裏の区切りで拾う）
+ */
+export async function runPageArticles(platform: Platform, feedId: string): Promise<void> {
+  const done: string[] = [];
+  for (let step = 0; step < PER_JOB; step++) {
+    const row = await nextPageArticleCandidate(platform.db, {
+      feedId,
+      now: platform.now(),
+      except: done,
+    });
+    if (!row) return;
+    done.push(row.id);
+    if ((await advance(platform, row.id)) === "storage") return;
+  }
+  const rest = await nextPageArticleCandidate(platform.db, {
+    feedId,
+    now: platform.now(),
+    except: [],
+  });
+  if (rest) await enqueuePageArticles(platform, feedId);
+}
+
+/** 取りにいく前に増やした回数と、送る前の次に試す時刻（保存容量で断られたときに戻す） */
+type Attempt = { attempts: number; previousNextAttemptAt: Date };
+
+/** 記事にする中身 */
+type ArticleFields = {
+  title: string;
+  summary: string | null;
+  publishedAt: Date;
+  /** 公開時刻が分かるか（記事のページの日時を使ったときだけ） */
+  timeKnown: boolean;
+  /** 抜いてサニタイズした本文。抜けなければ null */
+  html: string | null;
+};
+
+/** 待ちの行を 1 件進める（決定の 5 の 1〜7） */
+async function advance(platform: Platform, id: string): Promise<StepOutcome> {
+  const { db } = platform;
+  // 1. 行がないか、諦めていれば何もしない
+  const row = await getPageArticleCandidate(db, id);
+  if (!row || row.givenUpAt !== null) return "done";
+  // 2. 購読している人がいなければ、行を消す
+  if (await deleteUnsubscribedCandidate(db, row.id)) {
+    await recordBacklogProgress(db, "page-article");
+    return "done";
+  }
+  // 3. 前の回が記事を入れたあとで落ちていれば、次に試す時刻によらず続きから進める
+  const existing = await findArticleByGuid(db, { feedId: row.feedId, guid: row.guid });
+  if (existing) return afterInsert(platform, row, existing.id, null);
+  // 4. 次に試す時刻が来ていなければ、何もしない
+  const now = platform.now();
+  if (row.nextAttemptAt.getTime() > now.getTime()) return "done";
+  // 5. 保存容量が上限に届いていれば、取りにいかず、回数に数えない
+  if (!(await canStoreArticles(platform))) return "storage";
+  // 6. 5 回目の途中で落ちた行は、取りにいかずに諦める。そうでなければ、取りにいく前に回数を進める
+  if (row.attempts >= MAX_ATTEMPTS) return giveUp(platform, row, null);
+  const attempts = row.attempts + 1;
+  const delay = RETRY_DELAYS_MS[Math.min(attempts, RETRY_DELAYS_MS.length) - 1] ?? 0;
+  const started = await startPageArticleAttempt(db, {
+    id: row.id,
+    attempts: row.attempts,
+    nextAttemptAt: new Date(now.getTime() + delay),
+  });
+  if (!started) return "done";
+  const attempt: Attempt = { attempts, previousNextAttemptAt: row.nextAttemptAt };
+
+  // 7. 記事のページを取り、本文とタイトル・公開日時・要約を一度に読む
+  const ticket = new GateTicket("background");
+  const detail = { feedId: row.feedId, candidateId: row.id };
+  let page: Awaited<ReturnType<typeof politeFetchPage>>;
+  try {
+    page = await politeFetchPage(platform, row.url, ticket);
+  } catch (error) {
+    if (!(error instanceof FetchPageError)) throw error;
+    const transient = isTransient(error);
+    console.warn("could not fetch the article page of a list page", {
+      ...detail,
+      code: error.code,
+      ...error.detail,
+      attempts,
+      transient,
+    });
+    // 一時的な失敗は、次に試す時刻（先に送った）まで待つ。5 回目と、確かな失敗は諦める
+    if (transient && attempts < MAX_ATTEMPTS) return "done";
+    return giveUp(platform, row, attempt);
+  }
+  let read: ArticlePage;
+  try {
+    read = await platform.pageContent.readArticlePage({
+      bytes: page.bytes,
+      contentType: page.contentType,
+      url: page.url,
+    });
+  } catch (error) {
+    console.error("could not read the article page", { ...detail, error: loggableError(error) });
+    read = { metadata: { title: null, publishedAt: null, description: null }, content: null };
+  }
+  // タイトルは一覧の見出し、og:title、<title> の順（決定の 2）。どれもなければ記事にしない
+  const title = normalizeText(row.title ?? read.metadata.title ?? undefined, TITLE_CHARS);
+  if (title === null) return giveUp(platform, row, attempt);
+  const html = await finishExtractedContent(platform, platform.pageContent, {
+    page,
+    extracted: read.content,
+    ticket,
+    detail,
+  });
+  // 公開日時は記事のページの日時、一覧の日付、見つけた時刻の順。印は記事のページの日時のときだけ（決定の 3）
+  const pageDate = usableDate(row, read.metadata.publishedAt);
+  return insertArticle(
+    platform,
+    row,
+    {
+      title,
+      summary: normalizeText(read.metadata.description ?? undefined, MAX_SUMMARY_LENGTH),
+      publishedAt: pageDate ?? listedOrFound(row),
+      timeKnown: pageDate !== null,
+      html,
+    },
+    attempt,
+  );
+}
+
+/**
+ * 諦める（決定の 4）。一覧の見出しがあれば、その見出しと一覧の日付（なければ見つけた時刻）で記事にし、本文は
+ * 抜けなかったと記録する。見出しがなければ、記事にせず諦めた時刻を書く
+ */
+async function giveUp(
+  platform: Platform,
+  row: PageArticleQueueRow,
+  attempt: Attempt | null,
+): Promise<StepOutcome> {
+  if (row.title === null) {
+    if (await giveUpPageArticle(platform.db, { id: row.id, now: platform.now() })) {
+      await recordBacklogProgress(platform.db, "page-article");
+    }
+    return "done";
+  }
+  return insertArticle(
+    platform,
+    row,
+    {
+      title: row.title,
+      summary: null,
+      publishedAt: listedOrFound(row),
+      timeKnown: false,
+      html: null,
+    },
+    attempt,
+  );
+}
+
+/**
+ * 記事の行を入れ、抜いた結果の行を書き、入口を通して待ちの行を消す（決定の 5 の 7）。記事の行が保存容量で
+ * 断られたら、待ちの行は残し、増やした回数と次に試す時刻を戻して終える
+ */
+async function insertArticle(
+  platform: Platform,
+  row: PageArticleQueueRow,
+  fields: ArticleFields,
+  attempt: Attempt | null,
+): Promise<StepOutcome> {
+  const { db } = platform;
+  const articleId = crypto.randomUUID();
+  const inserted = await insertArticles(db, [
+    {
+      id: articleId,
+      feedId: row.feedId,
+      guid: row.guid,
+      url: row.url,
+      title: fields.title,
+      summary: fields.summary,
+      author: null,
+      thumbnailUrl: null,
+      publishedAt: fields.publishedAt,
+      publishedTimeKnown: fields.timeKnown,
+    },
+  ]);
+  if (inserted.length === 0) {
+    const existing = await findArticleByGuid(db, { feedId: row.feedId, guid: row.guid });
+    // 同じ組の記事がすでにあった。その記事で続きを進める
+    if (existing) return afterInsert(platform, row, existing.id, null);
+    // 保存容量で断られた。容量の空きを待つのは取得先の失敗ではないので、やり直しの間隔を当てない
+    if (attempt) {
+      await undoPageArticleAttempt(db, {
+        id: row.id,
+        attempts: attempt.attempts,
+        nextAttemptAt: attempt.previousNextAttemptAt,
+      });
+    }
+    reportStorageFull(platform);
+    await platform.jobs.enqueue([{ type: "clean-up" }]);
+    return "storage";
+  }
+  // 抜いた結果の行を書く（docs/decisions/content.md の 13、14）
+  const now = platform.now();
+  if (fields.html === null) {
+    await recordFailedPageContent(db, { articleId, now });
+  } else {
+    await recordExtractedPageContent(db, { articleId, html: fields.html, now });
+  }
+  return afterInsert(platform, row, articleId, {
+    title: fields.title,
+    summary: fields.summary,
+    publishedAt: fields.publishedAt,
+    dated: fields.timeKnown,
+  });
+}
+
+/**
+ * 記事を入れたあとの続き（決定の 5 の 7 の 2〜4、7）。抜いた結果の行がなければ（落ちた、保存容量で断られた）
+ * 抜く仕事を積む。受信箱に配り、タグの判定の仕事を積む。この仕事が記事を入れた回（judged）だけ、ベルで判定し、
+ * 言語の判定・訳すか・解析を積む（落ちたあとの続きでは、ベルはやり直さず、言語の判定と解析はそれぞれの拾い直しが
+ * 拾う）。最後に待ちの行を消す。ここで落ちたら、ジョブの表のやり直しか裏の区切りの拾い直しが、記事のある行
+ * として続きから進める（決定の 5 の 3、7）
+ */
+async function afterInsert(
+  platform: Platform,
+  row: PageArticleQueueRow,
+  articleId: string,
+  judged: { title: string; summary: string | null; publishedAt: Date; dated: boolean } | null,
+): Promise<StepOutcome> {
+  const { db } = platform;
+  const content = await getPageContent(db, articleId);
+  if (!content) await platform.jobs.enqueue([{ type: "extract-page", articleId }]);
+  await deliverNewArticles(db, { feedId: row.feedId }, platform.syncUpdates.notify);
+  // 今の版の埋め込みのある記事が受信箱に入れば、判定待ちに積まれている（docs/decisions/auto-tagging.md の 5）
+  await enqueueQueuedJudges(platform, { feedId: row.feedId });
+  if (judged) {
+    // 前回の成功時刻は、見つけた一覧の取得が始めに読んだ値（docs/decisions/notifications.md の 8）
+    await notifyBells(platform, {
+      previousSuccessAt: row.previousSuccessAt,
+      articles: [{ id: articleId, ...judged, body: null }],
+    });
+    // 言語の判定（feed・metadata・page）。抜く仕事を積んだときは、抜き終えたときにも積まれる
+    await enqueueArticleLanguages(platform, [articleId]);
+    if (content?.status === "failed") {
+      // ページの判定を待たずに、訳すかどうかを決める（docs/decisions/jobs.md の 13）
+      await enqueueDecideTranslations(platform, [articleId]);
+    }
+    if (content) await enqueueArticleAnalyses(platform, [articleId]);
+  }
+  await deletePageArticleCandidate(db, row.id);
+  await recordBacklogProgress(db, "page-article");
+  return "done";
+}
+
+/** 記事のページの日時のうち、見つけた時刻より 1 日以上あとでないもの。なければ null */
+function usableDate(row: PageArticleQueueRow, ms: number | null): Date | null {
+  if (ms === null || ms >= row.foundAt.getTime() + FUTURE_TOLERANCE_MS) return null;
+  return new Date(ms);
+}
+
+/** 一覧の日付（見つけた時刻より 1 日以上あとなら使わない）、なければ見つけた時刻 */
+function listedOrFound(row: PageArticleQueueRow): Date {
+  return usableDate(row, row.listedAt?.getTime() ?? null) ?? row.foundAt;
+}
+
+/**
+ * 一時的な失敗か（決定の 4）。確かなもの：429 を除く 4xx、HTML でない、3MB を超える、リダイレクトが多すぎる、
+ * SSRF の守りで止まる、robots.txt で許されていない。どちらにも入らないものは一時的なものとして扱う
+ */
+function isTransient(error: FetchPageError): boolean {
+  switch (error.code) {
+    case "blocked_url":
+    case "robots_disallowed":
+    case "not_html":
+    case "too_large":
+    case "too_many_redirects":
+      return false;
+    case "http_status": {
+      const status = error.detail?.stage === "article_http" ? error.detail.httpStatus : undefined;
+      return status === undefined || status === 429 || status < 400 || status >= 500;
+    }
+    default:
+      return true;
+  }
+}

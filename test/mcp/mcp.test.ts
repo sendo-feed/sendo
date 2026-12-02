@@ -814,6 +814,52 @@ describe.each<Era>(["legacy", "2026-07-28"])("MCP サーバー（/mcp、%s の�
     });
   });
 
+  it("subscribe はフィードのないサイトを一覧のページのフィードとして購読し、記事が見つからなければツールのエラーにする", async () => {
+    const { token } = await setup(["read", "write"]);
+    const host = `${crypto.randomUUID()}.example.com`;
+    const pages: Record<string, string> = {
+      "/blog": `<html><head><title>ブログ</title></head><body>${[1, 2]
+        .map((i) => `<article><a href="/blog/p${i}"><h3>記事 ${i}</h3></a></article>`)
+        .join("")}</body></html>`,
+      "/empty": "<html><body><p>記事のない、JavaScript で描くページ</p></body></html>",
+    };
+    const { fetch } = fakeFetch((url) => {
+      if (url.pathname === "/robots.txt") return new Response("");
+      const body = url.hostname === host ? pages[url.pathname] : undefined;
+      return body === undefined
+        ? new Response("not found", { status: 404 })
+        : new Response(body, { headers: { "content-type": "text/html" } });
+    });
+    const { platform, enqueued } = createTestPlatform({
+      fetch,
+      pageFeed: createPageFeedReader(loadNativeModule(NATIVE_MODULE)),
+    });
+    const { client } = await connect(platform, token);
+
+    const res = (await client.callTool({
+      name: "subscribe",
+      arguments: { url: `https://${host}/blog`, workspaceId: await workspaceIdFromList(client) },
+    })) as Structured<{ feed: { id: string; title: string; url: string }; created: boolean }>;
+
+    expect(res.isError).toBeFalsy();
+    expect(res.structuredContent).toMatchObject({
+      feed: { title: "ブログ", url: `https://${host}/blog` },
+      created: true,
+    });
+    expect(enqueued).toContainEqual({
+      type: "fetch-feed",
+      feedId: res.structuredContent?.feed.id,
+    });
+    const empty = await client.callTool({
+      name: "subscribe",
+      arguments: { url: `https://${host}/empty`, workspaceId: await workspaceIdFromList(client) },
+    });
+    expect(empty).toMatchObject({
+      isError: true,
+      content: [{ type: "text", text: expect.stringContaining("no_articles") }],
+    });
+  });
+
   it("subscribe で取得先が 502 を返したら、時間をおいて試せるとツールのエラーで返す", async () => {
     const { token } = await setup(["read", "write"]);
     const { fetch } = fakeFetch(() => new Response("bad gateway", { status: 502 }));

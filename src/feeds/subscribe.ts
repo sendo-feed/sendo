@@ -1,4 +1,4 @@
-import { findFeedByUrl, insertFeed } from "../db/feeds";
+import { findFeedByUrl, insertFeed, insertPageFeed } from "../db/feeds";
 import { backfillInbox } from "../db/inbox";
 import type { Feed } from "../db/schema";
 import {
@@ -8,10 +8,14 @@ import {
   subscribeMany,
 } from "../db/subscriptions";
 import { requireWorkspace } from "../db/workspaces";
-import { discoverFeed } from "../fetcher/discover";
+import { DiscoverError, discoverFeed } from "../fetcher/discover";
+import { normalizeText } from "../fetcher/parse-feed";
 import { toFetchableUrl } from "../fetcher/url-guard";
 import { enqueueQueuedJudges } from "../jobs/tag-judging";
 import type { Platform } from "../platform";
+import { FIXED_VALUES } from "../platform/config-values";
+import { normalizePageFeedUrl } from "../translation/source-url";
+import { readListPage } from "./preview";
 
 /*
  * URL から購読する手続き。REST API と MCP で同じものを使う。
@@ -55,10 +59,13 @@ export async function subscribeFeed(
 }
 
 /**
- * フィードかサイトの URL から購読する。フィード（共有）がすでにあれば取得せずに購読し、なければ
- * URL を取得してフィードを見つける。
+ * フィードかサイトの URL から購読する。取りにいく URL がそのまま同じふつうのフィード（共有）がすでにあれば
+ * 取得せずに購読し、なければ URL を取得してフィードを見つける。ふつうのフィードが見つからなければ、プレビューと同じくそのページを
+ * 記事の一覧のページとして取り直し、記事のカードが 1 件以上あれば、一覧のページから作るフィードとして購読する
+ * （docs/decisions/page-feed-discovery.md の 1、12）。
  * @throws UrlNotAllowedError 取得してはいけない URL（fetcher/url-guard.ts）
- * @throws DiscoverError フィードが見つからない（fetcher/discover.ts）
+ * @throws DiscoverError 取得できない（fetcher/discover.ts）
+ * @throws PreviewError 一覧のページとして読めない、記事のカードがない、robots.txt で許されていない（feeds/preview.ts）
  */
 export async function subscribeToUrl(
   platform: Platform,
@@ -73,12 +80,21 @@ export async function subscribeToUrl(
   const url = toFetchableUrl(input.url);
   if (input.workspaceId != null) await requireWorkspace(db, input.userId, input.workspaceId);
 
+  // 取りにいく URL がそのまま同じふつうのフィードがあれば、取得せずに購読する。記事の一覧のページのフィードには
+  // 当てない（そのサイトがあとでフィードを出したら、ふつうのフィードに入れるよう、決定の 12 の順に探し直す）。
+  // 一覧のページのフィードは、取り直した URL の鍵の一意制約で 1 つにまとまる（insertPageFeed）
   const existing = await findFeedByUrl(db, url.href);
   if (existing) {
     return subscribeFeed(platform, { ...input, feed: existing, feedCreated: false });
   }
 
-  const discovered = await discoverFeed(url, { fetch: platform.fetch });
+  let discovered: Awaited<ReturnType<typeof discoverFeed>>;
+  try {
+    discovered = await discoverFeed(url, { fetch: platform.fetch });
+  } catch (error) {
+    if (!(error instanceof DiscoverError) || error.code !== "feed_not_found") throw error;
+    return subscribeToListPage(platform, { ...input, url });
+  }
   const { feed, created: feedCreated } = await insertFeed(db, {
     id: crypto.randomUUID(),
     url: discovered.url,
@@ -89,3 +105,33 @@ export async function subscribeToUrl(
   });
   return subscribeFeed(platform, { ...input, feed, feedCreated });
 }
+
+/**
+ * ふつうのフィードが見つからなかった URL を、記事の一覧のページから作るフィードとして購読する。鍵は、一覧のページ
+ * として取り直した URL（リダイレクトのあと）を正規化したもので、取りにいくのはリダイレクトのあとの URL
+ * （docs/decisions/page-feed-discovery.md の 1）。名前は一覧のページの `<title>`、なければ `og:site_name`
+ */
+async function subscribeToListPage(
+  platform: Platform,
+  input: {
+    userId: string;
+    url: URL;
+    folderId: string | null;
+    workspaceId?: string | null | undefined;
+  },
+): Promise<{ subscription: SubscriptionWithFeed; created: boolean }> {
+  const page = await readListPage(platform, input.url);
+  const pageKey = normalizePageFeedUrl(page.url);
+  if (pageKey === null) throw new Error(`the list page URL cannot be a key: ${page.url}`);
+  const { feed, created: feedCreated } = await insertPageFeed(platform.db, {
+    id: crypto.randomUUID(),
+    url: page.url,
+    pageKey,
+    title: normalizeText(page.title ?? undefined, TITLE_CHARS),
+    now: platform.now(),
+  });
+  return subscribeFeed(platform, { ...input, feed, feedCreated });
+}
+
+/** フィードの名前を切る長さ（docs/decisions/page-feed-discovery.md の 1） */
+const TITLE_CHARS = FIXED_VALUES.pageArticleTitleChars.value;

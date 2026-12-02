@@ -250,7 +250,15 @@ export const workspaces = sqliteTable(
   ],
 );
 
-export type FeedErrorCode = FetchFeedErrorCode | "invalid_feed";
+/**
+ * 取得の失敗の理由（docs/decisions/jobs.md の 10）。記事の一覧のページから作るフィードには、robots.txt で
+ * 許されていない（robots_disallowed）と、カードが 0 件（no_articles）も使う（docs/decisions/page-feed-discovery.md の 11）
+ */
+export type FeedErrorCode =
+  | FetchFeedErrorCode
+  | "invalid_feed"
+  | "robots_disallowed"
+  | "no_articles";
 
 /** Discord OAuth で確認した、Sendo のユーザーと Discord のアカウントの結び付き */
 export const discordConnections = sqliteTable("discord_connections", {
@@ -267,8 +275,17 @@ export const feeds = sqliteTable(
   "feeds",
   {
     id: text("id").primaryKey(),
-    /** 取得に使う URL。正規化してから保存する */
+    /**
+     * 取得に使う URL。正規化してから保存する。記事の一覧のページから作るフィードでは、購読したときに入力された
+     * URL の、リダイレクトをたどったあと
+     */
     url: text("url").notNull(),
+    /**
+     * 記事の一覧のページから作るフィード（docs/decisions/page-feed-discovery.md の 1）を見分ける鍵。一覧のページの
+     * URL（リダイレクトのあと）を記事の URL と同じく正規化したもの（translation/source-url.ts の
+     * normalizePageFeedUrl）。全員で共有する。ふつうのフィードと Discord のフィードは null
+     */
+    pageKey: text("page_key"),
     discordConnectionId: text("discord_connection_id").references(() => discordConnections.id),
     /** Discord の新着取得の位置。解除後も、公開フィードと区別するため null には戻さない */
     discordCursor: text("discord_cursor"),
@@ -320,7 +337,10 @@ export const feeds = sqliteTable(
   },
   (t) => [
     index("feeds_next_fetch_at_idx").on(t.nextFetchAt),
-    uniqueIndex("feeds_public_url_idx").on(t.url).where(sql`${t.discordCursor} is null`),
+    uniqueIndex("feeds_public_url_idx")
+      .on(t.url)
+      .where(sql`${t.discordCursor} is null and ${t.pageKey} is null`),
+    uniqueIndex("feeds_page_key_idx").on(t.pageKey).where(sql`${t.pageKey} is not null`),
     uniqueIndex("feeds_discord_connection_url_idx").on(t.discordConnectionId, t.url),
     index("feeds_discord_url_idx").on(t.url, t.id).where(sql`${t.discordConnectionId} is not null`),
   ],
@@ -444,6 +464,56 @@ export const pageContents = sqliteTable("page_contents", {
   /** 最後に取りにいった時刻 */
   attemptedAt: integer("attempted_at", { mode: "timestamp_ms" }).notNull(),
 });
+
+/**
+ * 記事の一覧のページで見つけて、まだ記事にしていない URL の待ちの行（docs/decisions/page-feeds.md の 1）。フィードと
+ * 記事を見分ける鍵（guid）の組ごとに 1 行。全員で共有する。記事にした行は消し、諦めた行は 30 日残してから 1 日 1 回の
+ * 片付けが消す。フィードが消えると連鎖で消える。保存容量に数える（トリガー。docs/decisions/retention.md の 2）
+ */
+export const pageArticleQueue = sqliteTable(
+  "page_article_queue",
+  {
+    id: text("id").primaryKey(),
+    feedId: text("feed_id")
+      .notNull()
+      .references(() => feeds.id, { onDelete: "cascade" }),
+    /** 記事を見分ける鍵。見つけた URL を正規化したもの（page-feed-discovery.md の 2）。記事の guid にする */
+    guid: text("guid").notNull(),
+    /** 見つけたままの URL。記事のページを取りにいくのに使い、記事の URL にする */
+    url: text("url").notNull(),
+    /** 一覧のページの見出し（500 文字まで）。なければ null */
+    title: text("title"),
+    /** 一覧のページの日付。なければ null */
+    listedAt: integer("listed_at", { mode: "timestamp_ms" }),
+    /** 見つけた時刻 */
+    foundAt: integer("found_at", { mode: "timestamp_ms" }).notNull(),
+    /**
+     * 見つけた一覧の取得が始めに読んだ、フィードの前回の成功時刻。ベルで、購読して最初の取得で見つけた記事を
+     * 見分けるのに使う（docs/decisions/notifications.md の 8）
+     */
+    previousSuccessAt: integer("previous_success_at", { mode: "timestamp_ms" }),
+    /** 試した回数。取りにいく前に増やす（page-feeds.md の 5 の 6） */
+    attempts: integer("attempts").notNull().default(0),
+    /** 次に試す時刻。初めは見つけた時刻 */
+    nextAttemptAt: integer("next_attempt_at", { mode: "timestamp_ms" }).notNull(),
+    /** 諦めた時刻。諦めていなければ null */
+    givenUpAt: integer("given_up_at", { mode: "timestamp_ms" }),
+  },
+  (t) => [
+    uniqueIndex("page_article_queue_feed_id_guid_idx").on(t.feedId, t.guid),
+    // フィードごとの仕事が、次に試す時刻の古い順に拾う。裏の区切りの拾い直しと積み残しの口も使う
+    index("page_article_queue_next_attempt_at_idx")
+      .on(t.nextAttemptAt, t.feedId)
+      .where(sql`${t.givenUpAt} is null`),
+    index("page_article_queue_feed_id_next_attempt_at_idx")
+      .on(t.feedId, t.nextAttemptAt)
+      .where(sql`${t.givenUpAt} is null`),
+    // 1 日 1 回の片付けが、諦めてから 30 日たった行を拾う
+    index("page_article_queue_given_up_at_idx")
+      .on(t.givenUpAt)
+      .where(sql`${t.givenUpAt} is not null`),
+  ],
+);
 
 /** 主言語の判定は共有の派生データ。元の記事・本文や人ごとの変更番号は変えない */
 export const articleLanguages = sqliteTable(
@@ -1568,6 +1638,7 @@ export const healthEvents = sqliteTable(
 
 export type User = typeof users.$inferSelect;
 export type PageContent = typeof pageContents.$inferSelect;
+export type PageArticleQueueRow = typeof pageArticleQueue.$inferSelect;
 export type Identity = typeof identities.$inferSelect;
 export type AccessToken = typeof accessTokens.$inferSelect;
 export type Session = typeof sessions.$inferSelect;

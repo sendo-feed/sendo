@@ -10,6 +10,7 @@ import {
   readOldContentNotes,
 } from "../db/content";
 import { collectOldHealthEvents } from "../db/health-events";
+import { collectGivenUpPageArticles, GIVEN_UP_RETENTION_MS } from "../db/page-article-queue";
 import { collectExpiredPushRegistrations } from "../db/push-registrations";
 import { collectRemovals, REMOVAL_RETENTION_MS, raiseRemovalHorizons } from "../db/retention";
 import { collectDeletedSavedPages, SAVED_PAGE_REMOVAL_RETENTION_MS } from "../db/saved";
@@ -51,6 +52,8 @@ export const SWEEP_ROUNDS = {
   // 行ができうる（10 の対象で 1 日 720 行まで）。文の行の数の下限（100）でも、対象が増えても追いつくよう、
   // その 2 倍ほど消せる回数にする（消すものがなければ、すぐ抜ける）
   healthEvents: 16,
+  // 諦めた待ちの行は、1 つのフィードに 1,000 行まで（docs/decisions/page-feeds.md の 1）
+  pageArticles: 2,
 } as const;
 
 export type CleanUpOutcome = {
@@ -79,6 +82,8 @@ export type CleanUpOutcome = {
   systemSamples: number;
   /** 終えてから残す日数より古い、健全性の記録 */
   healthEvents: number;
+  /** 諦めてから 30 日たった、記事の一覧のページで見つけた URL の待ちの行 */
+  pageArticles: number;
 };
 
 /** 消し切るか、文の数の上限に届くまで、消すのを繰り返す */
@@ -266,6 +271,12 @@ export async function runCleanUp(
     collectOldHealthEvents(db, { before: new Date(now - healthEventRetentionMs), limit: batch }),
   );
 
+  // 諦めてから 30 日たった待ちの行（docs/decisions/page-feeds.md の 1）。積み残しの最後に進んだ時刻は記録しない
+  // （決定の 8）
+  const pageArticles = await repeat(SWEEP_ROUNDS.pageArticles, batch, () =>
+    collectGivenUpPageArticles(db, { before: new Date(now - GIVEN_UP_RETENTION_MS), limit: batch }),
+  );
+
   return {
     inbox,
     articles,
@@ -283,5 +294,6 @@ export async function runCleanUp(
     jobRuns,
     systemSamples,
     healthEvents,
+    pageArticles,
   };
 }

@@ -75,6 +75,8 @@ function slotOf(job: Job): string | null {
   if (job.type === "rejudge-tags") return `tag-rejudge:${job.userId}`;
   // 判定の仕事も人ごとに 1 つ（判定し直しとは別の枠）
   if (job.type === "judge-tags") return `tag-judge:${job.userId}`;
+  // 記事の一覧のページで見つけた URL を記事にする仕事は、フィードごとに 1 つ（docs/decisions/page-feeds.md の 5）
+  if (job.type === "fetch-page-articles") return `page-article:${job.feedId}`;
   return null;
 }
 
@@ -94,7 +96,9 @@ type JobRow = typeof jobQueue.$inferSelect;
 
 /** ログに出す仕事の情報。インポートの URL やユーザーの ID は出さない */
 function describeJob(job: Job) {
-  return job.type === "fetch-feed" || job.type === "fetch-discord"
+  return job.type === "fetch-feed" ||
+    job.type === "fetch-discord" ||
+    job.type === "fetch-page-articles"
     ? { type: job.type, feedId: job.feedId }
     : { type: job.type };
 }
