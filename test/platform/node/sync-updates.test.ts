@@ -16,7 +16,7 @@ import { createNodeServer } from "../../../src/platform/node/server";
 import { createNodeSyncUpdates } from "../../../src/platform/node/sync-updates";
 import { defaultConfigValues } from "../../../src/platform/resolve-config-values";
 import { openTestDatabase } from "../../db";
-import { inThreadHeavyRead, unusedNative } from "../../helpers";
+import { inThreadHeavyRead, unusedNative, unusedStatusUpdates } from "../../helpers";
 
 const ORIGIN = "https://reader.example";
 const UPDATES = "/api/v1/sync/updates";
@@ -44,6 +44,7 @@ beforeEach(async () => {
     heavyRead: inThreadHeavyRead(database.db),
     jobs,
     syncUpdates: hub.updates,
+    statusUpdates: unusedStatusUpdates,
     ...unusedNative,
     fetch: async (input) =>
       String(input) === FEED_URL ? new Response(RSS) : new Response(null, { status: 404 }),

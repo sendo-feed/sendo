@@ -30,6 +30,7 @@ export type SamplerPlatform = Pick<
   | "push"
   | "auth"
   | "health"
+  | "statusUpdates"
 >;
 
 export interface SystemSampler {
@@ -110,6 +111,8 @@ export async function takeSystemSample(
         scheduledTime,
       );
     }
+    // 最後の判定を返す指標が新しくなったので、今の状態が変わったことを知らせる（決定の 15）
+    platform.statusUpdates.notify();
     const scope = { except: [SAMPLING_STALL] };
     const { resolved } = await recordHealthJudgements(
       platform.db,

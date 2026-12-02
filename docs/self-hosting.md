@@ -19,7 +19,7 @@ Sendo と sendo-reader を自分のサーバーで動かす人のための手引
 
 Sendo は、自分のサーバー（手元の PC、自宅のサーバー、VPS など）で、Docker で動かします（[決定](decisions/container.md)）。上流の CI が作ったイメージ（`ghcr.io/sendo-feed/sendo` と、画面の `ghcr.io/sendo-feed/sendo-reader`）を、Docker Compose で並べて動かすので、fork もビルドも要りません（[決定](decisions/container.md)の 7、10）。データ（SQLite のファイルと記事の本文）は、ボリュームの `/data` に置きます。動かすサーバーのメモリは 2GB 以上にしてください（記事の解析の埋め込みのモデルを読み込むので、sendo のコンテナは 1.5GiB 未満を使います。[決定](decisions/container.md)の 2）。
 
-外に出すのは sendo-reader のコンテナだけです。sendo-reader が画面を返し、Sendo のパス（`/api`、`/mcp`、OAuth、`/healthz` など）を、compose の中の Sendo（`http://sendo:8787`）に中継します。Sendo の通知（WebSocket の `/api/v1/sync/updates`）も中継します。外からは sendo-reader のオリジン 1 つに見えるので、公式 Reader、REST API、MCP は同じオリジンを使います（[sendo-reader の決定](https://github.com/sendo-feed/sendo-reader/blob/main/docs/decisions/container.md)）。
+外に出すのは sendo-reader のコンテナだけです。sendo-reader が画面を返し、Sendo のパス（`/api`、`/mcp`、OAuth、`/healthz` など）を、compose の中の Sendo（`http://sendo:8787`）に中継します。Sendo の通知（WebSocket の `/api/v1/sync/updates` と、管理者の System の画面が使う `/api/v1/admin/status/updates`）も中継します。外からは sendo-reader のオリジン 1 つに見えるので、公式 Reader、REST API、MCP は同じオリジンを使います（[sendo-reader の決定](https://github.com/sendo-feed/sendo-reader/blob/main/docs/decisions/container.md)）。
 
 - Sendo の `PUBLIC_URL` と `READER_URL` には、どちらも sendo-reader のオリジン（例：`https://reader.example.com`）を入れます。Google のリダイレクト URI、REST API と MCP の URL も、このオリジンにします
 - TLS は、手前に置くリバースプロキシ（Caddy など）や Cloudflare Tunnel で終えます。sendo-reader のコンテナは HTTP（既定はポート 8080）だけを受けます
@@ -31,7 +31,7 @@ Sendo は、自分のサーバー（手元の PC、自宅のサーバー、VPS �
    - `PUBLIC_URL` と `READER_URL`：どちらも、外から開く sendo-reader のオリジン（例：`https://reader.example.com`）。`PUBLIC_URL` は欠かせません。ないと、ブラウザのログインの戻り先が合いません。2 つとも入れると、OAuth（[AI エージェントから OAuth でつなぐ](#ai-エージェントから-oauth-でつなぐmcp)）も使えます
    - `ALLOWED_EMAILS`、`GOOGLE_CLIENT_ID`、`GOOGLE_CLIENT_SECRET`：ブラウザでログインするとき（[ブラウザでログインする](#ブラウザでログインするgoogle)）。Google の「承認済みのリダイレクト URI」には `https://reader.example.com/api/v1/auth/google/callback` を入れる
 2. 手前にリバースプロキシ（Caddy など）か Cloudflare Tunnel を置いて TLS を終え、sendo-reader のコンテナ（`127.0.0.1:8080`）に向ける
-   - 更新の知らせ（`/api/v1/sync/updates`）は WebSocket を使うので、手前のプロキシが `Upgrade` を通す必要があります（[決定](decisions/sync.md)の 9）。Caddy（`reverse_proxy`）と Cloudflare Tunnel は、何も足さずに通します
+   - 更新の知らせ（`/api/v1/sync/updates`）と、管理者の画面への今の状態の知らせ（`/api/v1/admin/status/updates`）は WebSocket を使うので、手前のプロキシが `Upgrade` を通す必要があります（[決定](decisions/sync.md)の 9、[決定](decisions/system-status.md)の 15）。Caddy（`reverse_proxy`）と Cloudflare Tunnel は、何も足さずに通します
    - nginx などでは、HTTP/1.1 で中継し、`Upgrade` と `Connection` のヘッダーを渡す設定が要ります
 
      ```nginx
@@ -42,9 +42,17 @@ Sendo は、自分のサーバー（手元の PC、自宅のサーバー、VPS �
          proxy_set_header Connection "upgrade";
          proxy_set_header Host $host;
      }
+
+     location = /api/v1/admin/status/updates {
+         proxy_pass http://127.0.0.1:8080;
+         proxy_http_version 1.1;
+         proxy_set_header Upgrade $http_upgrade;
+         proxy_set_header Connection "upgrade";
+         proxy_set_header Host $host;
+     }
      ```
 
-   - 通さなくても、定期の同期だけで動きます。壊れはしませんが、別の端末や取得での変更が、開いている画面にすぐには反映されません
+   - 通さなくても、定期の同期（System の画面は定期の読み直し）だけで動きます。壊れはしませんが、別の端末や取得での変更や、裏の仕事の動きが、開いている画面にすぐには反映されません
 3. 動かす
 
    ```sh

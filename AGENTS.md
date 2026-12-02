@@ -44,7 +44,7 @@ Sendo のサーバー本体。REST API、MCP、フィードの取得ジョブを
   - 認証は `auth.ts` のミドルウェア（アクセストークンか、ブラウザのセッションのクッキー）。クッキーで認証した、状態を変えるリクエストは、同じオリジンのページからだけ受ける（CSRF 対策）
   - 認証の要らない入口（ログインなど）は、`index.ts` で認証のミドルウェアより先に登録する
   - 状態を変えるリクエストが成功したら、`notify-changes.ts` のミドルウェアが、その利用者の通知の接続に知らせる（docs/decisions/sync.md の 9）。ハンドラーで知らせなくてよい。差分同期に載らない記録を受ける入口（`POST /api/v1/activity`）は、ミドルウェアの一覧で外す。ミドルウェアを通らない MCP のツールとジョブで人ごとのデータを変えるときは、`lib/sync-notify.ts` の `notifySync` で知らせる。`db/` の書き込みの中では知らせない（取得のジョブが受信箱に配る `deliverNewArticles` だけは、配った先を知るので、受け取った `notify` で知らせる）
-  - 管理者だけが読める API は `admin.ts`（`/api/v1/admin/`。docs/decisions/system-status.md の 5、6）。管理者は、メールが `ADMIN_EMAILS` にあるユーザーで、そうでなければ 403（`admin_required`）。合計の数と、対象を除いた実行の記録だけを返し、誰のものかが分かる中身は出さない。状態を変える API は置かない
+  - 管理者だけが読める API は `admin.ts`（`/api/v1/admin/`。docs/decisions/system-status.md の 5、6）。管理者は、メールが `ADMIN_EMAILS` にあるユーザーで、そうでなければ 403（`admin_required`）。合計の数と、対象を除いた実行の記録だけを返し、誰のものかが分かる中身は出さない。状態を変える API は置かない。今の状態が変わったこと（仕事を積んだ・取り出した・終えた、標本と見張りの判定）は、管理者だけの WebSocket（`status-updates.ts`、`platform/node/status-updates.ts`。同じ決定の 15）で知らせる。ジョブの表は `onChange` で知らせ、`revision()` で今の状態の API がジョブの表の数を 1 秒だけ使い回してよいかを決める
   - 画像の URL（記事の `thumbnailUrl`、フィードの `iconUrl`）は、もとの URL のまま返さない。`db/secrets.ts` の `imageSigner` で、中継を通る URL にして返す（docs/decisions/images.md）。中継の入口は `images.ts`
 - `src/auth/`：ログイン（OpenID Connect）の提供元と、ID トークンの確認（docs/decisions/accounts.md）
 - `src/db/`：スキーマとデータの読み書き。libsql に固有の型ではなく `Database`（SQLite の非同期ドライバに共通の型）で受ける。生の SQL で 1 行を読むときは、`db.get(sql)` ではなく `getRow`（`db/index.ts`）を使う（libsql の drizzle の `get` は、行が返らないと例外を投げる）

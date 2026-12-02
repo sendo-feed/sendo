@@ -527,4 +527,88 @@ describe("仕事の表", () => {
     expect(done).toHaveBeenCalledOnce();
     expect(await rows()).toEqual([]);
   });
+
+  describe("ジョブの表が変わったことの知らせ（docs/decisions/system-status.md の 15）", () => {
+    /** onChange を呼ぶたびに、そのときの revision を残す */
+    function watched() {
+      const changes: { revision: number }[] = [];
+      const watchedQueue: SqliteJobQueue = createSqliteJobQueue(database.db, {
+        now: () => clock,
+        onChange: () => {
+          changes.push({ revision: watchedQueue.revision() });
+        },
+      });
+      return { queue: watchedQueue, changes };
+    }
+
+    it("積んで行ができた・取り出した・終えた（成功・やり直し・諦め）ときに知らせ、revision を増やす", async () => {
+      vi.spyOn(console, "error").mockImplementation(() => {});
+      const { queue: watchedQueue, changes } = watched();
+      expect(watchedQueue.revision()).toBe(0);
+      await watchedQueue.enqueue([CLEAN_UP]);
+      expect(changes.map((change) => change.revision)).toEqual([1]);
+
+      // 成功：取り出したときと、終えたときに 1 回ずつ
+      await watchedQueue.runDue(async () => {});
+      expect(watchedQueue.revision()).toBe(3);
+
+      // やり直しに回したときも、終えたときとして知らせる
+      await watchedQueue.enqueue([FETCH]);
+      await watchedQueue.runDue(async () => {
+        throw new Error("temporary");
+      });
+      expect(watchedQueue.revision()).toBe(6);
+      expect(await rows()).toHaveLength(1);
+      expect(changes).toHaveLength(6);
+    });
+
+    it("動かさずに消した仕事（lease_expired と invalid_job）も、取り出したときと終えたときに知らせる", async () => {
+      vi.spyOn(console, "error").mockImplementation(() => {});
+      const { queue: watchedQueue } = watched();
+      await database.db
+        .insert(jobQueue)
+        .values([
+          { id: "stuck", job: JSON.stringify(FETCH), attempts: MAX_ATTEMPTS, runAt: clock },
+          { id: "broken-json", job: "{", attempts: 0, runAt: clock },
+        ])
+        .run();
+      expect(await watchedQueue.runDue(async () => {})).toBe(2);
+      // 取り出したのは 1 つの文で 1 回、終えたのは仕事ごとに 1 回
+      expect(watchedQueue.revision()).toBe(3);
+      expect(await rows()).toEqual([]);
+    });
+
+    it("同じ枠の仕事があって行ができなかったとき、取り出せる仕事がないときは知らせない", async () => {
+      const { queue: watchedQueue, changes } = watched();
+      const judge: Job = { type: "judge-tags", userId: "user-1" };
+      await watchedQueue.enqueue([judge], { unlessWaiting: true });
+      expect(changes).toHaveLength(1);
+      await watchedQueue.enqueue([judge], { unlessWaiting: true });
+      await watchedQueue.enqueue([{ type: "backfill-article-analyses" }], { onlyIfIdle: true });
+      await watchedQueue.enqueue([{ type: "backfill-article-analyses" }], { onlyIfIdle: true });
+      expect(changes).toHaveLength(2);
+
+      // 時期の来た仕事がなければ、取り出す文を流しても知らせない
+      await database.db.delete(jobQueue).run();
+      await watchedQueue.enqueue([CLEAN_UP], { runAt: new Date(clock.getTime() + 1000) });
+      expect(changes).toHaveLength(3);
+      expect(await watchedQueue.runDue(async () => {})).toBe(0);
+      expect(changes).toHaveLength(3);
+    });
+
+    it("知らせが投げても、仕事の流れは変えない", async () => {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      const failing = createSqliteJobQueue(database.db, {
+        now: () => clock,
+        onChange: () => {
+          throw new Error("notifier is broken");
+        },
+      });
+      await failing.enqueue([CLEAN_UP]);
+      expect(await failing.runDue(async () => {})).toBe(1);
+      expect(await rows()).toEqual([]);
+      expect(failing.revision()).toBe(3);
+      expect(warn).toHaveBeenCalled();
+    });
+  });
 });

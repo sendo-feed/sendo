@@ -1,5 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { JOB_RUN_PAGE_MAX, MAX_SUMMARY_BUCKETS, STATUS_CACHE_MS } from "../../src/api/admin";
+import {
+  JOB_QUEUE_CACHE_MS,
+  JOB_RUN_PAGE_MAX,
+  MAX_SUMMARY_BUCKETS,
+  STATUS_CACHE_MS,
+} from "../../src/api/admin";
 import { BACKLOG_NAMES } from "../../src/db/backlogs";
 import { jobQueue } from "../../src/db/schema";
 import { createAccessToken } from "../../src/db/tokens";
@@ -368,6 +373,7 @@ describe("実行の記録の集計（docs/decisions/system-status.md の 6）", 
 describe("今の状態（docs/decisions/system-status.md の 3、6）", () => {
   type StatusJson = {
     collectedAt: string;
+    jobQueueCollectedAt: string;
     jobQueue: {
       type: string;
       unclaimedDue: number;
@@ -494,22 +500,75 @@ describe("今の状態（docs/decisions/system-status.md の 3、6）", () => {
     expect(body.memory).toEqual(platform.memory());
   });
 
-  it("ジョブの表の数は 15 秒使い回し、15 秒たったら数え直す。今動いている仕事は毎回読む", async () => {
+  it("積み残しなどは 15 秒、ジョブの表の数は読み始めてから 1 秒使い回し、ジョブの表が変わったら数え直す", async () => {
     const { platform, queue, advance } = setup();
     const status = async () => (await get<StatusJson>(platform, "/api/v1/admin/status")).body;
     const first = await status();
     expect(first.jobQueue).toEqual([]);
+    expect(first.jobQueueCollectedAt).toBe(first.collectedAt);
 
-    await queue.enqueue([{ type: "clean-up" }]);
-    advance(STATUS_CACHE_MS - 1);
-    const cached = await status();
-    expect(cached.collectedAt).toBe(first.collectedAt);
-    expect(cached.jobQueue).toEqual([]);
-
+    // ジョブの表が変わらなければ、1 秒の手前までは使い回し、ちょうど 1 秒で数え直す
+    advance(JOB_QUEUE_CACHE_MS - 1);
+    expect((await status()).jobQueueCollectedAt).toBe(first.jobQueueCollectedAt);
     advance(1);
-    const fresh = await status();
-    expect(fresh.collectedAt).not.toBe(first.collectedAt);
-    expect(fresh.jobQueue.map((row) => [row.type, row.unclaimedDue])).toEqual([["clean-up", 1]]);
+    const recounted = await status();
+    expect(recounted.jobQueueCollectedAt).not.toBe(first.jobQueueCollectedAt);
+    expect(recounted.collectedAt).toBe(first.collectedAt);
+
+    // 仕事を積んだら、1 秒たっていなくても数え直す（積み残しなどは 15 秒使い回したまま）
+    await queue.enqueue([{ type: "clean-up" }]);
+    const enqueued = await status();
+    expect(enqueued.collectedAt).toBe(first.collectedAt);
+    expect(enqueued.jobQueue.map((row) => [row.type, row.unclaimedDue])).toEqual([["clean-up", 1]]);
+
+    advance(STATUS_CACHE_MS - JOB_QUEUE_CACHE_MS);
+    expect((await status()).collectedAt).not.toBe(first.collectedAt);
+  });
+
+  it("仕事を始めたあとに読むと、15 秒を待たずに、今動いている仕事とジョブの表の数が変わっている", async () => {
+    const { platform, queue } = setup();
+    const status = async () => (await get<StatusJson>(platform, "/api/v1/admin/status")).body;
+    await queue.enqueue([{ type: "clean-up" }]);
+    const before = await status();
+    expect(before.running).toEqual([]);
+    expect(before.jobQueue.map((row) => [row.unclaimedDue, row.claimedPending])).toEqual([[1, 0]]);
+
+    let release: () => void = () => {};
+    const running = queue.runDue(
+      () =>
+        new Promise<void>((resolve) => {
+          release = resolve;
+        }),
+    );
+    await vi.waitFor(() => expect(queue.running()).toHaveLength(1));
+    const started = await status();
+    expect(started.collectedAt).toBe(before.collectedAt);
+    expect(started.running.map((job) => job.type)).toEqual(["clean-up"]);
+    expect(started.jobQueue.map((row) => [row.unclaimedDue, row.claimedPending])).toEqual([[0, 1]]);
+
+    release();
+    await running;
+    const finished = await status();
+    expect(finished.running).toEqual([]);
+    expect(finished.jobQueue).toEqual([]);
+  });
+
+  it("job-queue-delay は、ジョブの表の数を読み始めた時刻で判定する", async () => {
+    const { platform, queue, advance, now } = setup();
+    await queue.enqueue([{ type: "clean-up" }]);
+    type HealthJson = { metric: string; judgedAt: string | null; value: number | null };
+    const health = async () =>
+      (await get<StatusJson & { health: HealthJson[] }>(platform, "/api/v1/admin/status")).body;
+    const first = await health();
+    advance(STATUS_CACHE_MS - 1);
+    const later = await health();
+    // 積み残しなどは 15 秒使い回すので collectedAt は同じだが、ジョブの表の数は読み直し、その時刻で判定する
+    expect(later.collectedAt).toBe(first.collectedAt);
+    expect(later.jobQueueCollectedAt).toBe(now().toISOString());
+    const delay = later.health.find((row) => row.metric === "job-queue-delay");
+    expect(delay?.judgedAt).toBe(now().toISOString());
+    const memory = later.health.find((row) => row.metric === "memory");
+    expect(memory?.judgedAt).toBe(first.collectedAt);
   });
 
   it("集めている途中は、15 秒を過ぎても同じ集計を待ち、15 秒は集め終えた時刻から数える", async () => {
@@ -523,23 +582,67 @@ describe("今の状態（docs/decisions/system-status.md の 3、6）", () => {
       await gate;
       return original(query);
     });
+    // ジョブの表の数の読み取りは、読み始める直前に文を作る（関数で渡す）
+    const reused = () => all.mock.calls.filter(([query]) => typeof query !== "function").length;
 
     const first = requestApp(platform, "/api/v1/admin/status");
-    await vi.waitFor(() => expect(all).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(reused()).toBe(1));
     advance(STATUS_CACHE_MS + 1);
     const second = requestApp(platform, "/api/v1/admin/status");
     release();
     expect((await first).status).toBe(200);
     expect((await second).status).toBe(200);
-    expect(all).toHaveBeenCalledTimes(READS_PER_COLLECT);
+    expect(reused()).toBe(READS_PER_COLLECT - 1);
 
     // 集め終えたのは、時計を進めたあと。そこから 15 秒の手前までは使い回し、ちょうど 15 秒で数え直す
     advance(STATUS_CACHE_MS - 1);
     await requestApp(platform, "/api/v1/admin/status");
-    expect(all).toHaveBeenCalledTimes(READS_PER_COLLECT);
+    expect(reused()).toBe(READS_PER_COLLECT - 1);
     advance(1);
     await requestApp(platform, "/api/v1/admin/status");
-    expect(all).toHaveBeenCalledTimes(2 * READS_PER_COLLECT);
+    expect(reused()).toBe(2 * (READS_PER_COLLECT - 1));
+  });
+
+  it("ジョブの表の数を読んでいる途中は、1 秒を過ぎても待ってまとめ、途中で表が変わったら使い回さない", async () => {
+    const { platform, queue, advance } = setup();
+    // 積み残しなどを先に集めて、使い回させる
+    await requestApp(platform, "/api/v1/admin/status");
+    const original = platform.heavyRead.all.bind(platform.heavyRead);
+    const gates: Array<() => void> = [];
+    const all = vi.spyOn(platform.heavyRead, "all").mockImplementation(async (query) => {
+      await new Promise<void>((resolve) => gates.push(resolve));
+      return original(query);
+    });
+    type Body = StatusJson & { jobQueueCollectedAt: string };
+    const read = async (request: Response | Promise<Response>) =>
+      (await (await request).json()) as Body;
+
+    // 読み取りが終わっていなければ、1 秒を過ぎても同じ読み取りにまとめる
+    advance(JOB_QUEUE_CACHE_MS);
+    const first = requestApp(platform, "/api/v1/admin/status");
+    await vi.waitFor(() => expect(all).toHaveBeenCalledTimes(1));
+    advance(JOB_QUEUE_CACHE_MS + 1);
+    const joined = requestApp(platform, "/api/v1/admin/status");
+    // 読んでいる途中に仕事を積むと、そのあとの求めはまとめず、新しく読む
+    await queue.enqueue([{ type: "clean-up" }]);
+    const afterChange = requestApp(platform, "/api/v1/admin/status");
+    await vi.waitFor(() => expect(all).toHaveBeenCalledTimes(2));
+    const opener = setInterval(() => {
+      for (const open of gates.splice(0)) open();
+    }, 1);
+    try {
+      const [a, b, c] = await Promise.all([read(first), read(joined), read(afterChange)]);
+      expect(b.jobQueueCollectedAt).toBe(a.jobQueueCollectedAt);
+      expect(c.jobQueue.map((row) => row.type)).toEqual(["clean-up"]);
+      expect(all).toHaveBeenCalledTimes(2);
+
+      // 途中で表が変わった読み取り（a）は、終わったあとも使い回さない。変わったあとの読み取り（c）は使い回す
+      const next = await read(requestApp(platform, "/api/v1/admin/status"));
+      expect(next.jobQueueCollectedAt).toBe(c.jobQueueCollectedAt);
+      expect(all).toHaveBeenCalledTimes(2);
+    } finally {
+      clearInterval(opener);
+    }
   });
 
   it("集計に失敗したら使い回さず、次の求めで数え直す", async () => {

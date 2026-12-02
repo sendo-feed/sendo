@@ -18,7 +18,12 @@ import { createTokenForEmail, normalizeTokenRequest } from "../../../src/platfor
 import { defaultConfigValues } from "../../../src/platform/resolve-config-values";
 import { NATIVE_MODULE, openTestDatabase } from "../../db";
 import { articlePage } from "../../fixtures/pages";
-import { inThreadHeavyRead, unusedNative, unusedSyncUpdates } from "../../helpers";
+import {
+  inThreadHeavyRead,
+  unusedNative,
+  unusedStatusUpdates,
+  unusedSyncUpdates,
+} from "../../helpers";
 
 const FEED_URL = "https://news.example.com/feed.xml";
 
@@ -100,6 +105,7 @@ describe("本番の組み立てでアプリを動かす", () => {
     platform = createNodePlatform({
       configValues: defaultConfigValues(),
       syncUpdates: unusedSyncUpdates,
+      statusUpdates: unusedStatusUpdates,
       env: { DATA_DIR: path.join(database.directory, "data") },
       db: database.db,
       heavyRead: inThreadHeavyRead(database.db),
@@ -316,6 +322,7 @@ describe("withPublicOrigin", () => {
       const platform = createNodePlatform({
         configValues: defaultConfigValues(),
         syncUpdates: unusedSyncUpdates,
+        statusUpdates: unusedStatusUpdates,
         env: {
           DATA_DIR: path.join(database.directory, "data"),
           GOOGLE_CLIENT_ID: "client-id",

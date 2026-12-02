@@ -3,7 +3,12 @@ import { createNodePlatform, readConfigValues } from "../../../src/platform/node
 import { createSqliteJobQueue } from "../../../src/platform/node/job-queue";
 import { fetchIntervalMs, storageLimitBytes } from "../../../src/platform/resolve-config-values";
 import { openTestDatabase } from "../../db";
-import { inThreadHeavyRead, unusedNative, unusedSyncUpdates } from "../../helpers";
+import {
+  inThreadHeavyRead,
+  unusedNative,
+  unusedStatusUpdates,
+  unusedSyncUpdates,
+} from "../../helpers";
 
 /**
  * 起動のときと同じく、環境変数から readConfigValues で求めた値を createNodePlatform に渡し、使う側に
@@ -22,6 +27,7 @@ describe("設定できる数の値を、起動と同じ道で Platform に渡す
       };
       const platform = createNodePlatform({
         syncUpdates: unusedSyncUpdates,
+        statusUpdates: unusedStatusUpdates,
         env,
         configValues: readConfigValues(env),
         db: database.db,

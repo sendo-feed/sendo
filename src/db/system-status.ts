@@ -313,13 +313,14 @@ export interface JobQueueTypeCounts {
 
 /**
  * ジョブの表を種類ごとに数える。行のない種類は返さない。種類は仕事の JSON から取るので、表をなめる。
- * 重い読み取りで流す（決定の 6）
+ * 重い読み取りで流す（決定の 6）。now を関数で渡すと、重い読み取りのスレッドが読み始める直前に呼んで、その時刻
+ * で数える（今の状態の API が、読み始めた時刻から 1 秒だけ使い回すため）。数えた時刻も返す
  */
 export async function countJobQueue(
   heavyRead: HeavyRead,
-  now: Date,
-): Promise<JobQueueTypeCounts[]> {
-  const at = now.getTime();
+  now: Date | (() => Date),
+): Promise<{ at: Date; counts: JobQueueTypeCounts[] }> {
+  let at = typeof now === "function" ? undefined : now;
   const rows = await heavyRead.all<{
     type: string;
     unclaimed_due: number;
@@ -328,28 +329,33 @@ export async function countJobQueue(
     unclaimed_scheduled: number;
     claimed_pending: number;
     claimed_due: number;
-  }>(sql`
-    select
-      coalesce(
-        case when json_valid(job) and json_type(job, '$.type') = 'text'
-          then json_extract(job, '$.type') end,
-        'invalid'
-      ) as type,
-      sum(attempts = 0 and run_at <= ${at}) as unclaimed_due,
-      min(case when attempts = 0 and run_at <= ${at} then run_at end) as oldest_unclaimed_due_at,
-      min(case when attempts = 0 and run_at <= ${at} and not exists (
-        select 1 from feeds
-        where feeds.id = job_queue.discord_feed_id and feeds.discord_connection_id is not null
-          and feeds.last_error_code is not null and ${discordDueAt} > ${at}
-      ) then run_at end) as oldest_runnable_due_at,
-      sum(attempts = 0 and run_at > ${at}) as unclaimed_scheduled,
-      sum(attempts > 0 and run_at > ${at}) as claimed_pending,
-      sum(attempts > 0 and run_at <= ${at}) as claimed_due
-    from job_queue
-    group by 1
-    order by 1
-  `);
-  return rows.map((row) => ({
+  }>(() => {
+    at ??= typeof now === "function" ? now() : now;
+    const time = at.getTime();
+    return sql`
+      select
+        coalesce(
+          case when json_valid(job) and json_type(job, '$.type') = 'text'
+            then json_extract(job, '$.type') end,
+          'invalid'
+        ) as type,
+        sum(attempts = 0 and run_at <= ${time}) as unclaimed_due,
+        min(case when attempts = 0 and run_at <= ${time} then run_at end) as oldest_unclaimed_due_at,
+        min(case when attempts = 0 and run_at <= ${time} and not exists (
+          select 1 from feeds
+          where feeds.id = job_queue.discord_feed_id and feeds.discord_connection_id is not null
+            and feeds.last_error_code is not null and ${discordDueAt} > ${time}
+        ) then run_at end) as oldest_runnable_due_at,
+        sum(attempts = 0 and run_at > ${time}) as unclaimed_scheduled,
+        sum(attempts > 0 and run_at > ${time}) as claimed_pending,
+        sum(attempts > 0 and run_at <= ${time}) as claimed_due
+      from job_queue
+      group by 1
+      order by 1
+    `;
+  });
+  if (at === undefined) throw new Error("the job queue count did not start");
+  const counts = rows.map((row) => ({
     type: row.type,
     unclaimedDue: row.unclaimed_due,
     oldestUnclaimedDueAt:
@@ -360,6 +366,7 @@ export async function countJobQueue(
     claimedPending: row.claimed_pending,
     claimedDue: row.claimed_due,
   }));
+  return { at, counts };
 }
 
 /**

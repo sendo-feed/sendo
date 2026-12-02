@@ -21,6 +21,7 @@ import { opmlApi } from "./opml";
 import { pushApi } from "./push";
 import { savedApi } from "./saved";
 import { settingsApi } from "./settings";
+import { statusUpdatesApi } from "./status-updates";
 import { syncApi } from "./sync";
 import { syncUpdatesApi } from "./sync-updates";
 import { tagsApi } from "./tags";
@@ -79,6 +80,8 @@ export function createApi(platform: Platform) {
   api.route("/", loginApi(platform));
   // WebSocket の接続はブラウザのセッションと Origin を専用の入口で確認する。
   api.route("/", syncUpdatesApi(platform));
+  // 管理者だけの、今の状態が変わったことの知らせ（docs/decisions/system-status.md の 15）。同じく専用の入口で確かめる
+  api.route("/", statusUpdatesApi(platform));
   api.openapi(mcpIconRoute, (c) =>
     c.body(MCP_ICON_PNG, 200, {
       "content-type": MCP_ICON_TYPE,

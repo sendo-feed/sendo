@@ -1,9 +1,10 @@
 import { type HttpBindings, upgradeWebSocket, type WebSocketServerLike } from "@hono/node-server";
-import { WebSocket, WebSocketServer } from "ws";
+import { WebSocket, type WebSocketServer } from "ws";
 import type { Database } from "../../db";
 import { activeSessionIds, type SessionIdentity } from "../../db/sessions";
 import type { SyncUpdates } from "..";
 import { FIXED_VALUES } from "../config-values";
+import { createNodeWebSocketServer } from "./server";
 
 const SYNC_REQUIRED = JSON.stringify({ type: "sync_required" });
 const MAX_CONNECTIONS = 512;
@@ -23,14 +24,21 @@ type Connection = [WebSocket, SessionIdentity];
 export function createNodeSyncUpdates(
   db: Database,
   options: {
+    /**
+     * 今の状態の知らせ（status-updates.ts）と共有するサーバー。なければ作る。接続の数は、ここで受けた接続だけを
+     * 数える（今の状態の知らせの接続は、同期の通知の上限に入れない。docs/decisions/system-status.md の 15）
+     */
+    webSocketServer?: WebSocketServer;
     heartbeatIntervalMs?: number;
     closeTimeoutMs?: number;
     coalesceMs?: number;
     invalidPublicOrigin?: boolean;
   } = {},
 ) {
-  const webSocketServer = new WebSocketServer({ noServer: true, maxPayload: 1024 });
+  const webSocketServer = options.webSocketServer ?? createNodeWebSocketServer();
   const byUser = new Map<string, Map<WebSocket, SessionIdentity>>();
+  /** ここで受けた接続（共有するサーバーの clients には、ほかの入口の接続も入る） */
+  const sockets = new Set<WebSocket>();
   const pending = new Set<string>();
   let flushTimer: ReturnType<typeof setTimeout> | undefined;
   let stopping = false;
@@ -51,7 +59,7 @@ export function createNodeSyncUpdates(
   const waitingForPong = new WeakSet<WebSocket>();
   let checkingSessions = false;
   const heartbeat = setInterval(() => {
-    for (const socket of webSocketServer.clients) {
+    for (const socket of sockets) {
       if (socket.readyState !== WebSocket.OPEN) continue;
       if (waitingForPong.has(socket)) {
         socket.terminate();
@@ -81,7 +89,7 @@ export function createNodeSyncUpdates(
       if (stopping) return new Response(null, { status: 503 });
       const userId = session.userId;
       if (
-        webSocketServer.clients.size >= MAX_CONNECTIONS ||
+        sockets.size >= MAX_CONNECTIONS ||
         (byUser.get(userId)?.size ?? 0) >= MAX_CONNECTIONS_PER_USER
       ) {
         return new Response(null, { status: 429 });
@@ -91,11 +99,14 @@ export function createNodeSyncUpdates(
         onOpen(_event, ws) {
           const socket = ws.raw;
           if (!(socket instanceof WebSocket)) return;
+          if (stopping) {
+            socket.close(1001, "going away");
+            return;
+          }
           // 再開する時点で、認証中に通った別の接続も数え直す。
           let connections = byUser.get(userId);
           if (
-            stopping ||
-            webSocketServer.clients.size > MAX_CONNECTIONS ||
+            sockets.size >= MAX_CONNECTIONS ||
             (connections?.size ?? 0) >= MAX_CONNECTIONS_PER_USER
           ) {
             socket.close(1013, "try again later");
@@ -106,7 +117,9 @@ export function createNodeSyncUpdates(
             byUser.set(userId, connections);
           }
           connections.set(socket, session);
+          sockets.add(socket);
           const remove = () => {
+            sockets.delete(socket);
             const current = byUser.get(userId);
             if (current?.delete(socket) && current.size === 0) byUser.delete(userId);
           };
@@ -162,16 +175,16 @@ export function createNodeSyncUpdates(
       clearInterval(heartbeat);
       clearTimeout(flushTimer);
       pending.clear();
-      const sockets = [...webSocketServer.clients];
-      const closed = sockets.map((socket) =>
+      const open = [...sockets];
+      const closed = open.map((socket) =>
         socket.readyState === WebSocket.CLOSED
           ? Promise.resolve()
           : new Promise<void>((resolve) => socket.once("close", () => resolve())),
       );
-      for (const socket of sockets) socket.close(1001, "going away");
+      for (const socket of open) socket.close(1001, "going away");
       return new Promise((resolve) => {
         const timer = setTimeout(() => {
-          for (const socket of sockets) socket.terminate();
+          for (const socket of open) socket.terminate();
           resolve();
         }, options.closeTimeoutMs ?? CLOSE_TIMEOUT_MS);
         void Promise.all(closed).then(() => {

@@ -22,6 +22,7 @@ import type {
   PageContentExtractor,
   PageFeedReader,
   Platform,
+  StatusUpdates,
   SyncUpdates,
 } from "../src/platform";
 import { createFileObjectStore } from "../src/platform/node/file-store";
@@ -196,6 +197,13 @@ export const unusedSyncUpdates: SyncUpdates = {
   async notify() {},
 };
 
+export const unusedStatusUpdates: StatusUpdates = {
+  async connect() {
+    throw new Error("WebSocket server is not set up in this test");
+  },
+  notify() {},
+};
+
 /** 知らせを受けた利用者を記録する通知。知らせる範囲（docs/decisions/sync.md の 9）を確かめるのに使う */
 export function recordingSyncUpdates() {
   const notified: string[] = [];
@@ -213,7 +221,7 @@ export function recordingSyncUpdates() {
  * src/platform/node/heavy-read.ts の createWorkerHeavyRead をテストの DB のファイルで作る）
  */
 export function inThreadHeavyRead(db: Database): HeavyRead {
-  return { all: (query) => db.all(query) };
+  return { all: (query) => db.all(typeof query === "function" ? query() : query) };
 }
 
 /** テスト用の Platform。DB はテストファイルの SQLite（test/db.ts）、キューと fetch は差し替える */
@@ -229,10 +237,12 @@ export function createTestPlatform(overrides: Partial<Platform> = {}) {
     );
   const platform: Platform = {
     syncUpdates: unusedSyncUpdates,
+    statusUpdates: unusedStatusUpdates,
     db,
     heavyRead: inThreadHeavyRead(db),
     articleSearch: createSqliteArticleSearch(db),
     jobs: {
+      revision: () => 0,
       running: () => [],
       async enqueueDueDiscordFetches() {
         return 0;

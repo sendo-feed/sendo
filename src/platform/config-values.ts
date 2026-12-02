@@ -1086,6 +1086,30 @@ export const FIXED_VALUES = {
     unit: "seconds",
     decision: { file: "system-status.md", item: "6" },
   },
+  /** 今の状態のうち、ジョブの表の数を使い回す長さ（読み始めてから） */
+  jobQueueCountsReuseSeconds: {
+    value: 1,
+    unit: "seconds",
+    decision: { file: "system-status.md", item: "6" },
+  },
+  /** 今の状態が変わったことの知らせを、プロセス全体でまとめる長さ */
+  adminStatusNotifyCoalesceSeconds: {
+    value: 1,
+    unit: "seconds",
+    decision: { file: "system-status.md", item: "15" },
+  },
+  /** 今の状態が変わったことの知らせの、1 人の接続の数の上限 */
+  adminStatusConnectionsPerUserCount: {
+    value: 4,
+    unit: "count",
+    decision: { file: "system-status.md", item: "15" },
+  },
+  /** 今の状態が変わったことの知らせの、全体の接続の数の上限（同期の通知の接続とは別に数える） */
+  adminStatusConnectionsCount: {
+    value: 16,
+    unit: "count",
+    decision: { file: "system-status.md", item: "15" },
+  },
   /** 諦めた仕事・途中で落ちた仕事・取得の失敗の割合を数える長さ */
   healthWindowMinutes: {
     value: 60,

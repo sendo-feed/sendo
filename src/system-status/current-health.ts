@@ -136,18 +136,23 @@ export function summarizeJudgements(
 
 /**
  * すべての指標の今の判定を、一覧の順に返す。onRequest は、求めのたびに判定する指標を、今の状態の値で判定した
- * もの（判定した時刻は at）。ほかの指標は、registry に置いた最後の判定を返し、まだなければ unknown
+ * もの（判定した時刻は at。atOf に指標の名前があれば、その指標はその時刻）。ほかの指標は、registry に置いた
+ * 最後の判定を返し、まだなければ unknown
  */
 export function currentHealth(
   registry: HealthRegistry,
-  onRequest: { judgements: readonly HealthJudgement[]; at: Date },
+  onRequest: {
+    judgements: readonly HealthJudgement[];
+    at: Date;
+    atOf?: Readonly<Record<string, Date>>;
+  },
 ): CurrentHealth[] {
   return registry.metrics.map((metric) => {
     if (metric.currentJudgement === "on_request") {
       return summarizeJudgements(
         metric.name,
         onRequest.judgements.filter((judgement) => judgement.metric === metric.name),
-        onRequest.at,
+        onRequest.atOf?.[metric.name] ?? onRequest.at,
       );
     }
     const latest = registry.latest(metric.name);

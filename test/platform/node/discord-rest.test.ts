@@ -6,7 +6,13 @@ import { createSqliteJobQueue } from "../../../src/platform/node/job-queue";
 import { defaultConfigValues } from "../../../src/platform/resolve-config-values";
 import { createExternalCallCounter, NO_RESPONSE } from "../../../src/system-status/external-calls";
 import { testDatabase } from "../../db";
-import { fakeFetch, inThreadHeavyRead, unusedNative, unusedSyncUpdates } from "../../helpers";
+import {
+  fakeFetch,
+  inThreadHeavyRead,
+  unusedNative,
+  unusedStatusUpdates,
+  unusedSyncUpdates,
+} from "../../helpers";
 
 const API = "https://discord.com/api/v10";
 const TOKEN = "test-bot-token";
@@ -158,6 +164,7 @@ it("Node の組み立てで Bot の読み取りに制限を反映し、通信失
     },
     ...unusedNative,
     syncUpdates: unusedSyncUpdates,
+    statusUpdates: unusedStatusUpdates,
   });
   const discord = platform.discord;
   if (!discord) throw new Error("Discord is not configured");
@@ -269,6 +276,7 @@ it("Node の組み立てで、Discord の Bot の要求と翻訳の Claude API �
     },
     ...unusedNative,
     syncUpdates: unusedSyncUpdates,
+    statusUpdates: unusedStatusUpdates,
   });
   const discord = platform.discord;
   if (!discord) throw new Error("Discord is not configured");
