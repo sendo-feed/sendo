@@ -1,7 +1,7 @@
 # 設定できる値の一覧
 
 - 状態：提案中
-- 関連：[コンテナ版](container.md)の 11（分け方、一覧の置き場所、値を求める仕組み、形、名前の付け方）、[仕事の流し方](jobs.md)、[保存容量と古い記事の片付け](retention.md)、[裏の仕事の実行状況](system-status.md)（2、4、11〜13）
+- 関連：[コンテナ版](container.md)の 11（分け方、一覧の置き場所、値を求める仕組み、形、名前の付け方）、[仕事の流し方](jobs.md)、[保存容量と古い記事の片付け](retention.md)、[裏の仕事の実行状況](system-status.md)（2、4、11〜13）、[利用者の健全性の指標](user-health.md)（2〜4、7）
 
 [コンテナ版](container.md)の 11 で決めた一覧（`src/platform/config-values.ts`）に載せる値を、ここに書く。環境変数で変えられる値（運用で変えたい値）と、決定に書いた固定の値（「変えられない」）の 2 つを載せる。決定に出てこない実装の細かい値は載せない。
 
@@ -78,6 +78,13 @@
    | `JOB_GAVE_UP_CRITICAL_COUNT` | 3 | 1〜1000 | 件 | [裏の仕事の実行状況](system-status.md)の 12 |
    | `MEMORY_RSS_CRITICAL_MIB` | 1536 | 1280〜1048576 | MiB | [裏の仕事の実行状況](system-status.md)の 12 |
    | `ARTICLE_INTAKE_STALL_MINUTES` | 720 | 60〜43200 | 分 | [裏の仕事の実行状況](system-status.md)の 12 |
+
+   **利用者の健全性の指標の目安**
+
+   | 環境変数 | 既定 | 範囲 | 単位 | もとの決定 |
+   |---|---|---|---|---|
+   | `SUBSCRIPTION_FAILING_WARNING_HOURS` | 24 | 1〜720 | 時間 | [利用者の健全性の指標](user-health.md)の 2 |
+   | `SUBSCRIPTION_QUIET_DAYS` | 90 | 7〜3650 | 日 | [利用者の健全性の指標](user-health.md)の 3 |
 
    **タグと通知**
 
@@ -182,6 +189,12 @@
    - `ARTICLE_INTAKE_STALL_MINUTES`（記事の取り込み（`article-intake`）を危険とする長さ。購読中のフィードがあるのに、最後に記事を取り込んでからこれを超えたら `critical`）
      - 既定の理由：数十のフィードを購読していれば、夜の静かな時間をまたいでも 12 時間記事が入らないことはなく、その日のうちに気づける
      - 変えるとき：購読が少ないか、更新のまれなフィードだけを購読していて、正常なのに鳴るときは延ばす。多くのフィードを購読していて、早く気づきたいときは縮める
+   - `SUBSCRIPTION_FAILING_WARNING_HOURS`（取得に失敗し続けている購読（`subscription-fetch-failure`）を注意とする長さ。購読の取得状態が `failing` で、失敗が続いた長さ（失敗の開始時刻と購読を作った時刻の遅いほうから）がこれ以上なら `warning`。`stalled` は長さによらず `critical`）
+     - 既定の理由：1 回の一時的な失敗（配信元の再起動、短い障害）は次の取得で直ることが多く、1 日続けば利用者が見に行く値打ちがある
+     - 変えるとき：不安定な配信元が多く、すぐ直る失敗で正常なのに出るときは延ばす（最大の 720 時間は、`stalled` になる 30 日と同じで、それより長いと注意より先に危険になる）。早く気づきたいときは縮める
+   - `SUBSCRIPTION_QUIET_DAYS`（長く新しい記事のない購読（`subscription-quiet`）を注意とする長さ。取得状態が `active` の購読で、本人の受信箱にあるその購読の記事の、いちばん新しい公開日時からこれを超えたら `warning`）
+     - 既定の理由：月に 1 回ほどしか出ないフィードでも 3 か月は空かず、配信が止まったと見てよい
+     - 変えるとき：季節ごとや年に数回しか出ないフィードを多く購読していて、正常なのに出るときは延ばす。配信が止まったことに早く気づきたいときは縮める
    - `LANGUAGE_DETECTION_PER_JOB_COUNT`（記事の言語の判定で、1 つの仕事が判定する数。拾う仕事は記事 × 入力元の組で数え、記事を指定した仕事は記事で数える。記事を指定した、訳すかどうかを決める仕事も同じ数で分ける）
      - 既定の理由：判定は Rust で 1 件数 ms〜数十 ms で、10 件なら 1 つの仕事が短く終わる
      - 変えるとき：記事が多く、判定が追いつかないときは増やす
@@ -259,6 +272,7 @@
    | [自動のタグ付け](auto-tagging.md)の 1〜3、6、7 | `tagPositiveWeight`（0.5）、`tagScoreThreshold`（4.5）、`tagWordBonus`（3）、`tagStatsSampleCount`（2,000 件）、`tagStatsLowestCount`（100 件）、`tagStatsGrowthFactor`（2 倍）、`tagStatsLowestStdDev`（0.001）、`similaritySaveThreshold`（1.0）、`rejudgeDelaySeconds`（60 秒）、`rejudgeStallMinutes`（10 分。位置を最後に動かしてから止まったとみなすまで）。7 の 90% は `analysisChainStorageRatio` と同じ |
    | [通知](notifications.md)の 3、7、8、10〜14、16 | `bellsCount`（100 個）、`bellRemovalRetentionDays`（30 日）、`bellWordsCount`（8 個）、`bellWordsChars`（64 文字）、`bellStaleArticleDays`（1 日）、`bellJudgedBodyChars`（20,000 コードポイント）、`bellNotificationRetentionDays`（1 日）、`bellWindowMinutes`（10 分）、`bellWindowSinglesCount`（3 件）、`bellHourlyLimitCount`（20 通）、`bellLimitPeriodMinutes`（60 分）、`bellBundleDeadlineMinutes`（60 分）、`bellBundleLinesCount`（3 件）、`pushFeedNameChars`（80 コードポイント）、`pushArticleTitleChars`（200 コードポイント）、`pushEncryptedBytes`（4,096 バイト）、`pushHeaderBytes`（86 バイト） |
    | [Web Push](web-push.md)の 2、4、5 | `vapidTokenReuseHours`（6 時間）、`vapidTokenLifetimeHours`（12 時間）、`vapidRenewIntervalMinutes`（60 分）、`pushEndpointChars`（2,048 文字）、`pushPublicKeyBytes`（65 バイト）、`pushAuthSecretBytes`（16 バイト）、`pushSendSeconds`（15 秒）、`pushTtlHours`（12 時間）、`pushRetryAfterSeconds`（60 秒） |
+   | [利用者の健全性の指標](user-health.md)の 4、7 | 新しい名前は持たない。`bell-limited` の直近 24 時間は `bellNotificationRetentionDays` と同じ。`workspaceIds` の上限は `activitySummaryWorkspacesCount`・`activitySummaryWorkspaceIdChars` と同じ |
    | [記事の翻訳](translation.md)の 1、3、4、7〜9 | `translationDecideWaitMinutes`（60 分）、`translationDecideWindowDays`（1 日）、`translatedBodyChars`（60,000 文字）、`translatedBodyBytes`（256KB）、`translationBatchAttemptsCount`（3 回）、`translationBatchMarkMinutes`（60 分）、`translationRepairSeconds`（20 秒）、`translationRepairArticlesCount`（2 記事）、`translationRepairSegmentsCount`（4 断片）、`translationRepairChars`（4,000 文字）、`translationRepairOutputTokensCount`（8,192 トークン）、`staleTranslatingMinutes`（60 分）、`translateAttemptsCount`（3 回）、`translationModelRefreshDays`（1 日）、`translationInvalidRequestsCount`（3 件）、`translationOutputTokensCount`（64,000 トークン）、`translationCallMinutes`（10 分） |
    | [記事の一覧のページからのフィード](page-feeds.md)の 1、3、4 | `pageArticleGiveUpRetentionDays`（30 日。諦めた行を残す日数）、`pageArticleFutureToleranceDays`（1 日。見つけた時刻からこの長さ以上あとの公開日時は受けない）、`pageArticleRetryMinutes`（10・60・360・1440 分）、`pageArticleMaxAttemptsCount`（5 回）、`pageArticleCandidatesPerFeedCount`（1,000 行）、`pageArticleUrlChars`（2,048 文字）、`pageArticleTitleChars`（500 文字）、`pageArticleCandidateRowBytes`（256 バイト）、`pageArticlePerJobCount`（10 件。1 つの仕事が進める待ちの行） |
    | [記事の一覧のページから記事を見つける](page-feed-discovery.md)の 3、9、12 | `pageFeedCardsCount`（200 枚。1 つのページから読むカードと、基準と保留中の URL の集まり）、`pageFeedHeadingCardsCount`（3 枚。見出しのリンクで見つけた記事のカードがこれより少なければ、文字のあるリンクで探し直す。探し直したカードを使う下限も同じ）、`pageFeedLinkTextChars`（10 文字。見出しの代わりにするリンクの、空白を除いた文字数。コードポイントで数える）、`pageFeedCategoryCardsCount`（3 枚。同じ URL に向くリンクをカテゴリの印とみなす、記事にするまとまりのカードの数）、`pageLayoutMinUrlsCount`（5 件）、`pageLayoutOverlapRatio`（0.5。小さいほうの集まりに対する割合）、`pageLayoutUrlHashBytes`（16 バイト）、`pageLayoutAcceptAfterDays`（1 日）、`pageLayoutMaxHoldsCount`（2 回） |
@@ -275,7 +289,7 @@
 - **範囲の決め方（1）：**
   - 最小は、仕事が進む最小の値（1 件、1 回）か、決定に書いた下限。0 は受けない。0 にすると、仕事を分ける繰り返しが終わらない（解析、OPML の取り込み、言語の判定）、続きの仕事を限りなく積む（遡及、片付け）、判定しないまま済んだ印を付ける（タグの判定し直し）、取得や片付けが止まる、などが起きる。件数と回数の値は 1 で動く（2026-11-30 のコードで確かめた）。ただし片付けの 1 つの文の行の数は、種類ごとに 1 日に流す文の数が少なく、小さい値では記録が積もるだけなので、100 を最小にする。`ACTIVITY_MIN_VIEW_SECONDS` は 0 を受ける。0 なら短い閲覧を捨てる判定を飛ばすだけで、繰り返しや積み残しは起きない（[記事の閲覧の記録](activity.md)の 2）
   - 最大は、決定に書いた上限（取得の間隔の 7 日）か、既定の 10 倍ほどを目安に、次を超えない値にした：1 つの文の変数の数の決まり（100。言語の判定は記事の ID を 2 回並べるので 40 まで）、同時にメモリに持つ本文（本文を置く数と数え直す数は、1 件 256KB で 100 件の 25MB まで）、1 つのバッチの大きさ（翻訳は 1 件 60,000 文字まで送るので 500 件まで）。大きすぎる値は、API の書き込みを長く待たせ、気づきにくい遅れになるので、範囲の外として起動を止める
-  - 目安から外れる主な最大：`FETCH_INTERVAL_MINUTES` は、取得に失敗し続けるフィードの間隔（[仕事の流し方](jobs.md)の 9）と同じ 7 日。`STORAGE_LIMIT_MIB` は、バイトにしても安全な整数に収まり、ふつうのディスクより十分大きい 16 TiB。`TRANSLATION_LONG_THRESHOLD_CHARS` は、送る本文の上限（[記事の翻訳](translation.md)の 3 の 60,000 文字）。`SEARCH_INDEX_PER_JOB_COUNT` は、既定の 10 倍の 500（索引の仕事は本文を 1 件ずつ読むので、同時にメモリに持つ本文の目安に当たらない。[記事のキーワード検索](article-search.md)の 3）。`SEARCH_INDEX_BACKFILL_PER_SCHEDULE_COUNT` は、`ANALYSIS_REPICK_PER_SCHEDULE_COUNT` と同じ 10,000（既定の 100 倍。区切りごとに待ちに入れる数で、1 つの仕事が書く量は `SEARCH_INDEX_PER_JOB_COUNT` で別に抑えるので、大きくしても 1 つの仕事は長くならない。作り直しを早く終えたいときのため）。`STORAGE_EVICTION_PER_JOB_COUNT` は、容量を誤って小さくしたときに 1 日に消える量を 5,000 件までにする 500。積み残しを遅れとみなす長さは、最小を定期実行の間隔の 5 分（これより短いと、止まらずに動いていても遅れになる）、最大を 7 日（取得の間隔の上限と同じ。これより長く待つのを正常とする仕組みはない）にし、どの仕組みも同じ範囲にする。管理者への健全性の知らせは、続けて何回かの最大を 1 日分の標本（144 回）、知らせ直す間隔を 60 分（これより短いと、続いている詰まりの知らせが鳴り続けるだけ）〜7 日（積み残しを遅れとみなす長さの最大と同じ）にし、標本の時刻で比べるので標本の間隔の 10 分の刻みにする。`ACTIVITY_MIN_VIEW_SECONDS` は 60 秒（これより長い下限は、短い記事を読んだ閲覧まで捨てる）。健全性の指標の目安は、次のとおり。ジョブの表の遅れは、積み残しを遅れとみなす長さと同じ 5 分〜7 日。諦めた仕事の数は、1（1 件でも危険）〜1,000（ふつうは鳴らない）。メモリは、最小を計測の最大（約 1.2GiB）より大きい 1,280 MiB（これより小さいと、正常でも危険になる）、最大を 1 TiB。記事の取り込みの長さは、最小を既定の取得の間隔の 2 倍の 60 分、最大を取得の失敗を数え続ける 30 日（[仕事の流し方](jobs.md)の 9）。どれも、知らせる標本の時刻とは比べず、待った長さや数と比べるので、刻みは持たない
+  - 目安から外れる主な最大：`FETCH_INTERVAL_MINUTES` は、取得に失敗し続けるフィードの間隔（[仕事の流し方](jobs.md)の 9）と同じ 7 日。`STORAGE_LIMIT_MIB` は、バイトにしても安全な整数に収まり、ふつうのディスクより十分大きい 16 TiB。`TRANSLATION_LONG_THRESHOLD_CHARS` は、送る本文の上限（[記事の翻訳](translation.md)の 3 の 60,000 文字）。`SEARCH_INDEX_PER_JOB_COUNT` は、既定の 10 倍の 500（索引の仕事は本文を 1 件ずつ読むので、同時にメモリに持つ本文の目安に当たらない。[記事のキーワード検索](article-search.md)の 3）。`SEARCH_INDEX_BACKFILL_PER_SCHEDULE_COUNT` は、`ANALYSIS_REPICK_PER_SCHEDULE_COUNT` と同じ 10,000（既定の 100 倍。区切りごとに待ちに入れる数で、1 つの仕事が書く量は `SEARCH_INDEX_PER_JOB_COUNT` で別に抑えるので、大きくしても 1 つの仕事は長くならない。作り直しを早く終えたいときのため）。`STORAGE_EVICTION_PER_JOB_COUNT` は、容量を誤って小さくしたときに 1 日に消える量を 5,000 件までにする 500。積み残しを遅れとみなす長さは、最小を定期実行の間隔の 5 分（これより短いと、止まらずに動いていても遅れになる）、最大を 7 日（取得の間隔の上限と同じ。これより長く待つのを正常とする仕組みはない）にし、どの仕組みも同じ範囲にする。管理者への健全性の知らせは、続けて何回かの最大を 1 日分の標本（144 回）、知らせ直す間隔を 60 分（これより短いと、続いている詰まりの知らせが鳴り続けるだけ）〜7 日（積み残しを遅れとみなす長さの最大と同じ）にし、標本の時刻で比べるので標本の間隔の 10 分の刻みにする。`ACTIVITY_MIN_VIEW_SECONDS` は 60 秒（これより長い下限は、短い記事を読んだ閲覧まで捨てる）。健全性の指標の目安は、次のとおり。ジョブの表の遅れは、積み残しを遅れとみなす長さと同じ 5 分〜7 日。諦めた仕事の数は、1（1 件でも危険）〜1,000（ふつうは鳴らない）。メモリは、最小を計測の最大（約 1.2GiB）より大きい 1,280 MiB（これより小さいと、正常でも危険になる）、最大を 1 TiB。記事の取り込みの長さは、最小を既定の取得の間隔の 2 倍の 60 分、最大を取得の失敗を数え続ける 30 日（[仕事の流し方](jobs.md)の 9）。利用者の健全性の指標の目安は、次のとおり。失敗が続いた長さは、最小を 1 時間、最大を `stalled` になる 30 日の 720 時間（これより長いと、注意より先に危険になる）。長く記事のない長さは、最小を 7 日（これより短いと、週に 1 回出るフィードでも出る）、最大を 10 年の 3,650 日（ふつうは出ない）。どれも、知らせる標本の時刻とは比べず、待った長さや数と比べるので、刻みは持たない
 - **同じ記事の仕事の数を 1 つにまとめる（1 の `LANGUAGE_DETECTION_PER_JOB_COUNT`）：** 言語の判定は、拾う仕事も記事を指定した仕事も 10 件で、決定も同じ値（[記事の言語判定](article-language.md)の 5）。別々に変える理由がない。
 - **裏の仕事の区切りと標本を分ける（1 の `BACKGROUND_INTERVAL_MINUTES`）：** 標本は、時間の変化を同じ間隔で比べるためのもので、間隔が変わるとグラフの区切りと欠けの見分けが崩れる（[裏の仕事の実行状況](system-status.md)の 3）。裏の仕事の区切りを変えても、標本は 10 分のまま取る。
 - **容量の片付けの量は変えられ、回数は固定（1、3）：** 1 日に消す量の上限は、誤った容量の設定への守り。量だけを変えられるようにし、1 日 10 回は固定のままにすると、上限は「量 × 10」で読み取れる。
