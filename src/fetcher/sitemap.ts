@@ -76,7 +76,13 @@ type SitemapFailure = Exclude<SitemapFileResult, { status: "read" }>;
 export async function readSitemapFile(
   platform: Pick<Platform, "fetch" | "now" | "pageFeed">,
   url: string,
-  input: { listHost: string; ticket: GateTicket; timeoutMs?: () => number },
+  input: {
+    listHost: string;
+    ticket: GateTicket;
+    timeoutMs?: () => number;
+    /** 同じホストの順番を待つのをやめる合図（締め切り）。中断されたら取りにいかず timeout にする */
+    queueSignal?: AbortSignal;
+  },
 ): Promise<SitemapFileResult> {
   const site = comparableHost(`https://${input.listHost}`);
   // 取ったバイト列は、この関数の変数に置かない（Rust に渡したら手放し、読み終えるまで持ち続けない）
@@ -84,6 +90,7 @@ export async function readSitemapFile(
     ticket: input.ticket,
     site,
     timeoutMs: input.timeoutMs ?? SITEMAP_FILE_MS,
+    ...(input.queueSignal && { queueSignal: input.queueSignal }),
   }).then<SitemapFile | SitemapFailure>((fetched) =>
     fetched instanceof Uint8Array
       ? // Rust は先頭の `www.` を 1 回だけ外して比べるので、ホストは外さずに渡す
@@ -103,7 +110,12 @@ export async function readSitemapFile(
 async function fetchSitemapBytes(
   platform: Pick<Platform, "fetch" | "now">,
   url: string,
-  input: { ticket: GateTicket; site: string; timeoutMs: number | (() => number) },
+  input: {
+    ticket: GateTicket;
+    site: string;
+    timeoutMs: number | (() => number);
+    queueSignal?: AbortSignal;
+  },
 ): Promise<Uint8Array | SitemapFailure> {
   let bytes: Uint8Array;
   try {
@@ -115,6 +127,7 @@ async function fetchSitemapBytes(
         // 目次やリダイレクトが別のホストを指すファイルは、読めなかったものとする（決定の 2）
         allowUrl: (target) => comparableHost(target) === input.site,
         timeoutMs: input.timeoutMs,
+        ...(input.queueSignal && { queueSignal: input.queueSignal }),
       })
     ).bytes;
   } catch (error) {

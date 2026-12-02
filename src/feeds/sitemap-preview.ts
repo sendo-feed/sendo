@@ -113,9 +113,12 @@ export async function previewSitemap(
     // 残りの時間が 1 つのファイルの上限より短ければ、残りの時間を上限にする。そこで時間切れになったら、
     // 取れなかったのではなく、途中で止めたものとする
     let limitedByDeadline = false;
+    // 同じホストの順番を待つ間も締め切りを当てる。混み合っていても、締め切りを過ぎたら取りにいかない
+    const queueSignal = AbortSignal.timeout(Math.max(0, Math.floor(left())));
     const result = await readSitemapFile(platform, next.url, {
       listHost,
       ticket: new GateTicket("interactive"),
+      queueSignal,
       timeoutMs: () => {
         const remaining = Math.floor(left());
         limitedByDeadline = remaining < SITEMAP_FILE_MS;
@@ -126,7 +129,8 @@ export async function previewSitemap(
       case "too_large":
         return { status: "too_large" };
       case "timeout":
-        if (!limitedByDeadline) return { status: "failed" };
+        // 順番を待つ間に締め切りが来たか、残りの時間で切った上限に届いた。そうでなければ 1 つのファイルの時間切れ
+        if (!limitedByDeadline && !queueSignal.aborted) return { status: "failed" };
         partial = true;
         pastDeadline = true;
         break;

@@ -65,15 +65,23 @@ export class HostGate {
       options.sleep ?? ((ms) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   }
 
-  /** ホストの順番を待ってから task を動かす。task が終われば（失敗しても）、次に順番を渡す */
+  /**
+   * ホストの順番を待ってから task を動かす。task が終われば（失敗しても）、次に順番を渡す。
+   *
+   * options.signal が、順番を待つ間か、前の取得との間隔を空けている間に中断されたら、task を動かさずに
+   * signal.reason を投げる（待ちの列から外し、順番を渡されていれば次に渡す）。task を動かし始めたあとの中断は
+   * 見ない（task の中で扱う）
+   */
   async run<T>(
     host: string,
     ticket: GateTicket | GatePriority,
     task: () => Promise<T>,
+    options: { signal?: AbortSignal } = {},
   ): Promise<T> {
     const state = await this.#acquire(
       host,
       typeof ticket === "string" ? new GateTicket(ticket) : ticket,
+      options.signal,
     );
     try {
       return await task();
@@ -82,7 +90,8 @@ export class HostGate {
     }
   }
 
-  async #acquire(host: string, ticket: GateTicket): Promise<HostState> {
+  async #acquire(host: string, ticket: GateTicket, signal?: AbortSignal): Promise<HostState> {
+    signal?.throwIfAborted();
     let state = this.#hosts.get(host);
     if (state === undefined) {
       this.#sweep();
@@ -92,27 +101,50 @@ export class HostGate {
     if (state.busy) {
       const { waiters } = state;
       // 前の取得から順番を渡されるまで待つ（渡されたときも busy のまま）
-      await new Promise<void>((resolve) => {
-        const waiter = { ticket, resolve };
-        enqueue(waiters, waiter);
-        ticket.onPromote = () => {
-          const index = waiters.indexOf(waiter);
-          if (index === -1) return;
-          waiters.splice(index, 1);
+      let onAbort: (() => void) | undefined;
+      try {
+        await new Promise<void>((resolve, reject) => {
+          const waiter = { ticket, resolve };
           enqueue(waiters, waiter);
-        };
-      });
-      ticket.onPromote = undefined;
+          ticket.onPromote = () => {
+            const index = waiters.indexOf(waiter);
+            if (index === -1) return;
+            waiters.splice(index, 1);
+            enqueue(waiters, waiter);
+          };
+          onAbort = () => {
+            // まだ列にいれば外して投げる。順番を渡されたあと（列にいない）なら、受け取ってから下で確かめる
+            const index = waiters.indexOf(waiter);
+            if (index === -1) return;
+            waiters.splice(index, 1);
+            reject(signal?.reason);
+          };
+          signal?.addEventListener("abort", onAbort, { once: true });
+        });
+      } finally {
+        ticket.onPromote = undefined;
+        if (onAbort) signal?.removeEventListener("abort", onAbort);
+      }
     } else {
       state.busy = true;
     }
     const wait = state.lastEndAt + this.#intervalMs - this.#now();
     if (wait > 0) await this.#sleep(wait);
+    if (signal?.aborted) {
+      // 順番は受け取ったが、取りにいかない。取得をしていないので、間隔の起点（lastEndAt）は変えずに次へ渡す
+      this.#handOver(state);
+      throw signal.reason;
+    }
     return state;
   }
 
   #release(state: HostState): void {
     state.lastEndAt = this.#now();
+    this.#handOver(state);
+  }
+
+  /** 待っている次の取得に順番を渡す。いなければ空ける */
+  #handOver(state: HostState): void {
     const next = state.waiters.shift();
     if (next) next.resolve();
     else state.busy = false;

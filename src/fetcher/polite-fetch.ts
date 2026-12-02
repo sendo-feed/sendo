@@ -1,6 +1,6 @@
 import type { Platform } from "../platform";
 import { FIXED_VALUES } from "../platform/config-values";
-import { type FetchedPage, type FetchPageOptions, fetchPage } from "./fetch-page";
+import { type FetchedPage, FetchPageError, type FetchPageOptions, fetchPage } from "./fetch-page";
 import { type GateTicket, HostGate } from "./host-gate";
 import { RobotsCache } from "./robots";
 
@@ -29,6 +29,11 @@ export type PoliteFetchOptions = Pick<
    * サイトマップのプレビュー）。省くと記事のページと同じ
    */
   timeoutMs?: number | (() => number);
+  /**
+   * 順番を待つのをやめる合図。同じホストの順番を待つ間か、前の取得との間隔を空けている間に中断されたら、
+   * 取りにいかずに timeout の失敗にする（サイトマップのプレビューの締め切り）。取りにいき始めたあとは見ない
+   */
+  queueSignal?: AbortSignal;
 };
 
 /**
@@ -41,7 +46,7 @@ export function politeFetchPage(
   ticket: GateTicket,
   options: PoliteFetchOptions = {},
 ): Promise<FetchedPage> {
-  const { timeoutMs, ...rest } = options;
+  const { timeoutMs, queueSignal, ...rest } = options;
   const fetchIt = () =>
     fetchPage(url, {
       ...rest,
@@ -55,5 +60,13 @@ export function politeFetchPage(
     });
   // URL として読めなければ、順番を待たずに fetchPage に断らせる（blocked_url）
   const host = URL.canParse(url) ? new URL(url).hostname : null;
-  return host === null ? fetchIt() : hostGate.run(host, ticket, fetchIt);
+  if (host === null) return fetchIt();
+  if (queueSignal === undefined) return hostGate.run(host, ticket, fetchIt);
+  return hostGate.run(host, ticket, fetchIt, { signal: queueSignal }).catch((error: unknown) => {
+    // 順番を待つ間に中断された（task は動いていない）
+    if (queueSignal.aborted && error === queueSignal.reason) {
+      throw new FetchPageError("timeout", "stopped waiting for the turn of the host");
+    }
+    throw error;
+  });
 }

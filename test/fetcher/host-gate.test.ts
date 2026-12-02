@@ -195,4 +195,91 @@ describe("HostGate", () => {
     const gate = new HostGate({ intervalMs: 0, ...fakeClock() });
     expect(await gate.run("a.example", "interactive", async () => 42)).toBe(42);
   });
+
+  describe("順番を待つのをやめる（signal）", () => {
+    it("列で待っている間に中断されたら、仕事を動かさずに投げ、列から外れて次の待ちに順番が回る", async () => {
+      const gate = new HostGate({ intervalMs: 0, ...fakeClock() });
+      const first = deferred();
+      const log: string[] = [];
+      const running = gate.run("a.example", "background", async () => {
+        log.push("first");
+        await first.promise;
+      });
+      await flush();
+      const controller = new AbortController();
+      const cancelled = gate.run(
+        "a.example",
+        "interactive",
+        async () => {
+          log.push("cancelled");
+        },
+        { signal: controller.signal },
+      );
+      const after = gate.run("a.example", "background", async () => {
+        log.push("after");
+      });
+      await flush();
+
+      const reason = new Error("deadline");
+      controller.abort(reason);
+      await expect(cancelled).rejects.toBe(reason);
+      first.resolve();
+      await running;
+      await after;
+
+      expect(log).toEqual(["first", "after"]);
+      // 外れた待ちが列に残っていれば、ここで順番が回らず止まる
+      expect(await gate.run("a.example", "background", async () => "ok")).toBe("ok");
+    });
+
+    it("前の取得との間隔を空けている間に中断されたら、仕事を動かさずに次へ渡し、間隔の起点を変えない", async () => {
+      const clock = fakeClock();
+      const controller = new AbortController();
+      const gate = new HostGate({
+        intervalMs: 1_000,
+        now: clock.now,
+        sleep: async (ms) => {
+          await clock.sleep(ms);
+          // 間隔を空けている間に締め切りが来る
+          controller.abort(new Error("deadline"));
+        },
+      });
+      await gate.run("a.example", "background", async () => {});
+      let ran = false;
+
+      const cancelled = gate.run(
+        "a.example",
+        "interactive",
+        async () => {
+          ran = true;
+        },
+        { signal: controller.signal },
+      );
+
+      await expect(cancelled).rejects.toThrow("deadline");
+      expect(ran).toBe(false);
+      // 前の取得から 1 秒たったので、次はすぐに動く（中断した回を取得として数えない）
+      expect(await gate.run("a.example", "background", async () => "ok")).toBe("ok");
+      expect(clock.sleeps).toEqual([1_000]);
+    });
+
+    it("すでに中断された合図なら、並ばずにすぐ投げる", async () => {
+      const gate = new HostGate({ intervalMs: 0, ...fakeClock() });
+      let ran = false;
+
+      await expect(
+        gate.run(
+          "a.example",
+          "interactive",
+          async () => {
+            ran = true;
+          },
+          { signal: AbortSignal.abort(new Error("deadline")) },
+        ),
+      ).rejects.toThrow("deadline");
+
+      expect(ran).toBe(false);
+      expect(await gate.run("a.example", "background", async () => "ok")).toBe("ok");
+    });
+  });
 });

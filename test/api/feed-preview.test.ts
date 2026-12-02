@@ -1133,8 +1133,8 @@ describe("GET /api/v1/feeds/preview（サイトマップ）", () => {
       const clock = virtualClock();
       const s = twoRootSite((path, origin, init) => {
         if (path === "/sitemap-1.xml") {
-          // 残りを 100ms にする（1 つのファイルの上限の 10 秒より短い）
-          clock.advance(30_000 - 100);
+          // 残りを 2.5 秒にする（同じホストへの 1 秒の間隔より長く、1 つのファイルの上限の 10 秒より短い）
+          clock.advance(30_000 - 2_500);
           return xmlResponse(urlset(pages(origin, "/inside/", 3)));
         }
         if (path === "/sitemap-2.xml") return untilAborted(init);
@@ -1149,6 +1149,48 @@ describe("GET /api/v1/feeds/preview（サイトマップ）", () => {
         page: { sitemap: { partial: true, groups: [{ prefix: "/inside/", count: 3 }] } },
       });
       expect(paths(s.calls)).toContain("/sitemap-2.xml");
+    },
+    SLOW,
+  );
+
+  it(
+    "同じホストの順番をほかの取得が持ったままでも、締め切りで待つのをやめて途中までを返し、待ちの列に残らない",
+    async () => {
+      const clock = virtualClock();
+      let release!: () => void;
+      const holding = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      let held: Promise<void> | undefined;
+      const host = { name: "" };
+      const s = twoRootSite((path, origin) => {
+        if (path === "/sitemap-1.xml") {
+          host.name = new URL(origin).hostname;
+          // 1 つ目のファイルを取っている間に、ほかの取得が同じホストの順番に並び、そのまま離さない
+          held = hostGate.run(host.name, new GateTicket("background"), () => holding);
+          // 残りを 2.5 秒にする
+          clock.advance(30_000 - 2_500);
+          return xmlResponse(urlset(pages(origin, "/inside/", 3)));
+        }
+        if (path === "/sitemap-2.xml") return xmlResponse(urlset(pages(origin, "/news/", 5)));
+        return undefined;
+      });
+      const { platform } = createTestPlatform({ fetch: s.fetch, pageFeed, now: clock.now });
+
+      const res = await preview(platform, `${s.origin}/news`);
+
+      expect(res.status).toBe(200);
+      expect(await res.json()).toMatchObject({
+        page: { sitemap: { partial: true, groups: [{ prefix: "/inside/", count: 3 }] } },
+      });
+      // 順番が来なかったので、2 つ目は取りにいかない
+      expect(paths(s.calls)).not.toContain("/sitemap-2.xml");
+      // 順番を離せば、ほかの取得はふつうに進む（やめた待ちが列に残っていれば、ここで止まる）
+      release();
+      await held;
+      expect(await hostGate.run(host.name, new GateTicket("background"), async () => "ok")).toBe(
+        "ok",
+      );
     },
     SLOW,
   );
