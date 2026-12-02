@@ -466,6 +466,16 @@
             "minLength": 1,
             "maxLength": 64,
             "description": "購読の所属先。省略または null ならデフォルトに追加する"
+          },
+          "sitemapPrefixes": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "maxLength": 200
+            },
+            "minItems": 1,
+            "maxItems": 5,
+            "description": "サイトマップの区切り（例：/inside/）。プレビューが page.sitemap に区切りの候補を返す URL で、サイトマップの方式のフィードとして購読するときに渡す。1〜5 個で、どれも / で始まり / で終わる 200 文字までのパス（%XX にした形）。同じ区切りと、ほかの区切りに含まれる長い区切りは除いて扱い、一覧のページと区切りの集まりの組が同じなら同じフィードになる"
           }
         },
         "required": [
@@ -4008,7 +4018,7 @@
     "/feeds": {
       "post": {
         "summary": "フィードを購読する",
-        "description": "フィードの URL か、サイトの URL を受け取る。サイトの URL なら、ページの\n<link rel=\"alternate\"> からフィードを見つける。見つけたフィードを実際に取得して、\n読めることを確かめてから登録し、記事の取得をキューに積む。\nフィードが見つからなければ、プレビューと同じくそのページを記事の一覧のページとして読み、記事が見つかれば\n一覧のページから作るフィードとして購読する。記事が見つからなければ 422（no_articles）、robots.txt で\n許されていなければ 422（robots_disallowed）、同時に進めるプレビューが多いときは 503（preview_busy）を返す。\n同じフィードをすでに購読していれば、それを返す（200）。",
+        "description": "フィードの URL か、サイトの URL を受け取る。サイトの URL なら、ページの\n<link rel=\"alternate\"> からフィードを見つける。見つけたフィードを実際に取得して、\n読めることを確かめてから登録し、記事の取得をキューに積む。\nフィードが見つからなければ、プレビューと同じくそのページを記事の一覧のページとして読み、記事が見つかれば\n一覧のページから作るフィードとして購読する。記事が見つからなければ 422（no_articles）、robots.txt で\n許されていなければ 422（robots_disallowed）、同時に進めるプレビューが多いときは 503（preview_busy）を返す。\nsitemapPrefixes を渡すと、プレビューがサイトマップの区切りの候補を返すときだけ、サイトマップの方式のフィードとして購読する。\nふつうのフィードがあるか、同じホストの記事のカードがあるか、別のホストのカードだけでサイトマップがないか、まとめられる URL がなければ 422（sitemap_not_available）、\n記事のカードもサイトマップもなければ 422（no_articles）、\nサイトマップが大きすぎれば 422（sitemap_too_large）、一部しか読めなければ 422（sitemap_unreadable）を返す。\n同じフィードをすでに購読していれば、それを返す（200）。",
         "requestBody": {
           "required": true,
           "content": {
@@ -4067,7 +4077,7 @@
             }
           },
           "422": {
-            "description": "取得できなかった（fetch_failed）、記事の一覧のページとして読んでも記事が見つからなかった（no_articles）、robots.txt で許されていない（robots_disallowed）",
+            "description": "取得できなかった（fetch_failed）、記事の一覧のページとして読んでも記事が見つからなかった（no_articles）、robots.txt で許されていない（robots_disallowed）、区切りを渡したが、ふつうのフィードがある・同じホストのカードがある・別のホストのカードだけでサイトマップがないか、まとめられる URL がない（sitemap_not_available）、サイトマップが大きすぎる（sitemap_too_large）、サイトマップの一部が読めない（sitemap_unreadable）",
             "content": {
               "application/json": {
                 "schema": {
@@ -4077,7 +4087,7 @@
             }
           },
           "503": {
-            "description": "同時に進めるプレビューが多い（preview_busy）。あとで試す",
+            "description": "同時に進めるプレビューが多いか、ほかのプレビューがサイトマップを読んでいる（preview_busy）。あとで試す",
             "content": {
               "application/json": {
                 "schema": {
@@ -4193,7 +4203,7 @@
     "/feeds/preview": {
       "get": {
         "summary": "購読する前に、URL を購読したときに入るものを調べる",
-        "description": "購読はしない。URL からふつうのフィードが見つかればそれを返す（kind: feed）。\n見つからなければ、そのページを記事の一覧のページとして読み、見つけた記事を返す（kind: page）。\n一覧のページの取得は、robots.txt と同じホストへの順番を守る。\n同じホストの記事のカードが 0 件なら、同じホストのサイトマップを 3 ファイル・30 秒まで読み、URL をパスの先頭の区切りでまとめた候補を返す（page.sitemap）。\nサイトマップの目次の子が 20 個を超えるか、ファイルが大きすぎれば 422（sitemap_too_large）、一部のファイルしか読めなければ 422（sitemap_unreadable）、一時的に取れなければ（5xx、429、時間切れなど）422（fetch_failed）を返す。\n記事のカードもサイトマップの候補もなければ 422（no_articles）、robots.txt で許されていなければ 422（robots_disallowed）、\n取れなければ 422（fetch_failed）を返す。同時に進めるプレビューが多いときは、取りにいかずに 503（preview_busy）を返す。\nサイトマップを読むのはプロセスの中で同時に 1 本だけで、ほかのプレビューがサイトマップを読んでいるときに、サイトマップを読む必要が出たら 503（preview_busy）を返す。",
+        "description": "購読はしない。URL からふつうのフィードが見つかればそれを返す（kind: feed）。\n見つからなければ、そのページを記事の一覧のページとして読み、見つけた記事を返す（kind: page）。\n一覧のページの取得は、robots.txt と同じホストへの順番を守る。\n同じホストの記事のカードが 0 件なら、同じホストのサイトマップを 3 ファイル・30 秒まで読み、URL をパスの先頭の区切りでまとめた候補を返す（page.sitemap）。\nサイトマップのファイル（最初に読むファイルのうち目次でないものと、目次の子。重なりを除く）が 20 個を超えると分かったか、目次の子がまた目次か、ファイルが大きすぎれば 422（sitemap_too_large）、一部のファイルしか読めなければ 422（sitemap_unreadable）、一時的に取れなければ（5xx、429、時間切れなど）422（fetch_failed）を返す。\n記事のカードもサイトマップの候補もなければ 422（no_articles）、robots.txt で許されていなければ 422（robots_disallowed）、\n取れなければ 422（fetch_failed）を返す。同時に進めるプレビューが多いときは、取りにいかずに 503（preview_busy）を返す。\nサイトマップを読むのはプロセスの中で同時に 1 本だけで、ほかのプレビューがサイトマップを読んでいるときに、サイトマップを読む必要が出たら 503（preview_busy）を返す。",
         "parameters": [
           {
             "schema": {

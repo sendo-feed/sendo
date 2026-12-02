@@ -1,5 +1,6 @@
 import { findArticleByGuid, insertArticles } from "../db/articles";
 import { recordBacklogProgress } from "../db/backlogs";
+import { isSitemapFeed } from "../db/feeds";
 import { deliverNewArticles } from "../db/inbox";
 import {
   deletePageArticleCandidate,
@@ -262,6 +263,9 @@ async function insertArticle(
 ): Promise<StepOutcome> {
   const { db } = platform;
   const articleId = crypto.randomUUID();
+  // サイトマップの方式の記事には「フィードに載っている」印を付けない（docs/decisions/page-feed-sitemaps.md の 11）。
+  // カードの方式の記事は、印を付けて作る（記事の行の既定。一覧から消えたら、次に最後まで読めた取得が外す）
+  const sitemap = await isSitemapFeed(db, row.feedId);
   const inserted = await insertArticles(db, [
     {
       id: articleId,
@@ -274,6 +278,7 @@ async function insertArticle(
       thumbnailUrl: null,
       publishedAt: fields.publishedAt,
       publishedTimeKnown: fields.timeKnown,
+      ...(sitemap && { inCurrentFeed: false }),
     },
   ]);
   if (inserted.length === 0) {

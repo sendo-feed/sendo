@@ -83,6 +83,8 @@ describe("runCleanUp", () => {
       systemSamples: 0,
       healthEvents: 0,
       pageArticles: 0,
+      sitemapBaselines: 0,
+      sitemapSeen: 0,
     });
     expect(await count("SELECT count(*) AS n FROM articles")).toBe(2);
     expect(await count("SELECT count(*) AS n FROM user_article_removals")).toBe(0);

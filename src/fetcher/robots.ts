@@ -403,6 +403,16 @@ export class RobotsCache {
     return result.status === "fetched" ? result.sitemaps : [];
   }
 
+  /**
+   * URL のオリジンの robots.txt の `Sitemap:` の行のうち、置いた結果がまだ使えるもの。置いた結果がない（古い）なら
+   * undefined で、取りにいかない（取りにいくのは、同じホストへの順番の中で sitemaps を呼ぶ側）
+   */
+  cachedSitemaps(url: URL, now: Date): readonly string[] | undefined {
+    const cached = this.#entries.get(url.origin);
+    if (!cached || cached.expiresAt <= now.getTime()) return undefined;
+    return cached.result.status === "fetched" ? cached.result.sitemaps : [];
+  }
+
   async #get(origin: string, context: RobotsContext): Promise<RobotsTxt> {
     const cached = this.#entries.get(origin);
     if (cached && cached.expiresAt > context.now.getTime()) return cached.result;

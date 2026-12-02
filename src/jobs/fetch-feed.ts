@@ -47,6 +47,7 @@ import {
   STALLED_FETCH_INTERVAL_MS,
 } from "./fetch-interval";
 import { PageFeedFetchError, readPageFeed } from "./fetch-page-feed";
+import { readSitemapFeed } from "./fetch-sitemap-feed";
 import { nextFetchInterval } from "./fetch-slots";
 import { canStoreArticles, measureExistingContents, reportStorageFull } from "./storage";
 import { enqueueQueuedJudges } from "./tag-judging";
@@ -374,6 +375,8 @@ async function runFetchPageFeed(
     await platform.jobs.enqueue([{ type: "clean-up" }]);
     return { status: "storage-full" };
   }
+  // サイトマップの方式のフィードも、保存容量が上限のときは何も入れない（docs/decisions/page-feed-sitemaps.md の 5）
+  if (feed.sitemapPrefixes !== null) return runFetchSitemapFeed(platform, feed, startedAt);
   const result = await readPageFeed(platform, feed, startedAt);
   // 間隔は記事と待ちの行の見つけた時刻のペースと枠から、一覧のページの下限で決める。1 回に入れる数の上限で
   // 入れなかった URL が残った回は、次の取得を下限の間隔にする（docs/decisions/page-feed-discovery.md の 8）
@@ -411,6 +414,59 @@ async function runFetchPageFeed(
     );
   }
   if (result.status === "not-modified") return { status: "not-modified" };
+  const usage = await readStorageUsage(db);
+  if (
+    usage.bytes >=
+    storageLimitBytes(platform.configValues) * FIXED_VALUES.storageReclaimStartRatio.value
+  ) {
+    await platform.jobs.enqueue([{ type: "clean-up" }]);
+  }
+  return { status: "fetched", inserted: result.inserted };
+}
+
+/**
+ * サイトマップの方式のフィードを取得する（docs/decisions/page-feed-sitemaps.md の 4〜6、12）。サイトマップを読んで
+ * 待ちの行と見た記録を入れ（jobs/fetch-sitemap-feed.ts）、ふつうのフィードと同じく取得の記録を書く。基準を作った回は、
+ * 取得の記録と同じ文で基準の印を書く。間隔は一覧のページのフィードと同じく決め、1 回に入れる数の上限で入れなかった
+ * 候補が残った回は、次の取得を下限の間隔にする。条件付き GET は使わない。失敗は PageFeedFetchError で投げ、呼ぶ側が
+ * ふつうのフィードと同じく記録する
+ */
+async function runFetchSitemapFeed(
+  platform: Parameters<typeof runFetchFeed>[0],
+  feed: Feed,
+  startedAt: Date,
+): Promise<FetchFeedOutcome> {
+  const { db } = platform;
+  const minIntervalMs = pageFeedFetchIntervalMs(platform.configValues);
+  const result = await readSitemapFeed(platform, feed, startedAt);
+  if (result.status === "storage-full") {
+    reportStorageFull(platform);
+    await platform.jobs.enqueue([{ type: "clean-up" }]);
+    return { status: "storage-full" };
+  }
+  const nextIntervalMs = result.leftover
+    ? minIntervalMs
+    : await nextFetchInterval(db, {
+        feedId: feed.id,
+        now: startedAt,
+        minMs: minIntervalMs,
+        feedCreatedAt: feed.createdAt,
+        pageFeed: true,
+      });
+  const recorded = await recordFetchSuccess(db, feed.id, {
+    now: startedAt,
+    nextFetchAt: new Date(startedAt.getTime() + nextIntervalMs),
+    fetchIntervalMs: nextIntervalMs,
+    ...(result.baseline && { sitemapBaseline: true }),
+  });
+  if (recorded) {
+    await refreshIcon(
+      platform,
+      recorded,
+      { siteUrl: recorded.siteUrl ?? feed.url, feedIconUrl: null },
+      startedAt,
+    );
+  }
   const usage = await readStorageUsage(db);
   if (
     usage.bytes >=

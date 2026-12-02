@@ -108,7 +108,7 @@ export async function readPageFeed(
       conditional: { etag: feed.etag, lastModified: feed.lastModified },
     });
   } catch (error) {
-    if (error instanceof FetchPageError) throw toFeedError(error);
+    if (error instanceof FetchPageError) throw toPageFeedError(error);
     throw error;
   }
   if (page.notModified) return { status: "not-modified" };
@@ -222,9 +222,11 @@ function toFoundArticles(cards: readonly PageCard[]): FoundPageArticle[] {
 
 /**
  * 一覧のページの取得の失敗を、取得の失敗の理由にする（docs/decisions/page-feed-discovery.md の 7、11）。
- * HTML でない応答は「フィードでない」、robots.txt に届かないときは、時間切れなど今の理由のコードにする
+ * HTML でない応答は「フィードでない」、robots.txt に届かないときは、時間切れなど今の理由のコードにする。サイトマップの
+ * ファイルが一時的に取れなかったとき（429、5xx、接続できない、robots.txt に届かない）も、同じコードにする
+ * （docs/decisions/page-feed-sitemaps.md の 4）
  */
-function toFeedError(error: FetchPageError): PageFeedFetchError {
+export function toPageFeedError(error: FetchPageError): PageFeedFetchError {
   const httpStatus =
     error.detail && "httpStatus" in error.detail ? error.detail.httpStatus : undefined;
   const retryAfterMs =

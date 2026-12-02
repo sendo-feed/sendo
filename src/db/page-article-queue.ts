@@ -8,6 +8,7 @@ import { sql } from "drizzle-orm";
 import { FIXED_VALUES } from "../platform/config-values";
 import { type Database, getRow } from ".";
 import type { PageArticleQueueRow } from "./schema";
+import { sitemapSeenRoom } from "./sitemap-seen";
 
 /** 1 つのフィードの待ちの行（諦めた行を含む）の上限 */
 const CANDIDATES_PER_FEED = FIXED_VALUES.pageArticleCandidatesPerFeedCount.value;
@@ -53,6 +54,12 @@ export async function insertPageArticleCandidates(
     /** ベルで判定しない URL（正規化した URL）。省くと、すべての行を判定する */
     unjudged?: ReadonlySet<string>;
     limit: number;
+    /**
+     * サイトマップの方式のフィード（docs/decisions/page-feed-sitemaps.md の 5）。入れた行はトリガーが同じ文の中で見た
+     * 記録に足すので、articles のうちまだ見た記録にないものを足しても見た記録が上限を超えないことを、入れる文の中で
+     * 確かめる（超えるなら 1 行も入れない）
+     */
+    sitemap?: boolean;
   },
 ): Promise<number> {
   if (input.articles.length === 0 || input.limit < 1) return 0;
@@ -85,6 +92,14 @@ export async function insertPageArticleCandidates(
       and not exists (
         select 1 from page_article_queue q where q.feed_id = ${input.feedId} and q.guid = c.guid
       )
+      ${
+        input.sitemap
+          ? sql`and ${sitemapSeenRoom(
+              input.feedId,
+              JSON.stringify(input.articles.map((article) => article.guid)),
+            )}`
+          : sql``
+      }
     order by c.position
     limit max(0, min(${input.limit}, ${CANDIDATES_PER_FEED} - (
       select count(*) from page_article_queue q where q.feed_id = ${input.feedId}

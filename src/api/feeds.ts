@@ -10,6 +10,7 @@ import {
 import { getWorkspace, WorkspaceNotFoundError } from "../db/workspaces";
 import { FeedDisplayNameInput } from "../feeds/display-name";
 import { PreviewError, previewSubscription, toPreviewResponse } from "../feeds/preview";
+import { SitemapPrefixesInput } from "../feeds/sitemap-prefixes";
 import { subscribeToUrl } from "../feeds/subscribe";
 import { DiscoverError, findFeedLinks } from "../fetcher/discover";
 import { FetchFeedError, fetchFeed } from "../fetcher/fetch-feed";
@@ -48,6 +49,10 @@ const SubscribeBodySchema = z
       .nullable()
       .optional()
       .openapi({ description: "購読の所属先。省略または null ならデフォルトに追加する" }),
+    sitemapPrefixes: SitemapPrefixesInput.optional().openapi({
+      description:
+        "サイトマップの区切り（例：/inside/）。プレビューが page.sitemap に区切りの候補を返す URL で、サイトマップの方式のフィードとして購読するときに渡す。1〜5 個で、どれも / で始まり / で終わる 200 文字までのパス（%XX にした形）。同じ区切りと、ほかの区切りに含まれる長い区切りは除いて扱い、一覧のページと区切りの集まりの組が同じなら同じフィードになる",
+    }),
   })
   .openapi("SubscribeRequest");
 
@@ -62,6 +67,10 @@ const subscribeRoute = createRoute({
     "フィードが見つからなければ、プレビューと同じくそのページを記事の一覧のページとして読み、記事が見つかれば",
     "一覧のページから作るフィードとして購読する。記事が見つからなければ 422（no_articles）、robots.txt で",
     "許されていなければ 422（robots_disallowed）、同時に進めるプレビューが多いときは 503（preview_busy）を返す。",
+    "sitemapPrefixes を渡すと、プレビューがサイトマップの区切りの候補を返すときだけ、サイトマップの方式のフィードとして購読する。",
+    "ふつうのフィードがあるか、同じホストの記事のカードがあるか、別のホストのカードだけでサイトマップがないか、まとめられる URL がなければ 422（sitemap_not_available）、",
+    "記事のカードもサイトマップもなければ 422（no_articles）、",
+    "サイトマップが大きすぎれば 422（sitemap_too_large）、一部しか読めなければ 422（sitemap_unreadable）を返す。",
     "同じフィードをすでに購読していれば、それを返す（200）。",
   ].join("\n"),
   request: {
@@ -78,9 +87,11 @@ const subscribeRoute = createRoute({
     },
     400: error("URL が正しくない、取得が許されていない、フォルダかワークスペースがない"),
     422: error(
-      "取得できなかった（fetch_failed）、記事の一覧のページとして読んでも記事が見つからなかった（no_articles）、robots.txt で許されていない（robots_disallowed）",
+      "取得できなかった（fetch_failed）、記事の一覧のページとして読んでも記事が見つからなかった（no_articles）、robots.txt で許されていない（robots_disallowed）、区切りを渡したが、ふつうのフィードがある・同じホストのカードがある・別のホストのカードだけでサイトマップがないか、まとめられる URL がない（sitemap_not_available）、サイトマップが大きすぎる（sitemap_too_large）、サイトマップの一部が読めない（sitemap_unreadable）",
     ),
-    503: error("同時に進めるプレビューが多い（preview_busy）。あとで試す"),
+    503: error(
+      "同時に進めるプレビューが多いか、ほかのプレビューがサイトマップを読んでいる（preview_busy）。あとで試す",
+    ),
   },
 });
 
@@ -181,7 +192,7 @@ const previewRoute = createRoute({
     "見つからなければ、そのページを記事の一覧のページとして読み、見つけた記事を返す（kind: page）。",
     "一覧のページの取得は、robots.txt と同じホストへの順番を守る。",
     "同じホストの記事のカードが 0 件なら、同じホストのサイトマップを 3 ファイル・30 秒まで読み、URL をパスの先頭の区切りでまとめた候補を返す（page.sitemap）。",
-    "サイトマップの目次の子が 20 個を超えるか、ファイルが大きすぎれば 422（sitemap_too_large）、一部のファイルしか読めなければ 422（sitemap_unreadable）、一時的に取れなければ（5xx、429、時間切れなど）422（fetch_failed）を返す。",
+    "サイトマップのファイル（最初に読むファイルのうち目次でないものと、目次の子。重なりを除く）が 20 個を超えると分かったか、目次の子がまた目次か、ファイルが大きすぎれば 422（sitemap_too_large）、一部のファイルしか読めなければ 422（sitemap_unreadable）、一時的に取れなければ（5xx、429、時間切れなど）422（fetch_failed）を返す。",
     "記事のカードもサイトマップの候補もなければ 422（no_articles）、robots.txt で許されていなければ 422（robots_disallowed）、",
     "取れなければ 422（fetch_failed）を返す。同時に進めるプレビューが多いときは、取りにいかずに 503（preview_busy）を返す。",
     "サイトマップを読むのはプロセスの中で同時に 1 本だけで、ほかのプレビューがサイトマップを読んでいるときに、サイトマップを読む必要が出たら 503（preview_busy）を返す。",
@@ -343,6 +354,7 @@ export function feedsApi(platform: Platform) {
           url: url.href,
           folderId,
           workspaceId: body.workspaceId,
+          sitemapPrefixes: body.sitemapPrefixes,
         });
         return c.json(
           { feed: await toFeedResponse(subscription, imageSigner(db)) },
