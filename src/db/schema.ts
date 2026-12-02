@@ -351,6 +351,17 @@ export const feeds = sqliteTable(
     pageHoldCount: integer("page_hold_count").notNull().default(0),
     /** 一覧を最後に受け入れた取得の開始時刻 */
     pageAcceptedAt: integer("page_accepted_at", { mode: "timestamp_ms" }),
+    /**
+     * サイトマップの方式のフィード（docs/decisions/page-feed-sitemaps.md の 1、3）の区切りの集まり。重なりと、ほかの
+     * 区切りに含まれる長い区切りを除いて並べ替えたもの（feeds/sitemap-prefixes.ts）。page_key と組でフィードの鍵に
+     * する。カードの方式のフィード、ふつうのフィード、Discord のフィードは null
+     */
+    sitemapPrefixes: text("sitemap_prefixes", { mode: "json" }).$type<string[]>(),
+    /**
+     * サイトマップの方式のフィードで、見た記録の基準ができた時刻（決定の 6）。区切りに合う URL をすべて見た記録に
+     * 書けたあとで、取得の記録と同じ文で書く。null なら、まだ基準がない（購読して最初の取得）
+     */
+    sitemapBaselineAt: integer("sitemap_baseline_at", { mode: "timestamp_ms" }),
     createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
   },
   (t) => [
@@ -358,7 +369,13 @@ export const feeds = sqliteTable(
     uniqueIndex("feeds_public_url_idx")
       .on(t.url)
       .where(sql`${t.discordCursor} is null and ${t.pageKey} is null`),
-    uniqueIndex("feeds_page_key_idx").on(t.pageKey).where(sql`${t.pageKey} is not null`),
+    uniqueIndex("feeds_page_key_idx")
+      .on(t.pageKey)
+      .where(sql`${t.pageKey} is not null and ${t.sitemapPrefixes} is null`),
+    // サイトマップの方式のフィードは、一覧のページの鍵と区切りの集まりの組で 1 つ（page-feed-sitemaps.md の 1）
+    uniqueIndex("feeds_sitemap_key_idx")
+      .on(t.pageKey, t.sitemapPrefixes)
+      .where(sql`${t.sitemapPrefixes} is not null`),
     uniqueIndex("feeds_discord_connection_url_idx").on(t.discordConnectionId, t.url),
     index("feeds_discord_url_idx").on(t.url, t.id).where(sql`${t.discordConnectionId} is not null`),
   ],
@@ -531,6 +548,25 @@ export const pageArticleQueue = sqliteTable(
       .on(t.givenUpAt)
       .where(sql`${t.givenUpAt} is not null`),
   ],
+);
+
+/**
+ * サイトマップの方式のフィードの見た記録（docs/decisions/page-feed-sitemaps.md の 5）。フィードと、区切りに合った
+ * URL を正規化したもの（記事の guid と同じ）の組ごとに 1 行。全員で共有する。消さない（購読がなくなったあとの
+ * 片付けは決定の 9）。1 つのフィードの行は 5,000 行までにし、足す文の中で確かめる。保存容量に数える（トリガー。
+ * URL のバイト数に 1 行 128 バイトを足す。docs/decisions/retention.md の 2）。サイトマップの方式のフィードの待ちの
+ * 行を入れると、同じ文の中でトリガーが足す
+ */
+export const sitemapSeen = sqliteTable(
+  "sitemap_seen",
+  {
+    feedId: text("feed_id")
+      .notNull()
+      .references(() => feeds.id, { onDelete: "cascade" }),
+    /** 区切りに合った URL を正規化したもの（page-feed-discovery.md の 2） */
+    guid: text("guid").notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.feedId, t.guid] })],
 );
 
 /** 主言語の判定は共有の派生データ。元の記事・本文や人ごとの変更番号は変えない */

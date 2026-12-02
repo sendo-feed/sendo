@@ -1,0 +1,335 @@
+import { insertPageArticleCandidates, MAX_CANDIDATE_URL_CHARS } from "../db/page-article-queue";
+import type { Feed } from "../db/schema";
+import {
+  findUnseenSitemapUrls,
+  insertQueuedSitemapSeen,
+  insertSitemapSeen,
+  MAX_SITEMAP_SEEN,
+} from "../db/sitemap-seen";
+import { matchesSitemapPrefixes } from "../feeds/sitemap-prefixes";
+import { FetchPageError } from "../fetcher/fetch-page";
+import { GateTicket } from "../fetcher/host-gate";
+import {
+  readSitemapFile,
+  SITEMAP_FILE_MS,
+  type SitemapFileResult,
+  SitemapFiles,
+  type SitemapPending,
+  sitemapRoots,
+} from "../fetcher/sitemap";
+import type { Platform } from "../platform";
+import { FIXED_VALUES } from "../platform/config-values";
+import { normalizeSourceUrl } from "../translation/source-url";
+import { PageFeedFetchError, toPageFeedError } from "./fetch-page-feed";
+import { enqueuePageArticles } from "./page-articles";
+
+/*
+ * サイトマップの方式のフィードの取得（docs/decisions/page-feed-sitemaps.md の 2、4〜6、10〜12）。ふつうのフィードと
+ * 同じ取得の仕事（fetch-feed.ts）が、サイトマップの方式のフィードのときに呼ぶ。サイトマップを上限の中で最後まで
+ * 読み、区切りに合う URL のうち見た記録にないものを、新しい記事の候補にする。基準がなければ、記事を取り込まずに
+ * 基準を作る。取得の記録（成功と失敗）は、呼ぶ側がふつうのフィードと同じく書く。
+ *
+ * 一覧のページは取らない（名前は購読したときに決め、記事のページの仕事がタイトルを記事のページから取る。決定の 12）。
+ * 待ちの行には一覧のタイトルと日付を書かない。
+ */
+
+/** 取りにいく時間の合計（同じホストへの順番を待つ時間を含めない。決定の 4） */
+const FETCH_BUDGET_MS = FIXED_VALUES.sitemapFetchMinutes.value * 60_000;
+
+/** 順番待ちを含めた 1 回の取得の打ち切り（決定の 4） */
+const CUTOFF_MS = FIXED_VALUES.sitemapFetchCutoffMinutes.value * 60_000;
+
+/** 区切りに合う URL の数の上限（重なりを除く。決定の 4） */
+const MAX_MATCHED = FIXED_VALUES.sitemapMatchedUrlsCount.value;
+
+export type SitemapFeedReadResult =
+  | {
+      status: "fetched";
+      /** 待ちの行に入れた数 */
+      inserted: number;
+      /**
+       * 1 回に入れる数の上限（PAGE_FEED_NEW_PER_FETCH_COUNT）で入れなかった新しい記事の候補が残ったか。残った回は、
+       * 次の取得を下限の間隔にする
+       */
+      leftover: boolean;
+      /** この回に基準を作った（区切りに合う URL をすべて見た記録に書けた）。取得の記録と同じ文で印を書く */
+      baseline: boolean;
+    }
+  /** 保存容量で、基準を作る回の見た記録を書ききれなかった。印を付けず、次の取得で残りを入れる */
+  | { status: "storage-full" };
+
+/** 区切りに合った URL */
+type MatchedUrl = {
+  /** 正規化した URL（記事の guid） */
+  guid: string;
+  /** 見つけたままの URL（記事のページを取りにいく URL） */
+  url: string;
+  /** `<lastmod>`（UNIX 時刻のミリ秒）。同じ URL が何度か出たら、いちばん新しいもの */
+  lastmod: number | null;
+  /** サイトマップで最初に出た順 */
+  position: number;
+};
+
+/**
+ * サイトマップを読み、区切りに合う URL のうち見た記録にないもの（新しい記事の候補）を待ちの行にする。
+ *
+ * - 基準がない（購読して最初の取得）：待ちの行は入れず、区切りに合う URL をすべて見た記録にする（決定の 6）。全件を
+ *   書けたときだけ baseline を返し、呼ぶ側が基準の印を書く。途中で落ちても、次の取得が残りを入れ、全件がそろった
+ *   回に印を付ける
+ * - 基準がある：新しい記事の候補を `lastmod` の新しい順（なければサイトマップの順）に、1 回の上限まで待ちの行に
+ *   入れる。入れた文と同じ文で、トリガーが見た記録に足す。記事か待ちの行がすでにあるものは、見た記録にだけ足す。
+ *   残りは見た記録に足さず、次の回に入れる（決定の 5）。待ちの行には、この取得が始めに読んだ前回の成功時刻を
+ *   書き、記事にしたときにベルで判定する（決定の 10）
+ *
+ * @throws PageFeedFetchError サイトマップが読めない（sitemap_unreadable）、上限を超えた（sitemap_too_large。見た
+ *   記録が上限を超えるときも）、区切りに合う URL がない（no_articles）、一時的に取れない（今の理由のコード）
+ */
+export async function readSitemapFeed(
+  platform: Pick<Platform, "db" | "fetch" | "now" | "jobs" | "configValues" | "pageFeed">,
+  feed: Pick<
+    Feed,
+    "id" | "url" | "sitemapPrefixes" | "sitemapBaselineAt" | "lastSuccessfulFetchAt"
+  >,
+  startedAt: Date,
+): Promise<SitemapFeedReadResult> {
+  const { db } = platform;
+  const prefixes = feed.sitemapPrefixes;
+  if (prefixes === null) throw new Error(`not a sitemap feed: ${feed.id}`);
+  const matched = await readMatchedUrls(platform, feed.url, prefixes);
+  // 区切りに合う URL が 0 件なら失敗にし、印を付けない（決定の 6）
+  if (matched.size === 0) {
+    throw new PageFeedFetchError("no_articles", "no URL in the sitemap matches the prefixes");
+  }
+  const guids = [...matched.keys()];
+  const { unseen, seenCount } = await findUnseenSitemapUrls(db, { feedId: feed.id, guids });
+  // 見た記録が上限を超える回は、何も変えない（決定の 5。足す文の中でも確かめる）
+  if (seenCount + unseen.size > MAX_SITEMAP_SEEN) {
+    throw seenTooLarge();
+  }
+
+  if (feed.sitemapBaselineAt === null) {
+    await insertSitemapSeen(db, { feedId: feed.id, guids: [...unseen] });
+    const left = await findUnseenSitemapUrls(db, { feedId: feed.id, guids });
+    if (left.unseen.size === 0)
+      return { status: "fetched", inserted: 0, leftover: false, baseline: true };
+    // 間に別の取得が見た記録を足して上限に届き、書く文が断った。前の文（1,000 行ずつ）が書いた分は残るが、印は
+    // 付けないので、次の回が基準を作り直すときに数えて落ち着く
+    if (left.seenCount + left.unseen.size > MAX_SITEMAP_SEEN) throw seenTooLarge();
+    return { status: "storage-full" };
+  }
+
+  const candidates = [...unseen]
+    .flatMap((guid) => matched.get(guid) ?? [])
+    .sort(
+      (a, b) =>
+        (b.lastmod ?? Number.NEGATIVE_INFINITY) - (a.lastmod ?? Number.NEGATIVE_INFINITY) ||
+        a.position - b.position,
+    );
+  const limit = platform.configValues.pageFeedNewPerFetchCount;
+  const batch = candidates.slice(0, limit);
+  const inserted = await insertPageArticleCandidates(db, {
+    feedId: feed.id,
+    articles: batch.map((candidate) => ({
+      guid: candidate.guid,
+      url: candidate.url,
+      title: null,
+      listedAt: null,
+    })),
+    foundAt: startedAt,
+    previousSuccessAt: feed.lastSuccessfulFetchAt,
+    limit,
+    sitemap: true,
+  });
+  const batchGuids = batch.map((candidate) => candidate.guid);
+  await insertQueuedSitemapSeen(db, { feedId: feed.id, guids: batchGuids });
+  if (inserted > 0) await enqueuePageArticles(platform, feed.id);
+  // 確かめたあとで別の取得が見た記録を足し、書く文の中の確かめ（sitemapSeenRoom）で断られた。その回は上限を超える
+  // 回として失敗にする。断られた文は 1 行も書いていないが、その回の前の文が書いた分（待ちの行と、組の見た記録）は
+  // 残りうる。残った行は記事か待ちの行と組なので、次の回はそれを見た記録の分として数え、落ち着く。別の取得が書いた
+  // 行は、その取得のもの
+  const left = await findUnseenSitemapUrls(db, { feedId: feed.id, guids: batchGuids });
+  if (left.unseen.size > 0 && left.seenCount + left.unseen.size > MAX_SITEMAP_SEEN) {
+    throw seenTooLarge();
+  }
+  return {
+    status: "fetched",
+    inserted,
+    leftover: candidates.length > batch.length,
+    baseline: false,
+  };
+}
+
+function seenTooLarge(): PageFeedFetchError {
+  return new PageFeedFetchError(
+    "sitemap_too_large",
+    `the feed would remember more than ${MAX_SITEMAP_SEEN} URLs of the sitemap`,
+  );
+}
+
+/**
+ * サイトマップを、決定の 4 の上限の中で最後まで読み、区切りに合う URL を正規化した URL ごとに返す。最後まで読めない
+ * 回は、例外で知らせる（その回は何も変えない）。読んだファイルの中身は、次のファイルを読む前に手放す
+ */
+async function readMatchedUrls(
+  platform: Pick<Platform, "fetch" | "now" | "pageFeed">,
+  listUrl: string,
+  prefixes: readonly string[],
+): Promise<Map<string, MatchedUrl>> {
+  const listHost = new URL(listUrl).hostname;
+  // 順番待ちを含めた打ち切り。robots.txt とファイルの順番を待つ間に来たら、取りにいかずに時間切れにする
+  const cutoff = AbortSignal.timeout(CUTOFF_MS);
+  let roots: string[];
+  try {
+    roots = await sitemapRoots(platform, listUrl, {
+      ticket: new GateTicket("background"),
+      queueSignal: cutoff,
+    });
+  } catch (error) {
+    if (error instanceof FetchPageError) throw toPageFeedError(error);
+    throw error;
+  }
+  const files = new SitemapFiles(roots, listUrl);
+  const matched = new Map<string, MatchedUrl>();
+  // 取りにいった時間の合計（同じホストの順番が来てから、読み終えるまで。platform.now で数える）。Rust で読む段の
+  // 順番（readingTurn）を待つ時間も、この中に入るので 2 分に数える
+  let spentMs = 0;
+  for (let next = files.next(); next !== undefined; next = files.next()) {
+    const remaining = FETCH_BUDGET_MS - spentMs;
+    if (remaining <= 0) {
+      throw new PageFeedFetchError("timeout", "reading the sitemap took more than its time limit");
+    }
+    let turnAt: number | null = null;
+    // Rust で読む段と数える段は、取得の仕事どうしで同時に 1 本だけ（readingTurn）。数え終えるまで持つ。順番を待つ
+    // 間は、取ったバイト列（伸ばしたあと 10MB まで）を、待っている仕事がそれぞれ持つ
+    let release: (() => void) | undefined;
+    try {
+      const result = await readSitemapFile(
+        {
+          ...platform,
+          pageFeed: {
+            ...platform.pageFeed,
+            readSitemap: async (input) => {
+              release = await readingTurn.acquire();
+              return platform.pageFeed.readSitemap(input);
+            },
+          },
+        },
+        next.url,
+        {
+          listHost,
+          ticket: new GateTicket("background"),
+          queueSignal: cutoff,
+          timeoutMs: () => {
+            turnAt = platform.now().getTime();
+            return Math.max(1, Math.min(SITEMAP_FILE_MS, remaining));
+          },
+        },
+      );
+      if (turnAt !== null) spentMs += Math.max(0, platform.now().getTime() - turnAt);
+      countFile(files, next, result, matched, prefixes);
+    } finally {
+      release?.();
+    }
+  }
+  return matched;
+}
+
+/**
+ * 読んだファイル 1 つを数え、区切りに合う URL を足す。最後まで読めない回は、例外で知らせる
+ * @throws PageFeedFetchError
+ */
+function countFile(
+  files: SitemapFiles,
+  next: SitemapPending,
+  result: SitemapFileResult,
+  matched: Map<string, MatchedUrl>,
+  prefixes: readonly string[],
+): void {
+  switch (result.status) {
+    case "too_large":
+      throw new PageFeedFetchError("sitemap_too_large", "a file of the sitemap is too large");
+    case "timeout":
+      throw new PageFeedFetchError("timeout", "timed out reading the sitemap");
+    case "failed":
+      throw toPageFeedError(result.error);
+    case "unreadable":
+      // 相手が決める文字を入れない（理由は、取得の失敗のコードと HTTP の状態だけ）
+      throw new PageFeedFetchError(
+        "sitemap_unreadable",
+        `a file of the sitemap could not be read: ${result.reason}`,
+      );
+    case "read": {
+      const counted = files.read(next, result.file);
+      if (counted === "too_large") {
+        throw new PageFeedFetchError(
+          "sitemap_too_large",
+          "the sitemap has too many files or nests an index in an index",
+        );
+      }
+      if (counted === "other_host") {
+        throw new PageFeedFetchError(
+          "sitemap_unreadable",
+          "the sitemap index points to a file on another host",
+        );
+      }
+      if (result.file.kind !== "urlset") return;
+      for (const entry of result.file.urls) {
+        addMatched(matched, entry, prefixes);
+      }
+      return;
+    }
+  }
+}
+
+/**
+ * 同時に 1 本だけ通す順番（来た順）。サイトマップのファイル 1 つの Rust での読み取りの結果（同じホストの URL
+ * 5 万件まで）を数え終えるまで持つ量を、取得の仕事どうしで 1 本分に抑える。抑えるのは Rust で読んだ結果だけで、
+ * 順番を待つ間の取ったバイト列は、待っている仕事がそれぞれ持つ。取得の仕事は断らずに順番を待つ（待つ時間は、
+ * 取りにいく時間の合計の 2 分に数える）。
+ * プレビューは別の門（feeds/preview.ts。待たずに preview_busy）を使い、取得の仕事に待たされない
+ */
+class Turn {
+  #tail: Promise<void> = Promise.resolve();
+
+  /** 順番が来たら、離す関数を返す */
+  acquire(): Promise<() => void> {
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const turn = this.#tail.then(() => release);
+    this.#tail = this.#tail.then(() => released);
+    return turn;
+  }
+}
+
+const readingTurn = new Turn();
+
+/**
+ * 区切りに合う URL を足す。長すぎる URL と、サイトの最初のページは記事にしないので足さない。区切りそのもの
+ * （`/inside/`）は、正規化すると末尾の `/` が外れるので区切りに合わない（決定の 3）
+ * @throws PageFeedFetchError 区切りに合う URL が上限を超えた（sitemap_too_large）
+ */
+function addMatched(
+  matched: Map<string, MatchedUrl>,
+  entry: { url: string; lastmod: number | null },
+  prefixes: readonly string[],
+): void {
+  if ([...entry.url].length > MAX_CANDIDATE_URL_CHARS) return;
+  const guid = normalizeSourceUrl(entry.url);
+  if (guid === null || !matchesSitemapPrefixes(guid, prefixes)) return;
+  const known = matched.get(guid);
+  if (known) {
+    if (entry.lastmod !== null && (known.lastmod === null || entry.lastmod > known.lastmod)) {
+      known.lastmod = entry.lastmod;
+    }
+    return;
+  }
+  if (matched.size >= MAX_MATCHED) {
+    throw new PageFeedFetchError(
+      "sitemap_too_large",
+      `more than ${MAX_MATCHED} URLs in the sitemap match the prefixes`,
+    );
+  }
+  matched.set(guid, { guid, url: entry.url, lastmod: entry.lastmod, position: matched.size });
+}

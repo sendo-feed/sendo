@@ -3,7 +3,7 @@ import type { Platform, SitemapFile } from "../platform";
 import { FIXED_VALUES } from "../platform/config-values";
 import { FetchPageError } from "./fetch-page";
 import type { GateTicket } from "./host-gate";
-import { politeFetchPage, robots } from "./polite-fetch";
+import { hostGate, politeFetchPage, robots } from "./polite-fetch";
 
 /*
  * サイトマップの取得（docs/decisions/page-feed-sitemaps.md の 2、4、14）。サイトマップと、その中の記事は、
@@ -33,14 +33,41 @@ export function comparableHost(url: string | URL): string {
 export async function sitemapRoots(
   platform: Pick<Platform, "fetch" | "now">,
   listUrl: string,
+  input: {
+    ticket: GateTicket;
+    /** 同じホストの順番を待つのをやめる合図（締め切り）。中断されたら取りにいかず、timeout の失敗にする */
+    queueSignal?: AbortSignal;
+  },
 ): Promise<string[]> {
   const list = new URL(listUrl);
   const host = comparableHost(list);
-  // 一覧のページを取ったときに（同じホストの順番の中で）読んだ robots.txt の結果を使う。置いた結果がなくなって
-  // いたときだけ、ここで取りにいく
-  const lines = await robots.sitemaps(list, { fetch: platform.fetch, now: platform.now() });
+  // 置いた robots.txt の結果（一覧のページや前の取得が、同じホストの順番の中で読んだもの）があれば使う。なければ、
+  // 記事のページと同じく、同じホストへの順番の中で取りにいく（docs/decisions/content.md の 17）
+  const lines =
+    robots.cachedSitemaps(list, platform.now()) ??
+    (await inHostTurn(list.hostname, input, () =>
+      robots.sitemaps(list, { fetch: platform.fetch, now: platform.now() }),
+    ));
   const sameHost = lines.filter((line) => comparableHost(line) === host);
   return sameHost.length > 0 ? sameHost : [new URL("/sitemap.xml", list.origin).href];
+}
+
+/** ホストの順番の中で task を動かす。順番を待つ間に queueSignal が中断されたら、timeout の失敗にする */
+async function inHostTurn<T>(
+  host: string,
+  input: { ticket: GateTicket; queueSignal?: AbortSignal },
+  task: () => Promise<T>,
+): Promise<T> {
+  const signal = input.queueSignal;
+  if (signal === undefined) return hostGate.run(host, input.ticket, task);
+  try {
+    return await hostGate.run(host, input.ticket, task, { signal });
+  } catch (error) {
+    if (signal.aborted && error === signal.reason) {
+      throw new FetchPageError("timeout", "stopped waiting for the turn of the host");
+    }
+    throw error;
+  }
 }
 
 /** サイトマップのファイルを 1 つ読んだ結果 */
@@ -54,7 +81,7 @@ export type SitemapFileResult =
    * 一時的に取れなかった（429、5xx、接続できない、そのオリジンの robots.txt に届かない）。サイトマップが
    * ないとはみなさず、今の理由のコードで失敗にする（決定の 4、page-feed-discovery.md の 11）
    */
-  | { status: "failed"; reason: string }
+  | { status: "failed"; reason: string; error: FetchPageError }
   /**
    * 読めなかった（sitemap_unreadable）：ない（404 など、429 を除く 4xx）、別のホストを指す（リダイレクトを
    * 含む）、robots.txt で許されていない、リダイレクトが多すぎる、サイトマップでない。reason はログと試験の
@@ -155,11 +182,11 @@ function fetchFailure(error: FetchPageError): SitemapFailure {
       return { status: "timeout" };
     case "network":
     case "robots_unreachable":
-      return { status: "failed", reason };
+      return { status: "failed", reason, error };
     case "http_status":
       // 429 と 5xx は一時的。ほかの 4xx（404 など）と、行き先のないリダイレクトは、ないものとする
       return httpStatus === 429 || (httpStatus !== undefined && httpStatus >= 500)
-        ? { status: "failed", reason }
+        ? { status: "failed", reason, error }
         : { status: "unreadable", reason };
     default:
       // robots_disallowed、blocked_url（別のホストを含む）、too_many_redirects、not_html（使わない）
@@ -184,4 +211,88 @@ async function gunzip(bytes: Uint8Array, maxBytes: number): Promise<Uint8Array> 
     },
   });
   return readLimited(compressed.pipeThrough(new DecompressionStream("gzip")), null, maxBytes);
+}
+
+/** 目次（sitemapindex）をたどる段の数（決定の 2）。この段にある目次の子がまた目次なら、上限を超える */
+const INDEX_DEPTH = FIXED_VALUES.sitemapIndexDepthCount.value;
+
+/** 数えるファイルの上限（決定の 4。最初に読む目次を除く） */
+const MAX_COUNTED_FILES = FIXED_VALUES.sitemapFilesCount.value;
+
+/** 読むファイル。depth は目次をたどった段の数（最初に読むファイルは 0） */
+export type SitemapPending = { url: string; depth: number };
+
+/**
+ * 読むファイルの並びと、ファイルの数え方（docs/decisions/page-feed-sitemaps.md の 4、13）。プレビューと、購読した
+ * あとの取得で同じものを使う。
+ *
+ * - 最初に読むファイル（`Sitemap:` の行の 5 件まで、なければ `/sitemap.xml`）を先に並べ、目次の子はそのあとに並べる
+ * - 最初に読むファイルのうち目次だったものは数えない。目次でなかったもの（読んで分かる）と、目次の子（中身によらず、
+ *   並べたときに数える）を、URL の重なりを除いて数え、20 個を超えたら上限を超えたとする
+ * - 目次は 1 段だけたどる。目次の子がまた目次なら、上限を超えたとする
+ * - 目次が別のホストを指す子は、読めなかったものとする（並べない）
+ */
+export class SitemapFiles {
+  readonly #queue: SitemapPending[];
+  /** 並べたことのあるファイル（最初に読むファイルと、目次の子） */
+  readonly #known: Set<string>;
+  /** 数えたファイル */
+  readonly #counted = new Set<string>();
+  /** 一覧のページのホスト（比べる形） */
+  readonly #site: string;
+
+  constructor(roots: readonly string[], listUrl: string) {
+    this.#queue = roots.map((url) => ({ url, depth: 0 }));
+    this.#known = new Set(roots);
+    this.#site = comparableHost(listUrl);
+  }
+
+  /** 次に読むファイル。なければ undefined */
+  next(): SitemapPending | undefined {
+    return this.#queue.shift();
+  }
+
+  /** 数えたファイルの数 */
+  get counted(): number {
+    return this.#counted.size;
+  }
+
+  /**
+   * 読めたファイルを数え、目次なら子を並べる。
+   * @returns too_large：数が上限を超えたか、目次の子がまた目次。other_host：目次が別のホストの子を指していた（ほかの
+   *   子は並べた）。ok：そのほか
+   */
+  read(
+    pending: SitemapPending,
+    file: Pick<SitemapFile, "sitemaps"> & { kind: "urlset" | "sitemapindex" },
+  ): "ok" | "too_large" | "other_host" {
+    if (file.kind === "urlset") {
+      if (pending.depth === 0) this.#counted.add(pending.url);
+      return this.#counted.size > MAX_COUNTED_FILES ? "too_large" : "ok";
+    }
+    if (pending.depth >= INDEX_DEPTH) return "too_large";
+    let otherHost = false;
+    for (const child of file.sitemaps) {
+      const url = sameSiteUrl(child, this.#site);
+      if (url === null) {
+        otherHost = true;
+        continue;
+      }
+      if (this.#known.has(url)) continue;
+      this.#known.add(url);
+      this.#counted.add(url);
+      // 上限を超えたら、残りの子は並べない（目次は 5 万件まで子を並べられる）
+      if (this.#counted.size > MAX_COUNTED_FILES) return "too_large";
+      this.#queue.push({ url, depth: pending.depth + 1 });
+    }
+    return otherHost ? "other_host" : "ok";
+  }
+}
+
+/** 一覧のページと同じホストの、http ／ https の絶対の URL なら、その形。違えば null */
+function sameSiteUrl(text: string, site: string): string | null {
+  if (!URL.canParse(text)) return null;
+  const url = new URL(text);
+  if (url.protocol !== "https:" && url.protocol !== "http:") return null;
+  return comparableHost(url) === site ? url.href : null;
 }

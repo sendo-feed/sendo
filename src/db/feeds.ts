@@ -1,4 +1,4 @@
-import { and, asc, eq, exists, inArray, isNull, lt, lte, or, sql } from "drizzle-orm";
+import { and, asc, eq, exists, inArray, isNotNull, isNull, lt, lte, or, sql } from "drizzle-orm";
 import type { Database } from ".";
 import { chunked } from "./chunk";
 import { type Feed, type FeedErrorCode, feeds, type NewFeed, subscriptions } from "./schema";
@@ -16,9 +16,77 @@ export async function findFeedByUrl(db: Database, url: string): Promise<Feed | u
     .get();
 }
 
-/** 記事の一覧のページから作るフィードを、鍵（normalizePageFeedUrl）で引く */
+/** 記事の一覧のページから作るフィード（カードの方式）を、鍵（normalizePageFeedUrl）で引く */
 export async function findPageFeedByKey(db: Database, pageKey: string): Promise<Feed | undefined> {
-  return db.select().from(feeds).where(eq(feeds.pageKey, pageKey)).get();
+  return db
+    .select()
+    .from(feeds)
+    .where(and(eq(feeds.pageKey, pageKey), isNull(feeds.sitemapPrefixes)))
+    .get();
+}
+
+/**
+ * サイトマップの方式のフィードを、一覧のページの鍵と区切りの集まり（feeds/sitemap-prefixes.ts の
+ * canonicalSitemapPrefixes で整えたもの）の組で引く（docs/decisions/page-feed-sitemaps.md の 1）
+ */
+export async function findSitemapFeedByKey(
+  db: Database,
+  input: { pageKey: string; sitemapPrefixes: readonly string[] },
+): Promise<Feed | undefined> {
+  return db
+    .select()
+    .from(feeds)
+    .where(
+      and(eq(feeds.pageKey, input.pageKey), eq(feeds.sitemapPrefixes, [...input.sitemapPrefixes])),
+    )
+    .get();
+}
+
+/**
+ * サイトマップの方式のフィードを登録する（docs/decisions/page-feed-sitemaps.md の 1）。一覧のページの鍵と区切りの
+ * 集まりの組が同じフィードがすでにあれば、それを返す。2 つの登録が同時に来ても、組の一意制約で 1 件にまとまる
+ */
+export async function insertSitemapFeed(
+  db: Database,
+  input: {
+    id: string;
+    url: string;
+    pageKey: string;
+    sitemapPrefixes: readonly string[];
+    title: string | null;
+    now: Date;
+  },
+): Promise<{ feed: Feed; created: boolean }> {
+  const inserted = await db
+    .insert(feeds)
+    .values({
+      id: input.id,
+      url: input.url,
+      pageKey: input.pageKey,
+      sitemapPrefixes: [...input.sitemapPrefixes],
+      title: input.title,
+      siteUrl: input.url,
+      nextFetchAt: input.now,
+      createdAt: input.now,
+    })
+    .onConflictDoNothing()
+    .returning()
+    .get();
+  if (inserted) return { feed: inserted, created: true };
+
+  const existing = await findSitemapFeedByKey(db, input);
+  if (!existing) throw new Error(`sitemap feed disappeared while inserting: ${input.pageKey}`);
+  return { feed: existing, created: false };
+}
+
+/** サイトマップの方式のフィードか（記事のページの仕事が、記事に「フィードに載っている」印を付けるかを決める） */
+export async function isSitemapFeed(db: Database, id: string): Promise<boolean> {
+  const row = await db
+    .select({ id: feeds.id })
+    .from(feeds)
+    .where(and(eq(feeds.id, id), isNotNull(feeds.sitemapPrefixes)))
+    .get();
+  return row !== undefined;
 }
 
 /**
@@ -202,6 +270,11 @@ export async function recordFetchSuccess(
      * 基準の集まりを書き換え、省けば今のままにする（変わっていない一覧の 304）
      */
     pageLayout?: { baseline?: Uint8Array };
+    /**
+     * サイトマップの方式のフィードで、区切りに合う URL をすべて見た記録に書けた（docs/decisions/page-feed-sitemaps.md
+     * の 6）。基準ができた印がなければ、now を書く
+     */
+    sitemapBaseline?: boolean;
   },
 ): Promise<Pick<Feed, "id" | "siteUrl" | "iconUrl" | "iconCheckedAt"> | undefined> {
   const sameConnection = input.discord && eq(feeds.discordConnectionId, input.discord.connectionId);
@@ -244,6 +317,9 @@ export async function recordFetchSuccess(
         pageHoldCount: 0,
         pageAcceptedAt: input.now,
       }),
+      ...(input.sitemapBaseline && {
+        sitemapBaselineAt: sql`coalesce(${feeds.sitemapBaselineAt}, ${input.now.getTime()})`,
+      }),
     })
     .where(and(eq(feeds.id, id), current))
     .returning({
@@ -254,6 +330,15 @@ export async function recordFetchSuccess(
     })
     .get();
   if (!recorded) {
+    // 後から始めた試行が先に記録されていても、全件を書けた基準の印は残す（docs/decisions/page-feed-sitemaps.md の 6）
+    if (input.sitemapBaseline) {
+      await db
+        .update(feeds)
+        .set({
+          sitemapBaselineAt: sql`coalesce(${feeds.sitemapBaselineAt}, ${input.now.getTime()})`,
+        })
+        .where(and(eq(feeds.id, id), isNotNull(feeds.sitemapPrefixes)));
+    }
     // 後から始めた試行が先に記録されていても、この成功の時刻は残す。
     await db
       .update(feeds)

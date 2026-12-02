@@ -1,4 +1,4 @@
-import { findFeedByUrl, insertFeed, insertPageFeed } from "../db/feeds";
+import { findFeedByUrl, insertFeed, insertPageFeed, insertSitemapFeed } from "../db/feeds";
 import { backfillInbox } from "../db/inbox";
 import type { Feed } from "../db/schema";
 import {
@@ -15,7 +15,8 @@ import { enqueueQueuedJudges } from "../jobs/tag-judging";
 import type { Platform } from "../platform";
 import { FIXED_VALUES } from "../platform/config-values";
 import { normalizePageFeedUrl } from "../translation/source-url";
-import { readListPage } from "./preview";
+import { PreviewError, readListPage } from "./preview";
+import { areSitemapPrefixes, canonicalSitemapPrefixes } from "./sitemap-prefixes";
 
 /*
  * URL から購読する手続き。REST API と MCP で同じものを使う。
@@ -74,11 +75,19 @@ export async function subscribeToUrl(
     url: string;
     folderId: string | null;
     workspaceId?: string | null | undefined;
+    /**
+     * サイトマップの区切り（docs/decisions/page-feed-sitemaps.md の 1、3）。渡せば、プレビューがサイトマップの区切りの
+     * 候補を返すときだけ、サイトマップの方式のフィードとして購読する。形は呼ぶ側が areSitemapPrefixes で確かめる
+     */
+    sitemapPrefixes?: readonly string[] | undefined;
   },
 ): Promise<{ subscription: SubscriptionWithFeed; created: boolean }> {
   const { db } = platform;
   const url = toFetchableUrl(input.url);
   if (input.workspaceId != null) await requireWorkspace(db, input.userId, input.workspaceId);
+  if (input.sitemapPrefixes !== undefined) {
+    return subscribeToSitemap(platform, { ...input, url, sitemapPrefixes: input.sitemapPrefixes });
+  }
 
   // 取りにいく URL がそのまま同じふつうのフィードがあれば、取得せずに購読する。記事の一覧のページのフィードには
   // 当てない（そのサイトがあとでフィードを出したら、ふつうのフィードに入れるよう、決定の 12 の順に探し直す）。
@@ -128,6 +137,64 @@ async function subscribeToListPage(
     url: page.url,
     pageKey,
     title: normalizeText(page.title ?? undefined, TITLE_CHARS),
+    now: platform.now(),
+  });
+  return subscribeFeed(platform, { ...input, feed, feedCreated });
+}
+
+/**
+ * 区切りを選んだ購読（docs/decisions/page-feed-sitemaps.md の 1、3）。プレビューと同じ順に、ふつうのフィードを探し、
+ * 見つからなければ一覧のページとして取り直し、同じホストのカードが 0 件ならサイトマップを読む。サイトマップの区切りの
+ * 候補を返すときだけ、一覧のページの鍵と区切りの集まりの組で、サイトマップの方式のフィードとして購読する。名前は
+ * 一覧のページの `<title>`（なければ `og:site_name`）に区切りを添える。選んだ区切りが候補の中にあるかは問わない
+ * （候補は先頭の 1 段だけなので、もっと深い区切りも選べる）
+ * @throws PreviewError ふつうのフィードがある、同じホストのカードがある、別のホストのカードだけでサイトマップがないか、
+ *   まとめられる URL がない（sitemap_not_available）。カードもサイトマップもない（no_articles）など、ほかはプレビューと同じ
+ */
+async function subscribeToSitemap(
+  platform: Platform,
+  input: {
+    userId: string;
+    url: URL;
+    folderId: string | null;
+    workspaceId?: string | null | undefined;
+    sitemapPrefixes: readonly string[];
+  },
+): Promise<{ subscription: SubscriptionWithFeed; created: boolean }> {
+  if (!areSitemapPrefixes(input.sitemapPrefixes)) {
+    throw new RangeError("sitemapPrefixes must be 1 to 5 paths that start and end with /");
+  }
+  const sitemapPrefixes = canonicalSitemapPrefixes(input.sitemapPrefixes);
+  try {
+    await discoverFeed(input.url, { fetch: platform.fetch });
+    throw new PreviewError(
+      "sitemap_not_available",
+      "a feed was found at the URL; subscribe without sitemapPrefixes",
+    );
+  } catch (error) {
+    if (!(error instanceof DiscoverError) || error.code !== "feed_not_found") throw error;
+  }
+  const page = await readListPage(platform, input.url, { sitemap: true });
+  if (page.sitemap === null) {
+    throw new PreviewError(
+      "sitemap_not_available",
+      "the page offers no sitemap prefixes (it has article cards on the same host, or only cards on other hosts and no sitemap); subscribe without sitemapPrefixes",
+    );
+  }
+  const pageKey = normalizePageFeedUrl(page.url);
+  if (pageKey === null) throw new Error(`the list page URL cannot be a key: ${page.url}`);
+  // 名前は区切りを添えたあとの全体で 500 文字まで（ふつうのフィードの名前と同じ上限）。長いタイトルでも区切りが
+  // 消えないよう、タイトルの側を、添える区切りの長さの分だけ短く切る。区切りだけで 500 文字を超えるときは、全体を切る
+  const suffix = `(${sitemapPrefixes.join(", ")})`;
+  const room = TITLE_CHARS - [...suffix].length - 1;
+  const name = room >= 1 ? normalizeText(page.title ?? undefined, room) : null;
+  const labelled = name === null ? suffix : `${name} ${suffix}`;
+  const { feed, created: feedCreated } = await insertSitemapFeed(platform.db, {
+    id: crypto.randomUUID(),
+    url: page.url,
+    pageKey,
+    sitemapPrefixes,
+    title: normalizeText(labelled, TITLE_CHARS),
     now: platform.now(),
   });
   return subscribeFeed(platform, { ...input, feed, feedCreated });

@@ -522,7 +522,7 @@ describe("GET /api/v1/feeds/preview（サイトマップ）", () => {
   );
 
   it(
-    "目次は 1 段たどり、目次の中の目次は読まない",
+    "目次の子がまた目次なら、1 段を超えるので、その中は読まずに 422（sitemap_too_large）を返す（#615 の数え方）",
     async () => {
       const s = site((host) => {
         const origin = `https://${host}`;
@@ -540,11 +540,68 @@ describe("GET /api/v1/feeds/preview（サイトマップ）", () => {
 
       const res = await preview(platform, `${s.origin}/news`);
 
-      expect(res.status).toBe(200);
-      expect(await res.json()).toMatchObject({
-        page: { sitemap: { groups: [{ prefix: "/inside/", count: 3 }], partial: false } },
-      });
+      expect(res.status).toBe(422);
+      expect(await res.json()).toMatchObject({ error: { code: "sitemap_too_large" } });
+      expect(paths(s.calls)).toContain("/sitemap-nested.xml");
       expect(paths(s.calls)).not.toContain("/sitemap-deep.xml");
+    },
+    SLOW,
+  );
+
+  it(
+    "最初に読む目次でないファイル 2 個と目次の子 19 個（合わせて 21 個）は、3 個を読んだところで数えて 422（sitemap_too_large）を返す（#615 の数え方）",
+    async () => {
+      const host = `${crypto.randomUUID()}.example.com`;
+      const origin = `https://${host}`;
+      const robots = `User-agent: *\nAllow: /\nSitemap: ${origin}/posts-a.xml\nSitemap: ${origin}/posts-b.xml\nSitemap: ${origin}/index.xml\n`;
+      const fetched = fakeFetch((url) => {
+        if (url.pathname === "/robots.txt") return new Response(robots);
+        if (url.hostname !== host) return new Response("not found", { status: 404 });
+        if (url.pathname === "/news") return scriptPage();
+        if (url.pathname === "/posts-a.xml") return xmlResponse(urlset(pages(origin, "/a/", 2)));
+        if (url.pathname === "/posts-b.xml") return xmlResponse(urlset(pages(origin, "/b/", 2)));
+        if (url.pathname === "/index.xml") {
+          return xmlResponse(
+            sitemapIndex(Array.from({ length: 19 }, (_, i) => `${origin}/child-${i + 1}.xml`)),
+          );
+        }
+        return xmlResponse(urlset(pages(origin, "/c/", 1)));
+      });
+      const { platform } = createTestPlatform({ fetch: fetched.fetch, pageFeed });
+
+      const res = await preview(platform, `${origin}/news`);
+
+      expect(res.status).toBe(422);
+      expect(await res.json()).toMatchObject({ error: { code: "sitemap_too_large" } });
+      expect(paths(fetched.calls).filter((path) => path.startsWith("/child-"))).toEqual([]);
+    },
+    SLOW,
+  );
+
+  it(
+    "最初に読む目次でないファイル 1 個と目次の子 19 個（合わせて 20 個）は、候補を返す",
+    async () => {
+      const host = `${crypto.randomUUID()}.example.com`;
+      const origin = `https://${host}`;
+      const robots = `User-agent: *\nAllow: /\nSitemap: ${origin}/posts-a.xml\nSitemap: ${origin}/index.xml\n`;
+      const fetched = fakeFetch((url) => {
+        if (url.pathname === "/robots.txt") return new Response(robots);
+        if (url.hostname !== host) return new Response("not found", { status: 404 });
+        if (url.pathname === "/news") return scriptPage();
+        if (url.pathname === "/posts-a.xml") return xmlResponse(urlset(pages(origin, "/a/", 2)));
+        if (url.pathname === "/index.xml") {
+          return xmlResponse(
+            sitemapIndex(Array.from({ length: 19 }, (_, i) => `${origin}/child-${i + 1}.xml`)),
+          );
+        }
+        return xmlResponse(urlset(pages(origin, "/c/", 1)));
+      });
+      const { platform } = createTestPlatform({ fetch: fetched.fetch, pageFeed });
+
+      const res = await preview(platform, `${origin}/news`);
+
+      expect(res.status).toBe(200);
+      expect(await res.json()).toMatchObject({ page: { sitemap: { partial: true } } });
     },
     SLOW,
   );

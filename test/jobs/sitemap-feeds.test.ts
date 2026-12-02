@@ -1,0 +1,1326 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { GateTicket } from "../../src/fetcher/host-gate";
+import { hostGate } from "../../src/fetcher/polite-fetch";
+import { runJob } from "../../src/jobs";
+import type { Job } from "../../src/jobs/job";
+import type { PageFeedReader } from "../../src/platform";
+import { createSqliteJobQueue } from "../../src/platform/node/job-queue";
+import {
+  createPageContentExtractor,
+  createPageFeedReader,
+  loadNativeModule,
+} from "../../src/platform/node/native";
+import { defaultConfigValues } from "../../src/platform/resolve-config-values";
+import { normalizeSourceUrl } from "../../src/translation/source-url";
+import { NATIVE_MODULE, testDb } from "../db";
+import {
+  clockedDatabase,
+  createSessionHeaders,
+  createTestPlatform,
+  createUser,
+  fakeFetch,
+  requestApp,
+  setStorageLimitBytes,
+} from "../helpers";
+import { createDevice, createPushService } from "../push-service";
+
+/*
+ * サイトマップの方式のフィード（docs/decisions/page-feed-sitemaps.md の 1、3〜6、10〜12）。購読は REST API、
+ * サイトマップの取得と記事のページの仕事は仕事の表（本番と同じ SQLite の表）から動かす。サイトマップを読む処理と
+ * 本文を抜く処理は本物（Rust）。DB の時計は止めて、テストが進める。
+ *
+ * 同じホストへの取得の順番（fetcher/host-gate.ts）は、前の取得から 1 秒空ける。サイトマップと記事のページは同じ
+ * ホストにあるので、順番が見る Date.now だけを、読むたびに 2 秒進むものに差し替えて、待たずに済ませる。
+ */
+
+const native = loadNativeModule(NATIVE_MODULE);
+const pageFeed = createPageFeedReader(native);
+const pageContent = createPageContentExtractor(native);
+
+const SECOND = 1000;
+const MINUTE = 60 * SECOND;
+const HOUR = 60 * MINUTE;
+const DAY = 24 * HOUR;
+
+/** 動かす仕事。ほかの仕事（言語の判定、解析など）は、動かさずに消す */
+const RUN_JOBS = new Set<Job["type"]>([
+  "fetch-feed",
+  "fetch-page-articles",
+  "extract-page",
+  "send-bell-notification",
+  "bundle-bell-notifications",
+]);
+
+/** 1,000 件を超える URL のサイトマップを作り、読むテストの時間の上限 */
+const SLOW = 30_000;
+
+beforeEach(async () => {
+  // 仕事の表はテストファイルの中で共有される。前のテストの仕事を動かさない
+  await testDb.prepare("DELETE FROM job_queue").run();
+  // 保存容量を差し替えたテストのあとも、上限を既定に戻しておく
+  await testDb.prepare("UPDATE storage_usage SET limit_bytes = 10737418240 WHERE id = 1").run();
+  let ms = Date.now();
+  vi.spyOn(Date, "now").mockImplementation(() => {
+    ms += 2 * SECOND;
+    return ms;
+  });
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+const escapeHtml = (text: string) =>
+  text
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;");
+
+/** 記事のページ */
+function articleHtml(title: string) {
+  const paragraphs = Array.from(
+    { length: 8 },
+    (_, i) =>
+      `<p>これは記事の本文の段落 ${i} です。本文だと判断できるように、ある程度の長さの文章を、いくつかの段落に分けて書いておきます。</p>`,
+  ).join("");
+  return `<!doctype html><html><head><title>${escapeHtml(title)}</title></head><body><article><h1>見出し</h1>${paragraphs}</article></body></html>`;
+}
+
+const html = (body: string) =>
+  new Response(body, { headers: { "content-type": "text/html; charset=utf-8" } });
+
+const xml = (body: string) =>
+  new Response(body, { headers: { "content-type": "application/xml" } });
+
+type Entry = { url: string; lastmod?: number };
+
+const urlset = (entries: readonly Entry[]) =>
+  `<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${entries
+    .map(
+      (entry) =>
+        `<url><loc>${entry.url}</loc>${
+          entry.lastmod === undefined
+            ? ""
+            : `<lastmod>${new Date(entry.lastmod).toISOString()}</lastmod>`
+        }</url>`,
+    )
+    .join("")}</urlset>`;
+
+const sitemapIndex = (children: readonly string[]) =>
+  `<?xml version="1.0" encoding="UTF-8"?><sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${children
+    .map((url) => `<sitemap><loc>${url}</loc></sitemap>`)
+    .join("")}</sitemapindex>`;
+
+/**
+ * 時計、サイト（一覧のページ、robots.txt、サイトマップ、記事のページ）、仕事の表をそろえる。サイトは
+ * https://<ホスト>/ に置き、一覧のページは /news（JavaScript で記事を描くページ）。中身はテストが書き換える
+ */
+function createWorld(options: { push?: boolean; pageFeed?: PageFeedReader } = {}) {
+  const clock = { ms: Math.floor(Date.now() / SECOND) * SECOND };
+  let hook: { match: RegExp; run: () => Promise<void> } | undefined;
+  const db = clockedDatabase(clock, async (sql) => {
+    const current = hook;
+    if (current?.match.test(sql)) {
+      hook = undefined;
+      await current.run();
+    }
+  });
+  const now = () => new Date(clock.ms);
+  const host = `${crypto.randomUUID()}.example.com`;
+  const origin = `https://${host}`;
+  const site = {
+    title: "ブログ | Example",
+    /** 一覧のページの本文に足す HTML（カードなど） */
+    body: "",
+    /** <head> に足す要素（フィードの <link> など） */
+    head: "",
+    /** robots.txt の Sitemap: の行。空なら /sitemap.xml を読む */
+    sitemaps: [] as string[],
+  };
+  /** パスごとの応答（サイトマップのファイル、記事のページ、フィード） */
+  const files = new Map<string, () => Response | Promise<Response>>();
+  const service = createPushService();
+  /** 取りにいったパス */
+  const fetched: string[] = [];
+  const fake = fakeFetch(async (url, init) => {
+    if (service.has(url)) return service.receive(url, init);
+    if (url.hostname !== host) return new Response("not found", { status: 404 });
+    fetched.push(url.pathname);
+    if (url.pathname === "/robots.txt") {
+      return new Response(
+        `User-agent: *\nAllow: /\n${site.sitemaps.map((line) => `Sitemap: ${line}\n`).join("")}`,
+      );
+    }
+    if (url.pathname === "/news") {
+      return html(
+        `<!doctype html><html><head><title>${escapeHtml(site.title)}</title>${site.head}</head><body><div id="root"></div><script>render()</script>${site.body}</body></html>`,
+      );
+    }
+    const file = files.get(url.pathname);
+    return file ? file() : new Response("not found", { status: 404 });
+  });
+  const jobs = createSqliteJobQueue(db, { now });
+  const { platform } = createTestPlatform({
+    db,
+    jobs,
+    fetch: fake.fetch,
+    now,
+    pageFeed: options.pageFeed ?? pageFeed,
+    pageContent,
+    configValues: defaultConfigValues(),
+    ...(options.push && {
+      push: { subject: "mailto:admin@example.com", readerOrigin: "https://reader.example.com" },
+    }),
+  });
+  const run = (job: Job) => (RUN_JOBS.has(job.type) ? runJob(platform, job) : Promise.resolve());
+
+  return {
+    clock,
+    platform,
+    jobs,
+    service,
+    site,
+    files,
+    fetched,
+    host,
+    origin,
+    listUrl: `${origin}/news`,
+    now,
+    advance(ms: number) {
+      clock.ms += ms;
+    },
+    /** match に当たる文を実行する直前に、一度だけ run を動かす */
+    before(match: RegExp, run: () => Promise<void>) {
+      hook = { match, run };
+    },
+    /** path にサイトマップ（urlset）を置く */
+    urlset(path: string, entries: readonly Entry[]) {
+      const body = urlset(entries);
+      files.set(path, () => xml(body));
+    },
+    /** path にサイトマップの目次を置く */
+    index(path: string, children: readonly string[]) {
+      const body = sitemapIndex(children);
+      files.set(path, () => xml(body));
+    },
+    /** 記事のページを置く */
+    article(url: string, page: string | (() => Response)) {
+      files.set(new URL(url).pathname, typeof page === "string" ? () => html(page) : page);
+    },
+    /** 時期の来た仕事を、なくなるまで動かす */
+    async drain() {
+      for (let round = 0; round < 100; round++) {
+        if ((await jobs.runDue(run, 10)) === 0) return;
+      }
+      throw new Error("jobs kept coming");
+    },
+    /** 一覧のページを REST API で購読する */
+    subscribe(token: string, sitemapPrefixes: unknown, url = `${origin}/news`) {
+      return requestApp(platform, "/api/v1/feeds", {
+        method: "POST",
+        json: { url, sitemapPrefixes },
+        token,
+      });
+    },
+  };
+}
+
+type World = ReturnType<typeof createWorld>;
+
+/** origin の下の、パスの先頭が prefix の URL を count 件（番号は from から） */
+const urls = (origin: string, prefix: string, count: number, from = 1) =>
+  Array.from({ length: count }, (_, i) => `${origin}${prefix}post-${from + i}`);
+
+const entries = (list: readonly string[]): Entry[] => list.map((url) => ({ url }));
+
+/** REST API で区切りを付けて購読し、フィードの ID を返す。購読が積んだ最初の取得の仕事は、動かさない */
+async function subscribed(world: World, token: string, prefixes: unknown = ["/inside/"]) {
+  const res = await world.subscribe(token, prefixes);
+  expect(res.status).toBe(201);
+  const { feed } = (await res.json()) as { feed: { id: string } };
+  await dropJobs();
+  return feed.id;
+}
+
+/** 積んだ仕事を消す */
+async function dropJobs() {
+  await testDb.prepare("DELETE FROM job_queue").run();
+}
+
+/** 時計を進めて、フィードを取得する仕事を 1 回動かす（記事のページの仕事は動かさない） */
+async function fetchOnce(world: World, feedId: string, after = HOUR) {
+  world.advance(after);
+  await runJob(world.platform, { type: "fetch-feed", feedId });
+}
+
+/** 時計を進めて、フィードを取得する仕事を積み、記事のページの仕事まで動かす */
+async function fetchAndDrain(world: World, feedId: string, after = HOUR) {
+  world.advance(after);
+  await world.jobs.enqueue([{ type: "fetch-feed", feedId }]);
+  await world.drain();
+}
+
+async function seenGuids(feedId: string) {
+  const { results } = await testDb
+    .prepare("SELECT guid FROM sitemap_seen WHERE feed_id = ? ORDER BY guid")
+    .bind(feedId)
+    .all<{ guid: string }>();
+  return results.map((row) => row.guid);
+}
+
+async function seenCount(feedId: string) {
+  return (
+    (await testDb
+      .prepare("SELECT count(*) AS n FROM sitemap_seen WHERE feed_id = ?")
+      .bind(feedId)
+      .first<number>("n")) ?? 0
+  );
+}
+
+type QueueRow = {
+  id: string;
+  guid: string;
+  url: string;
+  title: string | null;
+  listed_at: number | null;
+  previous_success_at: number | null;
+  given_up_at: number | null;
+};
+
+async function queueRows(feedId: string) {
+  const { results } = await testDb
+    .prepare("SELECT * FROM page_article_queue WHERE feed_id = ? ORDER BY rowid")
+    .bind(feedId)
+    .all<QueueRow>();
+  return results;
+}
+
+type FeedRow = {
+  title: string | null;
+  sitemap_prefixes: string | null;
+  sitemap_baseline_at: number | null;
+  last_error_code: string | null;
+  last_successful_fetch_at: number | null;
+  next_fetch_at: number;
+};
+
+async function feedRow(feedId: string) {
+  const row = await testDb
+    .prepare("SELECT * FROM feeds WHERE id = ?")
+    .bind(feedId)
+    .first<FeedRow>();
+  if (!row) throw new Error(`no feed: ${feedId}`);
+  return row;
+}
+
+async function articleRows(feedId: string) {
+  const { results } = await testDb
+    .prepare("SELECT * FROM articles WHERE feed_id = ? ORDER BY rowid")
+    .bind(feedId)
+    .all<{ id: string; url: string; title: string; in_current_feed: number }>();
+  return results;
+}
+
+async function usedBytes() {
+  return (
+    (await testDb.prepare("SELECT bytes FROM storage_usage WHERE id = 1").first<number>("bytes")) ??
+    0
+  );
+}
+
+const guidOf = (url: string) => {
+  const guid = normalizeSourceUrl(url);
+  if (guid === null) throw new Error(`not an article URL: ${url}`);
+  return guid;
+};
+
+const guidsOf = (list: readonly string[]) => list.map(guidOf).sort();
+
+/** 言葉のベルを付け、通知を受ける端末を登録して、その端末の宛先を返す */
+async function ringOn(world: World, token: string, userId: string, feedId: string, words: string) {
+  const bell = await requestApp(world.platform, "/api/v1/bells", {
+    method: "POST",
+    json: { words, feedId },
+    token,
+  });
+  expect(bell.status).toBe(201);
+  const device = await createDevice();
+  const endpoint = world.service.endpoint(device);
+  const registered = await requestApp(world.platform, "/api/v1/push/registration", {
+    method: "PUT",
+    token: null,
+    headers: await createSessionHeaders(userId),
+    json: { endpoint, expirationTime: null, keys: device.keys },
+  });
+  expect(registered.status).toBe(204);
+  world.advance(SECOND);
+  return endpoint;
+}
+
+describe("区切りを付けた購読（docs/decisions/page-feed-sitemaps.md の 1、3）", () => {
+  it("プレビューがサイトマップの候補を返す URL を区切りで購読すると、201 でサイトマップの方式のフィードになり、取得の仕事を積む。含まれる区切りを足しても同じフィードで、ほかの区切りは別のフィード", async () => {
+    const world = createWorld();
+    world.urlset("/sitemap.xml", [
+      ...entries(urls(world.origin, "/inside/", 3)),
+      ...entries(urls(world.origin, "/news/", 2)),
+    ]);
+    const a = await createUser();
+    const b = await createUser();
+
+    const first = await world.subscribe(a.token, ["/inside/"]);
+    expect(first.status).toBe(201);
+    const { feed } = (await first.json()) as { feed: { id: string; url: string; title: string } };
+    expect(feed).toMatchObject({ url: world.listUrl, title: "ブログ | Example (/inside/)" });
+    const { results: queued } = await testDb
+      .prepare(
+        "SELECT 1 FROM job_queue WHERE json_extract(job, '$.type') = 'fetch-feed' AND json_extract(job, '$.feedId') = ?",
+      )
+      .bind(feed.id)
+      .all();
+    expect(queued).toHaveLength(1);
+    expect(await feedRow(feed.id)).toMatchObject({
+      sitemap_prefixes: JSON.stringify(["/inside/"]),
+      sitemap_baseline_at: null,
+    });
+
+    // 同じ区切りと、ほかの区切りに含まれる長い区切りは除いて扱う
+    const same = await world.subscribe(b.token, ["/inside/a/", "/inside/", "/inside/"]);
+    expect(same.status).toBe(201);
+    expect(((await same.json()) as { feed: { id: string } }).feed.id).toBe(feed.id);
+
+    const news = await world.subscribe(b.token, ["/news/"]);
+    expect(news.status).toBe(201);
+    const other = ((await news.json()) as { feed: { id: string; title: string } }).feed;
+    expect(other.id).not.toBe(feed.id);
+    expect(other.title).toBe("ブログ | Example (/news/)");
+
+    // 並べ替えた形を鍵にするので、順を変えても同じフィード
+    const both = await world.subscribe(a.token, ["/news/", "/inside/"]);
+    const reversed = await world.subscribe(b.token, ["/inside/", "/news/"]);
+    expect(both.status).toBe(201);
+    expect(reversed.status).toBe(201);
+    const bothId = ((await both.json()) as { feed: { id: string } }).feed.id;
+    expect(((await reversed.json()) as { feed: { id: string } }).feed.id).toBe(bothId);
+    expect(await feedRow(bothId)).toMatchObject({
+      sitemap_prefixes: JSON.stringify(["/inside/", "/news/"]),
+      title: "ブログ | Example (/inside/, /news/)",
+    });
+  });
+
+  it("同じホストのカードがあるページと、ふつうのフィードがあるページでは、区切りを付けた購読を 422（sitemap_not_available）で断り、フィードを作らない", async () => {
+    const world = createWorld();
+    world.urlset("/sitemap.xml", entries(urls(world.origin, "/inside/", 3)));
+    world.site.body = `<main>${[1, 2]
+      .map((i) => `<article><a href="/inside/post-${i}"><h3>記事 ${i}</h3></a></article>`)
+      .join("")}</main>`;
+    const user = await createUser();
+
+    const cards = await world.subscribe(user.token, ["/inside/"]);
+    expect(cards.status).toBe(422);
+    expect(await cards.json()).toMatchObject({ error: { code: "sitemap_not_available" } });
+
+    world.site.body = "";
+    world.site.head = '<link rel="alternate" type="application/rss+xml" href="/feed.xml">';
+    world.files.set(
+      "/feed.xml",
+      () =>
+        new Response(
+          `<?xml version="1.0"?><rss version="2.0"><channel><title>フィード</title><item><title>a</title><link>${world.origin}/a</link></item></channel></rss>`,
+          { headers: { "content-type": "application/rss+xml" } },
+        ),
+    );
+    const feed = await world.subscribe(user.token, ["/inside/"]);
+    expect(feed.status).toBe(422);
+    expect(await feed.json()).toMatchObject({ error: { code: "sitemap_not_available" } });
+
+    const count = await testDb
+      .prepare("SELECT count(*) AS n FROM feeds WHERE url LIKE ?")
+      .bind(`${world.origin}%`)
+      .first<number>("n");
+    expect(count).toBe(0);
+  });
+
+  it.each([
+    ["6 個", ["/a/", "/b/", "/c/", "/d/", "/e/", "/f/"]],
+    ["/ で終わらない区切り", ["/inside"]],
+    ["/ で始まらない区切り", ["inside/"]],
+    ["201 文字の区切り", [`/${"a".repeat(199)}/`]],
+    ["空の並び", []],
+    // URL のパスとして読んだ形（%XX にした形）と違う区切り
+    ["ASCII でない文字の区切り", ["/日本/"]],
+    ["空白のある区切り", ["/a b/"]],
+    ["? のある区切り", ["/a?/"]],
+    ["# のある区切り", ["/a#/"]],
+    ["// で始まる区切り", ["//x/"]],
+    [".. を含む区切り", ["/a/../"]],
+  ])("%sは 400 で断り、取りにいかない", async (_, prefixes) => {
+    const world = createWorld();
+    world.urlset("/sitemap.xml", entries(urls(world.origin, "/inside/", 3)));
+    const user = await createUser();
+
+    const res = await world.subscribe(user.token, prefixes);
+
+    expect(res.status).toBe(400);
+    expect(await res.json()).toMatchObject({ error: { code: "invalid_request" } });
+    expect(world.fetched).toEqual([]);
+  });
+
+  it("5 個と、200 文字ちょうどの区切りは受ける", async () => {
+    const world = createWorld();
+    world.urlset("/sitemap.xml", entries(urls(world.origin, "/inside/", 3)));
+    const user = await createUser();
+    const long = `/${"a".repeat(198)}/`;
+
+    const res = await world.subscribe(user.token, ["/a/", "/b/", "/c/", "/d/", long]);
+
+    expect(res.status).toBe(201);
+    const { feed } = (await res.json()) as { feed: { id: string } };
+    expect(JSON.parse((await feedRow(feed.id)).sitemap_prefixes ?? "null")).toEqual([
+      "/a/",
+      long,
+      "/b/",
+      "/c/",
+      "/d/",
+    ]);
+  });
+});
+
+describe("基準を作る（docs/decisions/page-feed-sitemaps.md の 6）", () => {
+  it("購読して最初の取得では、区切りに合う URL をすべて見た記録にし、待ちの行を入れずに基準の印を書く。区切りそのものとサイトの最初のページは記事にしない", async () => {
+    const world = createWorld();
+    const inside = urls(world.origin, "/inside/", 3);
+    world.urlset("/sitemap.xml", [
+      ...entries(inside),
+      // 正規化すると同じ URL、区切りそのもの、サイトの最初のページ、ほかの区切りの URL
+      { url: `${inside[0]}/?utm_source=x` },
+      { url: `${world.origin}/inside/` },
+      { url: `${world.origin}/` },
+      ...entries(urls(world.origin, "/news/", 2)),
+    ]);
+    const user = await createUser();
+    const feedId = await subscribed(world, user.token);
+    const before = await usedBytes();
+
+    await fetchAndDrain(world, feedId);
+
+    expect(await seenGuids(feedId)).toEqual(guidsOf(inside));
+    expect(await queueRows(feedId)).toEqual([]);
+    expect(await articleRows(feedId)).toEqual([]);
+    const row = await feedRow(feedId);
+    expect(row.sitemap_baseline_at).toBe(world.now().getTime());
+    expect(row.last_error_code).toBeNull();
+    // 見た記録は、正規化した URL のバイト数に 1 行 128 バイトを足して保存容量に数える
+    const bytes = guidsOf(inside).reduce(
+      (sum, guid) => sum + 128 + new TextEncoder().encode(guid).length,
+      0,
+    );
+    expect(await usedBytes()).toBe(before + bytes);
+  });
+
+  it("区切りに合う URL が 0 件なら no_articles の失敗にし、印を付けない", async () => {
+    const world = createWorld();
+    world.urlset("/sitemap.xml", entries(urls(world.origin, "/news/", 2)));
+    const user = await createUser();
+    const feedId = await subscribed(world, user.token);
+
+    await fetchOnce(world, feedId);
+
+    expect(await feedRow(feedId)).toMatchObject({
+      last_error_code: "no_articles",
+      sitemap_baseline_at: null,
+    });
+    expect(await seenCount(feedId)).toBe(0);
+  });
+
+  it(
+    "見た記録を書く途中で落ちても、印は付かず、次の取得が残りを入れて全件を書いたあとで印を付ける",
+    async () => {
+      const world = createWorld();
+      const inside = urls(world.origin, "/inside/", 1500);
+      world.urlset("/sitemap.xml", entries(inside));
+      const user = await createUser();
+      const feedId = await subscribed(world, user.token);
+      // 1 つの文で足すのは 1,000 行まで。2 つめの文の直前で落とす
+      world.before(/insert into sitemap_seen/, async () => {
+        world.before(/insert into sitemap_seen/, async () => {
+          throw new Error("落ちた");
+        });
+      });
+
+      await expect(fetchOnce(world, feedId)).rejects.toThrow();
+      expect(await seenCount(feedId)).toBe(1000);
+      expect((await feedRow(feedId)).sitemap_baseline_at).toBeNull();
+
+      await fetchOnce(world, feedId);
+
+      expect(await seenCount(feedId)).toBe(1500);
+      expect(await queueRows(feedId)).toEqual([]);
+      expect((await feedRow(feedId)).sitemap_baseline_at).toBe(world.now().getTime());
+    },
+    SLOW,
+  );
+
+  it("保存容量が上限に届いているときは、サイトマップを読まず、何も入れない", async () => {
+    const world = createWorld();
+    world.urlset("/sitemap.xml", entries(urls(world.origin, "/inside/", 3)));
+    const user = await createUser();
+    const feedId = await subscribed(world, user.token);
+    setStorageLimitBytes(world.platform, await usedBytes());
+    const before = world.fetched.length;
+
+    await fetchOnce(world, feedId);
+
+    expect(world.fetched.length).toBe(before);
+    expect(await seenCount(feedId)).toBe(0);
+    expect((await feedRow(feedId)).sitemap_baseline_at).toBeNull();
+  });
+
+  it("使用量が上限の下でも、見た記録を足すと上限を超えるなら入れず、印を付けない", async () => {
+    const world = createWorld();
+    world.urlset("/sitemap.xml", entries(urls(world.origin, "/inside/", 3)));
+    const user = await createUser();
+    const feedId = await subscribed(world, user.token);
+    // 取りにいく前の確かめ（使用量が上限に届いていない）は通るが、1 行（128 バイト＋URL）は入らない
+    setStorageLimitBytes(world.platform, (await usedBytes()) + 100);
+    const before = await usedBytes();
+
+    await fetchOnce(world, feedId);
+
+    expect(await seenCount(feedId)).toBe(0);
+    expect(await usedBytes()).toBe(before);
+    expect((await feedRow(feedId)).sitemap_baseline_at).toBeNull();
+  });
+});
+
+describe("新しい URL を取り込む（docs/decisions/page-feed-sitemaps.md の 5、10〜12）", () => {
+  it("次の取得で新しく載った URL だけを待ちの行にし、記事のページの仕事が記事のページのタイトルで記事にする。記事には「フィードに載っている」印を付けず、ベルで判定する", async () => {
+    const world = createWorld({ push: true });
+    const old = urls(world.origin, "/inside/", 2);
+    for (const url of old) world.article(url, articleHtml("Rust の古い記事"));
+    world.urlset("/sitemap.xml", entries(old));
+    const user = await createUser();
+    const feedId = await subscribed(world, user.token);
+    const endpoint = await ringOn(world, user.token, user.id, feedId, "Rust");
+    await fetchAndDrain(world, feedId);
+    const baselineAt = (await feedRow(feedId)).last_successful_fetch_at;
+    expect(await articleRows(feedId)).toEqual([]);
+
+    const [fresh] = urls(world.origin, "/inside/", 1, 100);
+    if (fresh === undefined) throw new Error("no url");
+    world.article(fresh, articleHtml("Rust の新しい記事"));
+    world.urlset("/sitemap.xml", entries([fresh, ...old]));
+    // 待ちの行を入れた直後に見る
+    let queued: QueueRow[] = [];
+    world.before(/delete from page_article_queue where id/, async () => {
+      queued = await queueRows(feedId);
+    });
+    await fetchAndDrain(world, feedId);
+
+    // 一覧のタイトルと日付は書かず、前回の成功時刻を書く
+    expect(queued).toEqual([
+      expect.objectContaining({
+        url: fresh,
+        guid: guidOf(fresh),
+        title: null,
+        listed_at: null,
+        previous_success_at: baselineAt,
+      }),
+    ]);
+    expect(await articleRows(feedId)).toEqual([
+      expect.objectContaining({ url: fresh, title: "Rust の新しい記事", in_current_feed: 0 }),
+    ]);
+    expect(await queueRows(feedId)).toEqual([]);
+    expect(await seenGuids(feedId)).toEqual(guidsOf([fresh, ...old]));
+    expect(world.service.delivered(endpoint)).toHaveLength(1);
+    expect(JSON.stringify(world.service.delivered(endpoint)[0]?.payload)).toContain(
+      "Rust の新しい記事",
+    );
+    // 受信箱に配る
+    const inbox = await requestApp(world.platform, "/api/v1/articles?limit=10", {
+      token: user.token,
+    });
+    expect(((await inbox.json()) as { items: { url: string }[] }).items).toEqual([
+      expect.objectContaining({ url: fresh }),
+    ]);
+  });
+
+  it("新しい候補が 60 件の回は lastmod の新しい順に 50 件を入れ、残りの 10 件は見た記録に足さず、次の回で入れる", async () => {
+    const world = createWorld();
+    world.urlset("/sitemap.xml", entries(urls(world.origin, "/inside/", 1)));
+    const user = await createUser();
+    const feedId = await subscribed(world, user.token);
+    await fetchOnce(world, feedId);
+    expect(await seenCount(feedId)).toBe(1);
+
+    // サイトマップの順は lastmod の古い順。lastmod のない URL は、ある URL のあとに回す
+    const base = world.now().getTime() - DAY;
+    const fresh = urls(world.origin, "/inside/", 60, 100);
+    const dated = fresh.slice(0, 55).map((url, i) => ({ url, lastmod: base + i * MINUTE }));
+    const undated = fresh.slice(55).map((url) => ({ url }));
+    world.urlset("/sitemap.xml", [
+      ...undated,
+      ...dated,
+      ...entries(urls(world.origin, "/inside/", 1)),
+    ]);
+    await fetchOnce(world, feedId);
+
+    const newest = [...dated].reverse().map((entry) => entry.url);
+    const first = newest.slice(0, 50);
+    expect((await queueRows(feedId)).map((row) => row.url)).toEqual(first);
+    expect(await seenGuids(feedId)).toEqual(
+      guidsOf([...first, ...urls(world.origin, "/inside/", 1)]),
+    );
+    // 残した候補があるので、次の取得は下限の間隔（60 分）にする
+    expect((await feedRow(feedId)).next_fetch_at).toBe(world.now().getTime() + 60 * MINUTE);
+
+    await fetchOnce(world, feedId);
+
+    const rest = [...newest.slice(50), ...undated.map((entry) => entry.url)];
+    expect((await queueRows(feedId)).map((row) => row.url)).toEqual([...first, ...rest]);
+    expect(await seenCount(feedId)).toBe(61);
+  });
+
+  it("記事か待ちの行がすでにある URL は、待ちの行を入れずに見た記録にだけ足す", async () => {
+    const world = createWorld();
+    const [a, b] = urls(world.origin, "/inside/", 2);
+    if (a === undefined || b === undefined) throw new Error("no url");
+    world.urlset("/sitemap.xml", entries([a]));
+    const user = await createUser();
+    const feedId = await subscribed(world, user.token);
+    await fetchOnce(world, feedId);
+    // 前の回が待ちの行を入れたあと、見た記録に足す前に落ちたのと同じ状態にする
+    await testDb
+      .prepare(
+        "INSERT INTO page_article_queue (id, feed_id, guid, url, found_at, attempts, next_attempt_at) VALUES (?, ?, ?, ?, ?, 0, ?)",
+      )
+      .bind(crypto.randomUUID(), feedId, guidOf(b), b, world.now().getTime(), world.now().getTime())
+      .run();
+    await testDb
+      .prepare("DELETE FROM sitemap_seen WHERE feed_id = ? AND guid = ?")
+      .bind(feedId, guidOf(b))
+      .run();
+
+    world.urlset("/sitemap.xml", entries([a, b]));
+    await fetchOnce(world, feedId);
+
+    expect((await queueRows(feedId)).map((row) => row.url)).toEqual([b]);
+    expect(await seenGuids(feedId)).toEqual(guidsOf([a, b]));
+  });
+
+  it("待ちの行が諦めて 30 日で消えたあとも、同じ URL を入れ直さない", async () => {
+    const world = createWorld();
+    world.urlset("/sitemap.xml", entries(urls(world.origin, "/inside/", 1)));
+    const user = await createUser();
+    const feedId = await subscribed(world, user.token);
+    await fetchOnce(world, feedId);
+
+    const [gone] = urls(world.origin, "/inside/", 1, 100);
+    if (gone === undefined) throw new Error("no url");
+    world.article(gone, () => new Response("not found", { status: 404 }));
+    world.urlset("/sitemap.xml", entries([gone, ...urls(world.origin, "/inside/", 1)]));
+    await fetchAndDrain(world, feedId);
+    // 404 はすぐ諦める。タイトルがないので記事にせず、諦めた時刻を書いて残す
+    expect(await queueRows(feedId)).toEqual([
+      expect.objectContaining({ url: gone, given_up_at: expect.any(Number) }),
+    ]);
+
+    world.advance(30 * DAY + 1);
+    await runJob(world.platform, { type: "clean-up" });
+    expect(await queueRows(feedId)).toEqual([]);
+
+    await fetchAndDrain(world, feedId);
+
+    expect(await queueRows(feedId)).toEqual([]);
+    expect(await articleRows(feedId)).toEqual([]);
+    expect(world.fetched.filter((path) => path === new URL(gone).pathname)).toHaveLength(1);
+  });
+
+  it("保存容量が上限に届いている回は、新しい URL を入れず、見た記録にも足さない。空けば次の回に入れる", async () => {
+    const world = createWorld();
+    world.urlset("/sitemap.xml", entries(urls(world.origin, "/inside/", 1)));
+    const user = await createUser();
+    const feedId = await subscribed(world, user.token);
+    await fetchOnce(world, feedId);
+    world.urlset(
+      "/sitemap.xml",
+      entries([...urls(world.origin, "/inside/", 1, 100), ...urls(world.origin, "/inside/", 1)]),
+    );
+    setStorageLimitBytes(world.platform, await usedBytes());
+
+    await fetchOnce(world, feedId);
+
+    expect(await queueRows(feedId)).toEqual([]);
+    expect(await seenCount(feedId)).toBe(1);
+
+    world.platform.configValues = {
+      ...world.platform.configValues,
+      storageLimitMib: defaultConfigValues().storageLimitMib,
+    };
+    await fetchOnce(world, feedId);
+
+    expect(await queueRows(feedId)).toHaveLength(1);
+    expect(await seenCount(feedId)).toBe(2);
+  });
+});
+
+describe("上限（docs/decisions/page-feed-sitemaps.md の 4、5）", () => {
+  it(
+    "見た記録が 5,000 件を超える回は sitemap_too_large にし、何も変えない。ちょうど 5,000 件になる回は入れる",
+    async () => {
+      const world = createWorld();
+      const old = urls(world.origin, "/inside/", 4990);
+      world.urlset("/sitemap.xml", entries(old));
+      const user = await createUser();
+      const feedId = await subscribed(world, user.token);
+      await fetchOnce(world, feedId);
+      expect(await seenCount(feedId)).toBe(4990);
+
+      // 区切りに合う URL は 4,981 件だが、見た記録は 4,990 件＋新しい 11 件で 5,001 件になる
+      const kept = old.slice(20);
+      world.urlset(
+        "/sitemap.xml",
+        entries([...urls(world.origin, "/inside/", 11, 10_000), ...kept]),
+      );
+      await fetchOnce(world, feedId);
+
+      expect(await feedRow(feedId)).toMatchObject({ last_error_code: "sitemap_too_large" });
+      expect(await queueRows(feedId)).toEqual([]);
+      expect(await seenCount(feedId)).toBe(4990);
+
+      world.urlset(
+        "/sitemap.xml",
+        entries([...urls(world.origin, "/inside/", 10, 10_000), ...kept]),
+      );
+      await fetchOnce(world, feedId);
+
+      expect(await feedRow(feedId)).toMatchObject({ last_error_code: null });
+      expect(await queueRows(feedId)).toHaveLength(10);
+      expect(await seenCount(feedId)).toBe(5000);
+    },
+    SLOW,
+  );
+
+  it(
+    "区切りに合う URL が 5,001 件なら sitemap_too_large にして何も書かず、5,000 件ちょうどなら基準を作る",
+    async () => {
+      const world = createWorld();
+      world.urlset("/sitemap.xml", entries(urls(world.origin, "/inside/", 3)));
+      const user = await createUser();
+      const feedId = await subscribed(world, user.token);
+      // 区切りに合わない URL は数えない
+      world.urlset("/sitemap.xml", [
+        ...entries(urls(world.origin, "/inside/", 5001)),
+        ...entries(urls(world.origin, "/news/", 10)),
+      ]);
+
+      await fetchOnce(world, feedId);
+
+      expect(await feedRow(feedId)).toMatchObject({
+        last_error_code: "sitemap_too_large",
+        sitemap_baseline_at: null,
+      });
+      expect(await seenCount(feedId)).toBe(0);
+
+      world.urlset("/sitemap.xml", [
+        ...entries(urls(world.origin, "/inside/", 5000)),
+        ...entries(urls(world.origin, "/news/", 10)),
+      ]);
+      await fetchOnce(world, feedId);
+
+      expect(await feedRow(feedId)).toMatchObject({ last_error_code: null });
+      expect(await seenCount(feedId)).toBe(5000);
+    },
+    SLOW,
+  );
+
+  it(
+    "最初に読む目次 1 つと子 20 個のサイトは、プレビューで通り、取得で最後まで読める",
+    async () => {
+      const world = createWorld();
+      const children = Array.from({ length: 20 }, (_, i) => `${world.origin}/sitemap-${i + 1}.xml`);
+      world.index("/sitemap.xml", children);
+      for (let i = 1; i <= 20; i++) {
+        world.urlset(`/sitemap-${i}.xml`, entries(urls(world.origin, "/inside/", 2, i * 10)));
+      }
+      const user = await createUser();
+      const feedId = await subscribed(world, user.token);
+
+      await fetchOnce(world, feedId);
+
+      expect(await feedRow(feedId)).toMatchObject({ last_error_code: null });
+      expect(await seenCount(feedId)).toBe(40);
+      for (const child of children) {
+        expect(world.fetched).toContain(new URL(child).pathname);
+      }
+    },
+    SLOW,
+  );
+
+  it(
+    "最初に読む目次でないファイル 2 個と目次の子 19 個（合わせて 21 個）は、取得で sitemap_too_large にする（20 個なら読める）",
+    async () => {
+      const world = createWorld();
+      world.site.sitemaps = [
+        `${world.origin}/posts-a.xml`,
+        `${world.origin}/posts-b.xml`,
+        `${world.origin}/index.xml`,
+      ];
+      world.urlset("/posts-a.xml", entries(urls(world.origin, "/inside/", 2, 1)));
+      world.urlset("/posts-b.xml", entries(urls(world.origin, "/inside/", 2, 3)));
+      const children = (count: number) =>
+        Array.from({ length: count }, (_, i) => `${world.origin}/child-${i + 1}.xml`);
+      for (let i = 1; i <= 19; i++) {
+        world.urlset(`/child-${i}.xml`, entries(urls(world.origin, "/inside/", 1, 100 + i)));
+      }
+      // プレビューは最初の 3 個（posts-a、posts-b、目次）を読んで、2＋18 個と数えて通す
+      world.index("/index.xml", children(18));
+      const user = await createUser();
+      const feedId = await subscribed(world, user.token);
+
+      await fetchOnce(world, feedId);
+      expect(await feedRow(feedId)).toMatchObject({ last_error_code: null });
+      expect(await seenCount(feedId)).toBe(4 + 18);
+
+      world.index("/index.xml", children(19));
+      await fetchOnce(world, feedId);
+
+      expect(await feedRow(feedId)).toMatchObject({ last_error_code: "sitemap_too_large" });
+      expect(await seenCount(feedId)).toBe(4 + 18);
+      expect(await queueRows(feedId)).toEqual([]);
+    },
+    SLOW,
+  );
+
+  it(
+    "目次の子がまた目次なら、取得で sitemap_too_large にし、その中は読まない",
+    async () => {
+      const world = createWorld();
+      world.index("/sitemap.xml", [
+        `${world.origin}/sitemap-1.xml`,
+        `${world.origin}/sitemap-2.xml`,
+      ]);
+      world.urlset("/sitemap-1.xml", entries(urls(world.origin, "/inside/", 2)));
+      world.urlset("/sitemap-2.xml", entries(urls(world.origin, "/inside/", 2, 10)));
+      const user = await createUser();
+      const feedId = await subscribed(world, user.token);
+      world.index("/sitemap-2.xml", [`${world.origin}/sitemap-deep.xml`]);
+      world.urlset("/sitemap-deep.xml", entries(urls(world.origin, "/inside/", 2, 20)));
+
+      await fetchOnce(world, feedId);
+
+      expect(await feedRow(feedId)).toMatchObject({
+        last_error_code: "sitemap_too_large",
+        sitemap_baseline_at: null,
+      });
+      expect(await seenCount(feedId)).toBe(0);
+      expect(world.fetched).not.toContain("/sitemap-deep.xml");
+    },
+    SLOW,
+  );
+
+  it("目次の子の 1 つが読めない（404）回は sitemap_unreadable にし、何も書かない", async () => {
+    const world = createWorld();
+    world.index("/sitemap.xml", [`${world.origin}/sitemap-1.xml`, `${world.origin}/sitemap-2.xml`]);
+    world.urlset("/sitemap-1.xml", entries(urls(world.origin, "/inside/", 2)));
+    world.urlset("/sitemap-2.xml", entries(urls(world.origin, "/inside/", 2, 10)));
+    const user = await createUser();
+    const feedId = await subscribed(world, user.token);
+    world.files.delete("/sitemap-2.xml");
+
+    await fetchOnce(world, feedId);
+
+    expect(await feedRow(feedId)).toMatchObject({
+      last_error_code: "sitemap_unreadable",
+      sitemap_baseline_at: null,
+    });
+    expect(await seenCount(feedId)).toBe(0);
+  });
+
+  it("サイトマップが 503 を返す回は、今の理由のコード（http_status）の失敗にし、何も書かない", async () => {
+    const world = createWorld();
+    world.urlset("/sitemap.xml", entries(urls(world.origin, "/inside/", 2)));
+    const user = await createUser();
+    const feedId = await subscribed(world, user.token);
+    world.files.set("/sitemap.xml", () => new Response("busy", { status: 503 }));
+
+    await fetchOnce(world, feedId);
+
+    expect(await feedRow(feedId)).toMatchObject({
+      last_error_code: "http_status",
+      sitemap_baseline_at: null,
+    });
+    expect(await seenCount(feedId)).toBe(0);
+  });
+});
+
+/** 実際の時間で少し待つ（仕事が順番を待っている間に、ほかのことが起きないのを見る） */
+const settle = (ms = 100) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+/** feedId の見た記録に、別の取得が足したのと同じ行を count 件入れる（割り込みで使う） */
+async function addOtherSeen(feedId: string, count: number) {
+  await testDb
+    .prepare(
+      `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?)
+       INSERT INTO sitemap_seen (feed_id, guid) SELECT ?, 'https://other.example/' || i FROM n`,
+    )
+    .bind(count, feedId)
+    .run();
+}
+
+describe("同じホストへの順番（docs/decisions/content.md の 17）", () => {
+  it("置いた robots.txt の結果が切れていても、同じホストの順番をほかの取得が持っている間は、robots.txt を取りにいかない", async () => {
+    const world = createWorld();
+    world.urlset("/sitemap.xml", entries(urls(world.origin, "/inside/", 2)));
+    const user = await createUser();
+    const feedId = await subscribed(world, user.token);
+    // 置いた結果は 24 時間で切れる
+    world.advance(25 * HOUR);
+    const robotsFetches = () => world.fetched.filter((path) => path === "/robots.txt").length;
+    const before = robotsFetches();
+    let release!: () => void;
+    const holding = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const held = hostGate.run(world.host, new GateTicket("background"), () => holding);
+
+    const running = runJob(world.platform, { type: "fetch-feed", feedId });
+    await settle();
+    expect(robotsFetches()).toBe(before);
+
+    release();
+    await held;
+    await running;
+    expect(robotsFetches()).toBe(before + 1);
+    expect((await feedRow(feedId)).sitemap_baseline_at).not.toBeNull();
+  });
+});
+
+describe("書く文の中の確かめと、ほかの操作と重なる（docs/decisions/page-feed-sitemaps.md の 5、6）", () => {
+  it("基準を作る回に、確かめたあとで別の取得が見た記録を足して上限に届いたら、書く文が断り、sitemap_too_large で何も足さない", async () => {
+    const world = createWorld();
+    world.urlset("/sitemap.xml", entries(urls(world.origin, "/inside/", 10)));
+    const user = await createUser();
+    const feedId = await subscribed(world, user.token);
+    // 事前の確かめ（0＋10 件）は通る。書く文の直前に 4,995 件にする
+    world.before(/insert into sitemap_seen/, () => addOtherSeen(feedId, 4995));
+
+    await fetchOnce(world, feedId);
+
+    expect(await feedRow(feedId)).toMatchObject({
+      last_error_code: "sitemap_too_large",
+      sitemap_baseline_at: null,
+    });
+    expect(await seenCount(feedId)).toBe(4995);
+  });
+
+  it("新しい URL を入れる回に、確かめたあとで見た記録が上限に届いたら、待ちの行の文が断り、sitemap_too_large で何も入れない", async () => {
+    const world = createWorld();
+    world.urlset("/sitemap.xml", entries(urls(world.origin, "/inside/", 1)));
+    const user = await createUser();
+    const feedId = await subscribed(world, user.token);
+    await fetchOnce(world, feedId);
+    world.urlset(
+      "/sitemap.xml",
+      entries([...urls(world.origin, "/inside/", 3, 100), ...urls(world.origin, "/inside/", 1)]),
+    );
+    // 事前の確かめ（1＋3 件）は通る。待ちの行を入れる文の直前に 4,999 件にする
+    world.before(/insert into page_article_queue/, () => addOtherSeen(feedId, 4998));
+
+    await fetchOnce(world, feedId);
+
+    expect(await feedRow(feedId)).toMatchObject({ last_error_code: "sitemap_too_large" });
+    expect(await queueRows(feedId)).toEqual([]);
+    expect(await seenCount(feedId)).toBe(4999);
+  });
+
+  it("同じフィードの取得の仕事が重なり、見た記録を読んでから待ちの行を入れるまでに別の取得が入れても、待ちの行も見た記録も重ならない", async () => {
+    const world = createWorld();
+    world.urlset("/sitemap.xml", entries(urls(world.origin, "/inside/", 1)));
+    const user = await createUser();
+    const feedId = await subscribed(world, user.token);
+    await fetchOnce(world, feedId);
+    const fresh = urls(world.origin, "/inside/", 3, 100);
+    world.urlset("/sitemap.xml", entries([...fresh, ...urls(world.origin, "/inside/", 1)]));
+    world.before(/insert into page_article_queue/, async () => {
+      await runJob(world.platform, { type: "fetch-feed", feedId });
+    });
+
+    await fetchOnce(world, feedId);
+
+    expect((await queueRows(feedId)).map((row) => row.url).sort()).toEqual([...fresh].sort());
+    expect(await seenGuids(feedId)).toEqual(
+      guidsOf([...fresh, ...urls(world.origin, "/inside/", 1)]),
+    );
+    expect((await feedRow(feedId)).last_error_code).toBeNull();
+  });
+
+  it("後から始めた取得が先に記録を書いても、全件を書けた基準を作る回は印を付ける", async () => {
+    const world = createWorld();
+    world.urlset("/sitemap.xml", entries(urls(world.origin, "/inside/", 2)));
+    const user = await createUser();
+    const feedId = await subscribed(world, user.token);
+    const ok = world.files.get("/sitemap.xml");
+    // 取得の記録を書く直前に、後から始めた取得が失敗を記録する
+    world.before(/update "feeds" set/, async () => {
+      world.files.set("/sitemap.xml", () => new Response("busy", { status: 503 }));
+      world.advance(MINUTE);
+      await runJob(world.platform, { type: "fetch-feed", feedId });
+      if (ok) world.files.set("/sitemap.xml", ok);
+    });
+
+    world.advance(HOUR);
+    const startedAt = world.now().getTime();
+    await runJob(world.platform, { type: "fetch-feed", feedId });
+
+    expect(await feedRow(feedId)).toMatchObject({
+      sitemap_baseline_at: startedAt,
+      last_error_code: "http_status",
+    });
+    expect(await seenCount(feedId)).toBe(2);
+  });
+
+  it("区切りを付けた購読が同時に 2 つ来ても、一意索引で 1 つのフィードにまとまる", async () => {
+    const world = createWorld();
+    world.urlset("/sitemap.xml", entries(urls(world.origin, "/inside/", 2)));
+    const a = await createUser();
+    const b = await createUser();
+    let second: Response | undefined;
+    // 1 つめがフィードの行を入れる直前に、2 つめが最後まで進む
+    world.before(/insert into "feeds"/, async () => {
+      second = await world.subscribe(b.token, ["/inside/"]);
+    });
+
+    const first = await world.subscribe(a.token, ["/inside/"]);
+
+    expect(first.status).toBe(201);
+    if (second === undefined) throw new Error("the second subscription did not run");
+    expect(second.status).toBe(201);
+    const firstId = ((await first.json()) as { feed: { id: string } }).feed.id;
+    const secondId = ((await second.json()) as { feed: { id: string } }).feed.id;
+    expect(firstId).toBe(secondId);
+    const count = await testDb
+      .prepare("SELECT count(*) AS n FROM feeds WHERE url = ?")
+      .bind(world.listUrl)
+      .first<number>("n");
+    expect(count).toBe(1);
+  });
+});
+
+describe("時間の上限（docs/decisions/page-feed-sitemaps.md の 4）", () => {
+  it("取りにいった時間の合計が 2 分に届いたら、次のファイルを取りにいかずに timeout にする（ちょうど 2 分で読み終えた回は使う）", async () => {
+    const world = createWorld();
+    const children = (count: number) =>
+      Array.from({ length: count }, (_, i) => `${world.origin}/child-${i + 1}.xml`);
+    world.index("/sitemap.xml", children(4));
+    for (let i = 1; i <= 4; i++) {
+      world.urlset(`/child-${i}.xml`, entries(urls(world.origin, "/inside/", 1, i)));
+    }
+    const user = await createUser();
+    const feedId = await subscribed(world, user.token);
+    // 子のファイルは、取るのにそれぞれ 40 秒かかる（platform.now で数える）
+    for (let i = 1; i <= 4; i++) {
+      const body = world.files.get(`/child-${i}.xml`);
+      world.files.set(`/child-${i}.xml`, () => {
+        world.advance(40 * SECOND);
+        if (!body) throw new Error("no file");
+        return body();
+      });
+    }
+
+    await fetchOnce(world, feedId);
+
+    expect(await feedRow(feedId)).toMatchObject({
+      last_error_code: "timeout",
+      sitemap_baseline_at: null,
+    });
+    expect(world.fetched).not.toContain("/child-4.xml");
+    expect(await seenCount(feedId)).toBe(0);
+
+    world.index("/sitemap.xml", children(3));
+    await fetchOnce(world, feedId);
+
+    expect(await feedRow(feedId)).toMatchObject({ last_error_code: null });
+    expect(await seenCount(feedId)).toBe(3);
+  });
+
+  it("順番待ちを含めた 10 分の打ち切りが来るまでは順番を待ち、来たら取りにいかずに timeout にする", async () => {
+    const world = createWorld();
+    world.urlset("/sitemap.xml", entries(urls(world.origin, "/inside/", 2)));
+    const user = await createUser();
+    const feedId = await subscribed(world, user.token);
+    const sitemapFetches = () => world.fetched.filter((path) => path === "/sitemap.xml").length;
+    const before = sitemapFetches();
+    // 10 分の打ち切りを、テストが中断できる合図に差し替える
+    const cutoff = new AbortController();
+    const timeout = AbortSignal.timeout.bind(AbortSignal);
+    vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) =>
+      ms === 10 * MINUTE ? cutoff.signal : timeout(ms),
+    );
+    let release!: () => void;
+    const holding = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const held = hostGate.run(world.host, new GateTicket("background"), () => holding);
+
+    const running = runJob(world.platform, { type: "fetch-feed", feedId });
+    await settle();
+    // 打ち切りの前は、失敗にせずに待っている
+    expect((await feedRow(feedId)).last_error_code).toBeNull();
+
+    cutoff.abort(new DOMException("cut off", "TimeoutError"));
+    await running;
+    release();
+    await held;
+
+    expect(sitemapFetches()).toBe(before);
+    expect(await feedRow(feedId)).toMatchObject({
+      last_error_code: "timeout",
+      sitemap_baseline_at: null,
+    });
+    expect(await seenCount(feedId)).toBe(0);
+  });
+});
+
+describe("保存容量の門と名前（docs/decisions/page-feed-sitemaps.md の 1、5）", () => {
+  it("同じ組の待ちの行がある URL の見た記録は、保存容量の門で断らず、1 行の分だけ上限を少し超えても入れる", async () => {
+    const world = createWorld();
+    const [a, b] = urls(world.origin, "/inside/", 2);
+    if (a === undefined || b === undefined) throw new Error("no url");
+    world.urlset("/sitemap.xml", entries([a]));
+    const user = await createUser();
+    const feedId = await subscribed(world, user.token);
+    await fetchOnce(world, feedId);
+    // 前の回が待ちの行を入れたが、見た記録が入らなかったのと同じ状態にする
+    await testDb
+      .prepare(
+        "INSERT INTO page_article_queue (id, feed_id, guid, url, found_at, attempts, next_attempt_at) VALUES (?, ?, ?, ?, ?, 0, ?)",
+      )
+      .bind(crypto.randomUUID(), feedId, guidOf(b), b, world.now().getTime(), world.now().getTime())
+      .run();
+    await testDb
+      .prepare("DELETE FROM sitemap_seen WHERE feed_id = ? AND guid = ?")
+      .bind(feedId, guidOf(b))
+      .run();
+    world.urlset("/sitemap.xml", entries([a, b]));
+    // 取りにいく前の確かめは通るが、見た記録の 1 行（128 バイト＋URL）は上限を超える
+    const before = await usedBytes();
+    setStorageLimitBytes(world.platform, before + 10);
+
+    await fetchOnce(world, feedId);
+
+    expect(await seenGuids(feedId)).toEqual(guidsOf([a, b]));
+    expect(await usedBytes()).toBe(before + 128 + new TextEncoder().encode(guidOf(b)).length);
+  });
+
+  it("ふつうの取得で、使用量の上限が今の使用量＋待ちの行 1 行分なら、待ちの行と見た記録が両方入る（トリガーの順に頼らない）", async () => {
+    const world = createWorld();
+    world.urlset("/sitemap.xml", entries(urls(world.origin, "/inside/", 1)));
+    const user = await createUser();
+    const feedId = await subscribed(world, user.token);
+    await fetchOnce(world, feedId);
+    const [fresh] = urls(world.origin, "/inside/", 1, 100);
+    if (fresh === undefined) throw new Error("no url");
+    world.urlset("/sitemap.xml", entries([fresh, ...urls(world.origin, "/inside/", 1)]));
+    const bytes = (text: string) => new TextEncoder().encode(text).length;
+    const queueBytes = 256 + bytes(fresh) + bytes(guidOf(fresh));
+    const seenBytes = 128 + bytes(guidOf(fresh));
+    const before = await usedBytes();
+    setStorageLimitBytes(world.platform, before + queueBytes);
+
+    await fetchOnce(world, feedId);
+
+    expect((await queueRows(feedId)).map((row) => row.url)).toEqual([fresh]);
+    expect(await seenGuids(feedId)).toContain(guidOf(fresh));
+    // 見た記録の 1 行分だけ上限を超える
+    expect(await usedBytes()).toBe(before + queueBytes + seenBytes);
+  });
+
+  it("名前は、区切りを添えたあとの全体で 500 文字までに切る", async () => {
+    const world = createWorld();
+    world.site.title = "あ".repeat(600);
+    world.urlset("/sitemap.xml", entries(urls(world.origin, "/inside/", 2)));
+    const user = await createUser();
+
+    const res = await world.subscribe(user.token, ["/inside/"]);
+
+    expect(res.status).toBe(201);
+    const { feed } = (await res.json()) as { feed: { title: string } };
+    // タイトルの側を短く切り、区切りは消さない
+    expect([...feed.title]).toHaveLength(500);
+    expect(feed.title).toBe(`${"あ".repeat(488)}… (/inside/)`);
+  });
+});
+
+describe("サイトマップを読む段の順番（メモリ）", () => {
+  it("取得の仕事どうしでは、Rust で読む段と数える段を同時に 1 本にし、断らずに順番を待つ", async () => {
+    let active = 0;
+    let most = 0;
+    const counting: PageFeedReader = {
+      ...pageFeed,
+      async readSitemap(input) {
+        active += 1;
+        most = Math.max(most, active);
+        try {
+          await settle(50);
+          return await pageFeed.readSitemap(input);
+        } finally {
+          active -= 1;
+        }
+      },
+    };
+    const worlds = [createWorld({ pageFeed: counting }), createWorld({ pageFeed: counting })];
+    const user = await createUser();
+    const feedIds: string[] = [];
+    for (const world of worlds) {
+      world.urlset("/sitemap.xml", entries(urls(world.origin, "/inside/", 2)));
+      feedIds.push(await subscribed(world, user.token));
+    }
+    most = 0;
+
+    await Promise.all(worlds.map((world, i) => fetchOnce(world, feedIds[i] ?? "")));
+
+    expect(most).toBe(1);
+    for (const feedId of feedIds) {
+      expect((await feedRow(feedId)).sitemap_baseline_at).not.toBeNull();
+    }
+  });
+
+  it("取得の仕事がサイトマップを読んでいる間も、プレビューは待たずにサイトマップを読む", async () => {
+    let unblock!: () => void;
+    const blocked = new Promise<void>((resolve) => {
+      unblock = resolve;
+    });
+    let reading = false;
+    const blocking: PageFeedReader = {
+      ...pageFeed,
+      async readSitemap(input) {
+        reading = true;
+        await blocked;
+        return pageFeed.readSitemap(input);
+      },
+    };
+    const busy = createWorld();
+    busy.urlset("/sitemap.xml", entries(urls(busy.origin, "/inside/", 2)));
+    const user = await createUser();
+    const feedId = await subscribed(busy, user.token);
+    busy.platform.pageFeed = blocking;
+    const running = fetchOnce(busy, feedId);
+    await vi.waitFor(() => expect(reading).toBe(true));
+
+    const other = createWorld();
+    other.urlset("/sitemap.xml", entries(urls(other.origin, "/news/", 2)));
+    const res = await requestApp(
+      other.platform,
+      `/api/v1/feeds/preview?url=${encodeURIComponent(other.listUrl)}`,
+      { token: user.token },
+    );
+
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({
+      page: { sitemap: { groups: [{ prefix: "/news/", count: 2 }] } },
+    });
+    unblock();
+    await running;
+  });
+});

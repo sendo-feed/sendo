@@ -54,7 +54,12 @@ export type PreviewErrorCode =
   | "no_articles"
   | "sitemap_too_large"
   | "sitemap_unreadable"
-  | "preview_busy";
+  | "preview_busy"
+  /**
+   * 区切りを付けた購読で、プレビューがサイトマップの区切りの候補を返さない（ふつうのフィードがある、同じホストの
+   * カードがある、サイトマップがない。page-feed-sitemaps.md の 1）
+   */
+  | "sitemap_not_available";
 
 export class PreviewError extends Error {
   override readonly name = "PreviewError";
@@ -92,14 +97,17 @@ export async function previewSubscription(
 /**
  * 購読の手続きで、ふつうのフィードが見つからなかった URL を、プレビューと同じく記事の一覧のページとして取り直して
  * 読む（docs/decisions/page-feed-discovery.md の 12）。同時に進めるプレビューの数に、この読み取りも数える。
- * サイトマップは読まない（区切りを選んだ購読は、サイトマップの方式のフィードにする。page-feed-sitemaps.md の 1）
- * @throws PreviewError 記事が見つからない、取れない、robots.txt で許されていない
+ * 区切りを選んだ購読（options.sitemap）は、プレビューと同じく、同じホストのカードが 0 件ならサイトマップも読み、
+ * 区切りの候補を返すか確かめる（page-feed-sitemaps.md の 1、13）。区切りのない購読は、サイトマップを読まない
+ * @throws PreviewError 記事が見つからない、取れない、robots.txt で許されていない、サイトマップが大きすぎるか一部しか
+ *   読めない
  */
 export function readListPage(
   platform: Pick<Platform, "fetch" | "now" | "pageFeed">,
   url: URL,
+  options: { sitemap: boolean } = { sitemap: false },
 ): Promise<ListPage> {
-  return withPreviewSlot(() => previewListPage(platform, url, { sitemap: false }));
+  return withPreviewSlot(() => previewListPage(platform, url, options));
 }
 
 /** 一覧のページとして読んだ結果 */
@@ -212,8 +220,9 @@ async function readCards(
 
 /**
  * サイトマップの区切りの候補。サイトマップがない（読めるファイルがない）か、区切りに合う URL がなければ null。
- * 別のホストのカードがあっても、目次の子が多すぎるか大きすぎるサイトと、一部のファイルしか読めないサイトは
- * 失敗にする（購読しても、サイトマップを最後まで読めない。page-feed-sitemaps.md の 4、13）
+ * 別のホストのカードがあっても、ファイルが多すぎるか（目次の子がまた目次のときも）大きすぎるサイトと、一部の
+ * ファイルしか読めないサイトは失敗にする（購読しても、サイトマップを最後まで読めない。page-feed-sitemaps.md の 4、
+ * 13）
  */
 async function sitemapGroups(
   platform: Pick<Platform, "fetch" | "now" | "pageFeed">,

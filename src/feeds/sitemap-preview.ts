@@ -1,5 +1,6 @@
+import { FetchPageError } from "../fetcher/fetch-page";
 import { GateTicket } from "../fetcher/host-gate";
-import { comparableHost, readSitemapFile, SITEMAP_FILE_MS, sitemapRoots } from "../fetcher/sitemap";
+import { readSitemapFile, SITEMAP_FILE_MS, SitemapFiles, sitemapRoots } from "../fetcher/sitemap";
 import type { Platform } from "../platform";
 import { FIXED_VALUES } from "../platform/config-values";
 import { normalizeSourceUrl } from "../translation/source-url";
@@ -20,14 +21,8 @@ const PREVIEW_FILES = FIXED_VALUES.sitemapPreviewFilesCount.value;
  */
 const PREVIEW_MS = FIXED_VALUES.sitemapPreviewSeconds.value * 1000;
 
-/** 目次（sitemapindex）をたどる段の数（決定の 2）。この段にある目次の子は読まない */
-const INDEX_DEPTH = FIXED_VALUES.sitemapIndexDepthCount.value;
-
 /** URL をまとめる区切りの段の数（パスの先頭から。決定の 13） */
 const GROUP_DEPTH = FIXED_VALUES.sitemapPreviewGroupDepthCount.value;
-
-/** 目次の子がこれを超えるサイトは、候補にせず sitemap_too_large にする（ファイルの数の上限と同じ） */
-const MAX_CHILDREN = FIXED_VALUES.sitemapFilesCount.value;
 
 /** 返す区切りの候補の数 */
 const MAX_GROUPS = FIXED_VALUES.sitemapPreviewGroupsCount.value;
@@ -71,7 +66,10 @@ export type SitemapPreview =
    * 別のホストを指す、サイトマップでない）
    */
   | { status: "none" }
-  /** 目次の子が多すぎる、大きすぎる、`<loc>` が多すぎる */
+  /**
+   * 数えたファイル（最初に読むファイルのうち目次でないものと、目次の子）が多すぎる、目次の子がまた目次、大きすぎる、
+   * `<loc>` が多すぎる
+   */
   | { status: "too_large" }
   /** 読めたファイルと、確かに読めなかったファイルがある（購読しても、最後まで読めない） */
   | { status: "unreadable" }
@@ -81,9 +79,6 @@ export type SitemapPreview =
    * の 11、12）
    */
   | { status: "failed" };
-
-/** 読むファイル。depth は目次をたどった段の数（最初に読むファイルは 0） */
-type Pending = { url: string; depth: number };
 
 /**
  * 一覧のページ（リダイレクトのあとの URL）のサイトマップを読み、区切りの候補を返す。状態は変えない。
@@ -99,13 +94,21 @@ export async function previewSitemap(
   const deadline = platform.now().getTime() + PREVIEW_MS;
   const left = () => deadline - platform.now().getTime();
   const listHost = new URL(listUrl).hostname;
-  const site = comparableHost(listUrl);
-  const roots = await sitemapRoots(platform, listUrl);
-  // 目次の子は、最初に読むファイル（roots）のあとに並べる
-  const queue: Pending[] = roots.map((url) => ({ url, depth: 0 }));
-  const known = new Set(roots);
+  // 読むファイルの並びと数え方は、購読したあとの取得と同じ（決定の 4、13）。最初に読むファイルのうち、読まずに
+  // 止めたものは、目次かどうか分からないので数えない
+  let roots: string[];
+  try {
+    roots = await sitemapRoots(platform, listUrl, {
+      ticket: new GateTicket("interactive"),
+      queueSignal: AbortSignal.timeout(Math.max(0, Math.floor(left()))),
+    });
+  } catch (error) {
+    // 締め切りまでに同じホストの順番が来なかった。ないとはみなさない（時間切れは一時的な失敗）
+    if (error instanceof FetchPageError && error.code === "timeout") return { status: "failed" };
+    throw error;
+  }
+  const files = new SitemapFiles(roots, listUrl);
   const counter = new GroupCounter();
-  let children = 0;
   let fetched = 0;
   let read = 0;
   let failed = 0;
@@ -114,7 +117,7 @@ export async function previewSitemap(
   let pastDeadline = false;
 
   for (;;) {
-    const next = queue.shift();
+    const next = files.next();
     if (next === undefined) break;
     if (fetched >= PREVIEW_FILES || left() <= 0) {
       partial = true;
@@ -151,28 +154,18 @@ export async function previewSitemap(
       case "unreadable":
         failed += 1;
         continue;
-      case "read":
+      case "read": {
         read += 1;
+        // 数えたファイルが 20 個を超えたか、目次の子がまた目次なら、候補にしない（決定の 4、13）
+        const counted = files.read(next, result.file);
+        if (counted === "too_large") return { status: "too_large" };
+        // 目次が別のホストを指すファイルは、読めなかったものとする（決定の 2）
+        if (counted === "other_host") failed += 1;
         if (result.file.kind === "urlset") {
           for (const entry of result.file.urls) counter.add(entry.url);
-          continue;
         }
-        // 目次は INDEX_DEPTH 段だけたどる。それより深い目次の子は読まない（決定の 2）
-        if (next.depth >= INDEX_DEPTH) continue;
-        for (const child of result.file.sitemaps) {
-          const url = sameSiteUrl(child, site);
-          if (url === null) {
-            // 目次が別のホストを指すファイルは、読めなかったものとする（決定の 2）
-            failed += 1;
-            continue;
-          }
-          if (known.has(url)) continue;
-          known.add(url);
-          children += 1;
-          queue.push({ url, depth: next.depth + 1 });
-        }
-        if (children > MAX_CHILDREN) return { status: "too_large" };
         continue;
+      }
     }
     // 残りの時間で止めた
     break;
@@ -188,14 +181,6 @@ export async function previewSitemap(
   }
   if (failed > 0) return { status: "unreadable" };
   return { status: "groups", groups: counter.groups(), partial: partial || counter.overflowed };
-}
-
-/** 一覧のページと同じホストの、http ／ https の絶対の URL なら、その形。違えば null */
-function sameSiteUrl(text: string, site: string): string | null {
-  if (!URL.canParse(text)) return null;
-  const url = new URL(text);
-  if (url.protocol !== "https:" && url.protocol !== "http:") return null;
-  return comparableHost(url) === site ? url.href : null;
 }
 
 /**
