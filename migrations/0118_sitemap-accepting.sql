@@ -1,0 +1,1 @@
+ALTER TABLE `feeds` ADD `sitemap_accepting_at` integer;

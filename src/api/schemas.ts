@@ -79,7 +79,7 @@ export const FeedErrorCodeSchema = z
   .nullable()
   .openapi({
     description:
-      "直近の取得失敗の理由。成功後や、理由を記録していない場合は null。記事の一覧のページから作るフィードでは、robots.txt で許されていない（robots_disallowed）、記事のカードが見つからない（no_articles）、ページの作りが変わったとみて取り込みを保留した（page_layout_changed）も返す。サイトマップの方式のフィードでは、サイトマップのファイルの数・大きさ・URL の数が上限を超えた（sitemap_too_large）、サイトマップがない・取れない・別のホストを指す・robots.txt で許されていない（sitemap_unreadable）も返す",
+      "直近の取得失敗の理由。成功後や、理由を記録していない場合は null。記事の一覧のページから作るフィードでは、robots.txt で許されていない（robots_disallowed）、記事のカードが見つからない（no_articles）、ページの作りが変わったとみて取り込みを保留した（page_layout_changed）も返す。サイトマップの方式のフィードでは、サイトマップのファイルの数・大きさ・URL の数が上限を超えた（sitemap_too_large）、サイトマップがない・取れない・別のホストを指す・robots.txt で許されていない（sitemap_unreadable）、新しい URL が大きく増えたので確かめるまで取り込みを保留した（page_layout_changed）も返す",
   });
 
 export const FeedRelocationCandidateSchema = z

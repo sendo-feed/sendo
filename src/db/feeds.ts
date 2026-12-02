@@ -271,10 +271,11 @@ export async function recordFetchSuccess(
      */
     pageLayout?: { baseline?: Uint8Array };
     /**
-     * サイトマップの方式のフィードで、区切りに合う URL をすべて見た記録に書けた（docs/decisions/page-feed-sitemaps.md
-     * の 6）。基準ができた印がなければ、now を書く
+     * サイトマップの方式のフィードの、保留にならなかった成功の回（docs/decisions/page-feed-sitemaps.md の 6、7）。
+     * 保留の回数を 0 に戻し、受け入れている途中の印を消す。baseline なら、区切りに合う URL をすべて見た記録に
+     * 書けた回で、基準ができた印がなければ now を書く
      */
-    sitemapBaseline?: boolean;
+    sitemap?: { baseline: boolean };
   },
 ): Promise<Pick<Feed, "id" | "siteUrl" | "iconUrl" | "iconCheckedAt"> | undefined> {
   const sameConnection = input.discord && eq(feeds.discordConnectionId, input.discord.connectionId);
@@ -317,8 +318,12 @@ export async function recordFetchSuccess(
         pageHoldCount: 0,
         pageAcceptedAt: input.now,
       }),
-      ...(input.sitemapBaseline && {
-        sitemapBaselineAt: sql`coalesce(${feeds.sitemapBaselineAt}, ${input.now.getTime()})`,
+      ...(input.sitemap && {
+        pageHoldCount: 0,
+        sitemapAcceptingAt: null,
+        ...(input.sitemap.baseline && {
+          sitemapBaselineAt: sql`coalesce(${feeds.sitemapBaselineAt}, ${input.now.getTime()})`,
+        }),
       }),
     })
     .where(and(eq(feeds.id, id), current))
@@ -330,8 +335,10 @@ export async function recordFetchSuccess(
     })
     .get();
   if (!recorded) {
-    // 後から始めた試行が先に記録されていても、全件を書けた基準の印は残す（docs/decisions/page-feed-sitemaps.md の 6）
-    if (input.sitemapBaseline) {
+    // サイトマップの方式のフィードの取得は、フィードごとの枠で同時に 1 本なので（docs/decisions/page-feed-sitemaps.md
+    // の 4）、ここに来るのは枠の外で動いた取得（枠を付ける前に積まれた仕事など）が先に記録したときだけ。そのときも、
+    // 全件を書けた基準の印は残す（同じく 6）
+    if (input.sitemap?.baseline) {
       await db
         .update(feeds)
         .set({
@@ -339,7 +346,7 @@ export async function recordFetchSuccess(
         })
         .where(and(eq(feeds.id, id), isNotNull(feeds.sitemapPrefixes)));
     }
-    // 後から始めた試行が先に記録されていても、この成功の時刻は残す。
+    // 後から始めた試行が先に記録されていても（枠のないフィードの取得は重なりうる）、この成功の時刻は残す。
     await db
       .update(feeds)
       .set({ lastSuccessfulFetchAt: input.now })
@@ -418,11 +425,12 @@ export async function recordFetchFailure(
     fetchStalled: boolean;
     relocationCandidate?: Feed["relocationCandidate"] | undefined;
     /**
-     * 記事の一覧のページから作るフィードで、取り込みを保留した（docs/decisions/page-feed-discovery.md の 9）。
-     * 今回の集まりを保留中の集まりにし、続けて保留した回数を 1 増やす。基準の集まり、受け入れた時刻、条件付き
-     * GET の記録は変えない
+     * 取り込みを保留した。続けて保留した回数を 1 増やす。記事の一覧のページから作るフィード
+     * （docs/decisions/page-feed-discovery.md の 9）は、今回の集まりを保留中の集まり（pending）にし、基準の集まり、
+     * 受け入れた時刻、条件付き GET の記録は変えない。サイトマップの方式のフィード（docs/decisions/page-feed-sitemaps.md
+     * の 7）は、pending を持たない
      */
-    pageHold?: { pending: Uint8Array } | undefined;
+    pageHold?: { pending?: Uint8Array } | undefined;
   },
 ): Promise<boolean> {
   const previous = feed.lastFetchedAt?.getTime() ?? null;
@@ -441,7 +449,7 @@ export async function recordFetchFailure(
         relocationCandidate: input.relocationCandidate,
       }),
       ...(input.pageHold && {
-        pagePending: input.pageHold.pending,
+        ...(input.pageHold.pending !== undefined && { pagePending: input.pageHold.pending }),
         pageHoldCount: sql`${feeds.pageHoldCount} + 1`,
       }),
     })
@@ -459,4 +467,26 @@ export async function recordFetchFailure(
     .returning({ id: feeds.id })
     .get();
   return updated !== undefined;
+}
+
+/**
+ * サイトマップの方式のフィードで、大きく増えた回を受け入れ始める印を書く（docs/decisions/page-feed-sitemaps.md の
+ * 7）。見た記録を書く前に、フィードの ID で書く。基準の印があること（片付けが消していないこと）を、書く文の中で
+ * 確かめる。印がすでにあれば、そのままにする（前の回の受け入れの続き）
+ * @returns 印があるか（基準の印がなければ false）
+ */
+export async function markSitemapAccepting(
+  db: Database,
+  id: string,
+  input: { now: Date },
+): Promise<boolean> {
+  const marked = await db
+    .update(feeds)
+    .set({ sitemapAcceptingAt: sql`coalesce(${feeds.sitemapAcceptingAt}, ${input.now.getTime()})` })
+    .where(
+      and(eq(feeds.id, id), isNotNull(feeds.sitemapPrefixes), isNotNull(feeds.sitemapBaselineAt)),
+    )
+    .returning({ id: feeds.id })
+    .get();
+  return marked !== undefined;
 }

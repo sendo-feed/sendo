@@ -8,6 +8,10 @@ import { CONFIG_VALUES } from "../platform/config-values";
  * 種類を足すときは、ここに足して runJob（index.ts）で受ける。
  */
 export const jobSchema = z.discriminatedUnion("type", [
+  /**
+   * フィードの取得。サイトマップの方式のフィードは、フィードごとに、ジョブの表に 1 本だけ置く（未着手 1 つ・着手済み
+   * 1 つの枠。docs/decisions/page-feed-sitemaps.md の 4）。枠は、積むときにジョブの表がフィードの行から決める
+   */
   z.object({ type: z.literal("fetch-feed"), feedId: z.string().min(1) }),
   z.object({ type: z.literal("fetch-discord"), feedId: z.string().min(1) }),
   /** 1 日 1 回の片付け（docs/decisions/retention.md の 4、5）。定期実行が積む */

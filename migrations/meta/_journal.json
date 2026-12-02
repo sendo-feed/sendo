@@ -827,6 +827,13 @@
       "when": 1796190575846,
       "tag": "0117_sitemap-seen-triggers",
       "breakpoints": true
+    },
+    {
+      "idx": 118,
+      "version": "6",
+      "when": 1796215795918,
+      "tag": "0118_sitemap-accepting",
+      "breakpoints": true
     }
   ]
 }
