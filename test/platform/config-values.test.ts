@@ -26,6 +26,8 @@ const DEFAULTS = {
   jobGaveUpCriticalCount: 3,
   articleIntakeStallMinutes: 720,
   memoryRssCriticalMib: 1536,
+  subscriptionFailingWarningHours: 24,
+  subscriptionQuietDays: 90,
   translationLongThresholdChars: 3000,
   feedLeaseRoundsPerScheduleCount: 20,
   backgroundIntervalMinutes: 10,
@@ -152,6 +154,26 @@ describe("設定できる数の値", () => {
     expect(errors).toHaveBeenCalledWith(
       expect.stringContaining("JOB_RUN_RETENTION_DAYS must be an integer from 1 to 30 (days)"),
     );
+  });
+
+  it("利用者の健全性の指標の目安は、範囲の外か整数でなければ起動を止める（docs/decisions/user-health.md の 2、3）", () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    for (const value of ["0", "721", "1.5"]) {
+      expect(() => readConfigValues({ SUBSCRIPTION_FAILING_WARNING_HOURS: value }), value).toThrow(
+        ConfigValuesError,
+      );
+    }
+    for (const value of ["6", "3651"]) {
+      expect(() => readConfigValues({ SUBSCRIPTION_QUIET_DAYS: value }), value).toThrow(
+        ConfigValuesError,
+      );
+    }
+    expect(() => readConfigValues({ SUBSCRIPTION_FAILING_WARNING_HOURS: "0" })).toThrow(
+      /SUBSCRIPTION_FAILING_WARNING_HOURS/,
+    );
+    expect(readConfigValues({ SUBSCRIPTION_FAILING_WARNING_HOURS: "1" })).toMatchObject({
+      subscriptionFailingWarningHours: 1,
+    });
   });
 
   it("ログに出す、受けた値は長ければ切る", () => {

@@ -285,6 +285,22 @@ const WORKSPACES_LIMIT = FIXED_VALUES.activitySummaryWorkspacesCount.value;
 const WORKSPACE_ID_CHARS = FIXED_VALUES.activitySummaryWorkspaceIdChars.value;
 const DEFAULT_LIMIT = FIXED_VALUES.activitySummaryDefaultItemsCount.value;
 
+/**
+ * 絞るワークスペースの ID を確かめ、重なりを除く（docs/decisions/activity.md の 8）。1〜100 個で、1 つ 1〜64 文字。
+ * 100 個は重なりを除く前に数える。利用者の健全性の指標の API（docs/decisions/user-health.md の 7）も同じ受け方にする
+ */
+export function resolveWorkspaceIds(
+  ids: readonly string[],
+): { workspaceIds: string[] } | { error: string } {
+  if (ids.length < 1 || ids.length > WORKSPACES_LIMIT) {
+    return { error: `workspaceIds must have 1 to ${WORKSPACES_LIMIT} ids` };
+  }
+  if (ids.some((id) => id.length < 1 || id.length > WORKSPACE_ID_CHARS)) {
+    return { error: `each workspace id must be 1 to ${WORKSPACE_ID_CHARS} characters` };
+  }
+  return { workspaceIds: [...new Set(ids)] };
+}
+
 /** REST と MCP で同じに確かめる、集計の入力（docs/decisions/activity.md の 8） */
 export interface SummaryQuery {
   since: string;
@@ -314,14 +330,9 @@ export function resolveSummaryQuery(
   }
   let workspaceIds: string[] | undefined;
   if (query.workspaceIds !== undefined) {
-    const ids = query.workspaceIds;
-    if (ids.length < 1 || ids.length > WORKSPACES_LIMIT) {
-      return { error: `workspaceIds must have 1 to ${WORKSPACES_LIMIT} ids` };
-    }
-    if (ids.some((id) => id.length < 1 || id.length > WORKSPACE_ID_CHARS)) {
-      return { error: `each workspace id must be 1 to ${WORKSPACE_ID_CHARS} characters` };
-    }
-    workspaceIds = [...new Set(ids)];
+    const resolved = resolveWorkspaceIds(query.workspaceIds);
+    if ("error" in resolved) return resolved;
+    workspaceIds = resolved.workspaceIds;
   }
   return {
     input: {

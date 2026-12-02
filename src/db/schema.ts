@@ -965,6 +965,8 @@ export const userArticles = sqliteTable(
   (t) => [
     primaryKey({ columns: [t.userId, t.articleId] }),
     index("user_articles_user_id_published_at_idx").on(t.userId, t.publishedAt, t.articleId),
+    // 利用者の健全性の指標で、購読ごとの最後の記事（いちばん新しい公開日時）を引く（docs/decisions/user-health.md の 3、8）
+    index("user_articles_user_id_feed_id_published_at_idx").on(t.userId, t.feedId, t.publishedAt),
     // 自動のタグ付けの判定し直しと統計で、受信箱を入った時刻の新しい順にたどる（docs/decisions/auto-tagging.md の 2、6）
     index("user_articles_user_id_created_at_idx").on(t.userId, t.createdAt, t.articleId),
     index("user_articles_user_id_seq_idx").on(t.userId, t.seq),

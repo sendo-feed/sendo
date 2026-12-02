@@ -1,0 +1,1 @@
+CREATE INDEX `user_articles_user_id_feed_id_published_at_idx` ON `user_articles` (`user_id`,`feed_id`,`published_at`);

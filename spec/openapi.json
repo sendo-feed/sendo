@@ -1316,6 +1316,142 @@
           "truncated"
         ]
       },
+      "UserHealth": {
+        "type": "object",
+        "properties": {
+          "health": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UserHealthMetric"
+            },
+            "description": "すべての指標の今の判定（ok と unknown を含む）。subscription-fetch-failure、subscription-quiet の順。全体の結論は返さない"
+          },
+          "workspaces": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "name"
+              ]
+            },
+            "description": "渡したワークスペースのうち本人の有効なものに当たったもの（名前の順）。当たったものがなければ空、workspaceIds を省いたときは null"
+          }
+        },
+        "required": [
+          "health",
+          "workspaces"
+        ]
+      },
+      "UserHealthMetric": {
+        "type": "object",
+        "properties": {
+          "metric": {
+            "type": "string",
+            "description": "指標の名前（英語の固定の名前。subscription-fetch-failure、subscription-quiet など）。指標は今後増えるので、知らない値も文字のまま扱う"
+          },
+          "state": {
+            "type": "string",
+            "description": "指標としてまとめた今の状態。ok、warning（注意）、critical（危険）、unknown（分からない。悪い状態ではなく、状態を決められなかったこと）。状態は今後増えうるので、知らない値も文字のまま扱う。状態の決まった対象のうちいちばん悪いもので、状態の決まった対象がなく unknown の対象だけなら unknown。対象が 1 つもなければ ok"
+          },
+          "value": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "description": "状態を決めた数（悪いほど大きい 0 以上の整数）。求められなければ null"
+          },
+          "unit": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "値の単位（英語の固定の名前。今は minutes）。値がなければ null。単位は今後増えうるので、知らない値も文字のまま扱う"
+          },
+          "judgedAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "判定した時刻（その求めで読み始めた時刻）。すべての指標で同じ"
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "説明の文（日本語。docs/decisions/user-health.md の 9）。targets の先頭（いちばん悪い対象）の description と同じ。targets が空なら null"
+          },
+          "targets": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UserHealthTarget"
+            },
+            "description": "ok でない対象（critical、warning、unknown）を、悪い順（critical、warning、unknown）、値の大きい順、名前の順に並べたもの"
+          }
+        },
+        "required": [
+          "metric",
+          "state",
+          "value",
+          "unit",
+          "judgedAt",
+          "description",
+          "targets"
+        ]
+      },
+      "UserHealthTarget": {
+        "type": "object",
+        "properties": {
+          "target": {
+            "type": "string",
+            "description": "指標の中の対象の名前。購読の指標では、その購読のフィード ID。知らない形の値も文字のまま扱う"
+          },
+          "state": {
+            "type": "string",
+            "description": "ok、warning（注意）、critical（危険）、unknown（分からない。悪い状態ではなく、状態を決められなかったこと）。状態は今後増えうるので、知らない値も文字のまま扱う"
+          },
+          "value": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "description": "状態を決めた数（悪いほど大きい 0 以上の整数）。求められなければ null"
+          },
+          "unit": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "値の単位（英語の固定の名前。今は minutes）。値がなければ null。単位は今後増えうるので、知らない値も文字のまま扱う"
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "説明の文（日本語。docs/decisions/user-health.md の 9）。「何が起きているか。影響。」の形で、値とフィードの名前は入れない。状態が warning か critical のときだけ入れ、ok と unknown は null"
+          }
+        },
+        "required": [
+          "target",
+          "state",
+          "value",
+          "unit",
+          "description"
+        ]
+      },
       "Folder": {
         "type": "object",
         "properties": {
@@ -5045,6 +5181,46 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ActivitySummary"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "入力が正しくない",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/health": {
+      "get": {
+        "summary": "利用者が自分で対処すべき問題の今の判定",
+        "description": "本人の購読から、利用者の健全性の指標（docs/decisions/user-health.md）を求めのたびに判定して返す。workspaceIds を渡すと、今の有効な購読がそのワークスペースに属するものだけを数える。この API のない古い sendo は 404 を返す",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "description": "絞るワークスペースの ID をカンマで区切って並べる（1〜100 個、1 つ 1〜64 文字）。本人の有効なワークスペースでない ID は、誤りにせず何にも当たらない"
+            },
+            "required": false,
+            "description": "絞るワークスペースの ID をカンマで区切って並べる（1〜100 個、1 つ 1〜64 文字）。本人の有効なワークスペースでない ID は、誤りにせず何にも当たらない",
+            "name": "workspaceIds",
+            "in": "query"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "指標ごとの今の判定",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserHealth"
                 }
               }
             }
