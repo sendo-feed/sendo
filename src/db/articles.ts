@@ -48,6 +48,18 @@ export async function insertArticles(
   return inserted;
 }
 
+/** フィードと記事を見分ける鍵（guid）の組の記事。なければ undefined */
+export async function findArticleByGuid(
+  db: Database,
+  input: { feedId: string; guid: string },
+): Promise<{ id: string } | undefined> {
+  return db
+    .select({ id: articles.id })
+    .from(articles)
+    .where(and(eq(articles.feedId, input.feedId), eq(articles.guid, input.guid)))
+    .get();
+}
+
 /**
  * Discord の投稿の記事か。Discord の投稿は、置いた本文を全文としても返す（docs/decisions/discord.md の 6）。
  * フィードの discordCursor で見分ける（getArticlePageUrl と同じ）

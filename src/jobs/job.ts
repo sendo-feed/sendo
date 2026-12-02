@@ -122,6 +122,12 @@ export const jobSchema = z.discriminatedUnion("type", [
    * 表に 1 本だけ置く。版を持たず、動いたときにその人の今の版を読む
    */
   z.object({ type: z.literal("judge-tags"), userId: z.string().min(1) }),
+  /**
+   * 記事の一覧のページで見つけた URL を、記事のページを読んでから記事にする（docs/decisions/page-feeds.md の 5）。
+   * フィードごとに、ジョブの表に 1 本だけ置く（未着手 1 つ・着手済み 1 つの枠）。一覧のページを読んだ取得の仕事、
+   * 続きの仕事、裏の区切りの拾い直しが積む
+   */
+  z.object({ type: z.literal("fetch-page-articles"), feedId: z.string().min(1) }),
   /** 記事のページから本文を抜く（docs/decisions/content.md の 10）。取得の仕事のあとで積む */
   z.object({ type: z.literal("extract-page"), articleId: z.string().min(1) }),
   z.object({

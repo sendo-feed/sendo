@@ -38,6 +38,11 @@ const RUST_CONSTANTS = [
   ["leadParagraphLowestChars", "extract/src/media.rs", "LEAD_PARAGRAPH_CHARS"],
   ["leadImagesCount", "extract/src/media.rs", "MAX_LEAD_IMAGES"],
   ["leadComparedImagesCount", "extract/src/media.rs", "MAX_LATER_IMAGES"],
+  // 記事の一覧のページから記事を見つける（docs/decisions/page-feed-discovery.md の 3）
+  ["pageFeedCardsCount", "page-feed/src/lib.rs", "MAX_CARDS"],
+  ["pageFeedHeadingCardsCount", "page-feed/src/lib.rs", "MIN_HEADING_CARDS"],
+  ["pageFeedLinkTextChars", "page-feed/src/lib.rs", "MIN_LINK_TEXT_CHARS"],
+  ["pageFeedCategoryCardsCount", "page-feed/src/lib.rs", "CATEGORY_CARDS"],
 ] as const satisfies ReadonlyArray<readonly [FixedName, string, string]>;
 
 function rustConstant(file: string, constant: string): number {

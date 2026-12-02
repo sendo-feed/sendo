@@ -9,6 +9,7 @@ import {
 } from "../db/subscriptions";
 import { getWorkspace, WorkspaceNotFoundError } from "../db/workspaces";
 import { FeedDisplayNameInput } from "../feeds/display-name";
+import { PreviewError, previewSubscription, toPreviewResponse } from "../feeds/preview";
 import { subscribeToUrl } from "../feeds/subscribe";
 import { DiscoverError, findFeedLinks } from "../fetcher/discover";
 import { FetchFeedError, fetchFeed } from "../fetcher/fetch-feed";
@@ -58,6 +59,9 @@ const subscribeRoute = createRoute({
     "フィードの URL か、サイトの URL を受け取る。サイトの URL なら、ページの",
     '<link rel="alternate"> からフィードを見つける。見つけたフィードを実際に取得して、',
     "読めることを確かめてから登録し、記事の取得をキューに積む。",
+    "フィードが見つからなければ、プレビューと同じくそのページを記事の一覧のページとして読み、記事が見つかれば",
+    "一覧のページから作るフィードとして購読する。記事が見つからなければ 422（no_articles）、robots.txt で",
+    "許されていなければ 422（robots_disallowed）、同時に進めるプレビューが多いときは 503（preview_busy）を返す。",
     "同じフィードをすでに購読していれば、それを返す（200）。",
   ].join("\n"),
   request: {
@@ -74,8 +78,9 @@ const subscribeRoute = createRoute({
     },
     400: error("URL が正しくない、取得が許されていない、フォルダかワークスペースがない"),
     422: error(
-      "取得できなかった（fetch_failed）、またはフィードが見つからなかった（feed_not_found）",
+      "取得できなかった（fetch_failed）、記事の一覧のページとして読んでも記事が見つからなかった（no_articles）、robots.txt で許されていない（robots_disallowed）",
     ),
+    503: error("同時に進めるプレビューが多い（preview_busy）。あとで試す"),
   },
 });
 
@@ -99,6 +104,66 @@ const discoverRoute = createRoute({
     },
     400: error("URL が正しくない、または取得が許されていない"),
     422: error("取得できなかった"),
+  },
+});
+
+const PreviewSchema = z
+  .object({
+    kind: z.enum(["feed", "page"]).openapi({
+      description:
+        "feed：ふつうのフィードが見つかった。page：フィードのないサイトを、記事の一覧のページとして読んだ",
+    }),
+    feed: z
+      .object({ url: z.string(), title: z.string().nullable() })
+      .nullable()
+      .openapi({ description: "kind が feed のとき、購読するフィード" }),
+    page: z
+      .object({
+        url: z.string().openapi({ description: "一覧のページの URL（リダイレクトのあと）" }),
+        title: z.string().nullable().openapi({ description: "一覧のページの名前" }),
+        articles: z
+          .array(
+            z.object({
+              url: z.string(),
+              title: z.string().nullable().openapi({ description: "カードの見出し" }),
+              publishedAt: z.iso
+                .datetime()
+                .nullable()
+                .openapi({ description: "カードの日付。日付だけなら、その日の 0 時（UTC）" }),
+              otherHost: z.boolean().openapi({
+                description: "一覧のページと別のホストの記事か（www. の有無は同じとみなす）",
+              }),
+            }),
+          )
+          .openapi({ description: "ページの上から順の記事" }),
+      })
+      .nullable()
+      .openapi({ description: "kind が page のとき、一覧のページで見つかる記事" }),
+  })
+  .openapi("SubscriptionPreview");
+
+const previewRoute = createRoute({
+  method: "get",
+  path: "/feeds/preview",
+  summary: "購読する前に、URL を購読したときに入るものを調べる",
+  description: [
+    "購読はしない。URL からふつうのフィードが見つかればそれを返す（kind: feed）。",
+    "見つからなければ、そのページを記事の一覧のページとして読み、見つけた記事を返す（kind: page）。",
+    "一覧のページの取得は、robots.txt と同じホストへの順番を守る。",
+    "記事が見つからなければ 422（no_articles）、robots.txt で許されていなければ 422（robots_disallowed）、",
+    "取れなければ 422（fetch_failed）を返す。同時に進めるプレビューが多いときは、取りにいかずに 503（preview_busy）を返す。",
+  ].join("\n"),
+  request: { query: z.object({ url: z.string().max(2048) }) },
+  responses: {
+    200: {
+      description: "購読したときに入るもの",
+      content: { "application/json": { schema: PreviewSchema } },
+    },
+    400: error("URL が正しくない、または取得が許されていない"),
+    422: error(
+      "記事が見つからない（no_articles）、robots.txt で許されていない（robots_disallowed）、取れない（fetch_failed）",
+    ),
+    503: error("同時に進めるプレビューが多い（preview_busy）。あとで試せる"),
   },
 });
 
@@ -250,6 +315,9 @@ export function feedsApi(platform: Platform) {
         );
       } catch (e) {
         if (e instanceof DiscoverError) return c.json(errorBody(e.code, e.message), 422);
+        if (e instanceof PreviewError) {
+          return c.json(errorBody(e.code, e.message), e.code === "preview_busy" ? 503 : 422);
+        }
         if (e instanceof WorkspaceNotFoundError) {
           return c.json(errorBody("workspace_not_found", e.message), 400);
         }
@@ -281,6 +349,19 @@ export function feedsApi(platform: Platform) {
         (candidate) => !(parseUrl(candidate.url) instanceof UrlNotAllowedError),
       );
       return c.json({ candidates }, 200);
+    })
+    .openapi(previewRoute, async (c) => {
+      try {
+        const preview = await previewSubscription(platform, { url: c.req.valid("query").url });
+        return c.json(toPreviewResponse(preview), 200);
+      } catch (e) {
+        if (e instanceof UrlNotAllowedError)
+          return c.json(errorBody("url_not_allowed", e.message), 400);
+        if (e instanceof PreviewError) {
+          return c.json(errorBody(e.code, e.message), e.code === "preview_busy" ? 503 : 422);
+        }
+        throw e;
+      }
     })
     .openapi(listRoute, async (c) => {
       const subscriptions = await listSubscriptions(db, c.get("user").id);

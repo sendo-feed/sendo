@@ -133,6 +133,38 @@ export interface ExtractedPage {
   textLength: number;
 }
 
+/** 記事の一覧のページで見つけた記事のカード（docs/decisions/page-feed-discovery.md の 3） */
+export interface PageCard {
+  /** 記事の URL（絶対の URL。フラグメントを除く。正規化していない） */
+  url: string;
+  /** 見出しの文字。見つからなければ空 */
+  title: string;
+  /** カードの日付（UNIX 時刻のミリ秒）。日付だけならその日の 0 時（UTC） */
+  publishedAt: number | null;
+}
+
+/**
+ * 記事の一覧のページから、記事のカードを見つける（docs/decisions/page-feed-discovery.md の 3、13）。
+ * Rust の処理を napi-rs で読み込む。外への取得はしない
+ */
+export interface PageFeedReader {
+  findCards(input: {
+    bytes: Uint8Array;
+    contentType: string | null;
+    /** 一覧のページの URL（リダイレクトのあと）。相対のリンクの基準にする */
+    url: string;
+  }): Promise<{
+    /** ページの上から順のカード（URL の重なりを除き、200 枚まで） */
+    cards: PageCard[];
+    /** 200 枚の上限に届いたか（ちょうど 200 枚も含む。届いた回は、一覧を最後まで読めたとみなさない） */
+    truncated: boolean;
+    /** 一覧のページの名前：`<title>`、なければ `og:site_name`。空白をまとめたもの */
+    pageTitle: string | null;
+    /** 要素の入れ子が深すぎて、読まなかったか（解析が二乗の時間になるページを断る） */
+    tooDeep: boolean;
+  }>;
+}
+
 /**
  * 記事のページに書かれたタイトル・公開日時・要約（docs/decisions/page-feeds.md の 2、3、9）。
  * ページに書かれた値で、一覧のページの見出しを先にすること、見つけた時刻と比べること、長さで切ることは使う側で行う
@@ -487,6 +519,8 @@ export interface Platform {
   configValues: ConfigValues;
   /** 記事のページから本文を抜く（Rust） */
   pageContent: PageContentExtractor;
+  /** 記事の一覧のページから記事のカードを見つける（Rust） */
+  pageFeed: PageFeedReader;
   /** 記事の主言語を調べる（Rust） */
   languageDetection: LanguageDetector;
   /** 記事から候補の語と埋め込みを作る（Rust） */

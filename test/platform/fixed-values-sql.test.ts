@@ -31,6 +31,7 @@ const ROW_ESTIMATES = {
   articleTranslationRowBytes: storage("article_translations", ROWS),
   articleTagRowBytes: storage("article_tags", ["delete", "insert"]),
   tagSimilarityRowBytes: storage("tag_similarities", ROWS),
+  pageArticleCandidateRowBytes: storage("page_article_queue", ROWS),
 } as const satisfies Partial<Record<keyof typeof FIXED_VALUES, readonly string[]>>;
 
 async function trigger(name: string) {

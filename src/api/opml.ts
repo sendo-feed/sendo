@@ -125,7 +125,9 @@ export function opmlApi(platform: Platform) {
       const subscriptions = await listSubscriptions(platform.db, c.get("user").id);
       const xml = writeOpml(
         subscriptions
-          .filter(({ feed }) => feed.discordCursor === null)
+          // Discord のフィードと、記事の一覧のページから作るフィード（フィードでない URL を xmlUrl に書くことに
+          // なり、ほかのリーダーで読めない。docs/decisions/page-feed-discovery.md の 1）は書き出さない
+          .filter(({ feed }) => feed.discordCursor === null && feed.pageKey === null)
           .map((subscription) => ({
             url: subscription.feed.url,
             title: subscription.feed.title,

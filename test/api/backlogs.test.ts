@@ -45,6 +45,7 @@ const DEFAULT_LIMITS: Record<string, { perRunCount: number | null; delayAfterMin
   "tag-judge": { perRunCount: null, delayAfterMinutes: 20 },
   "tag-rejudge": { perRunCount: null, delayAfterMinutes: 30 },
   "storage-measure": { perRunCount: null, delayAfterMinutes: 60 },
+  "page-article": { perRunCount: null, delayAfterMinutes: 30 },
 };
 
 const DAY = 24 * 60 * 60 * 1000;

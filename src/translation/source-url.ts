@@ -14,6 +14,21 @@ const DEFAULT_PORTS: Record<string, string> = { "http:": "80", "https:": "443" }
  * は null
  */
 export function normalizeSourceUrl(url: string | null | undefined): string | null {
+  const normalized = normalize(url);
+  // サイトの最初のページは、壊れたフィードですべての項目が指すことがあるので使い回さない
+  return normalized === null || normalized.siteTop ? null : normalized.url;
+}
+
+/**
+ * 記事の一覧のページから作るフィードを見分ける鍵（docs/decisions/page-feed-discovery.md の 1）。記事の URL と
+ * 同じく正規化するが、サイトの最初のページも一覧のページになるので、鍵にする。読めないか、http ／ https で
+ * なければ null
+ */
+export function normalizePageFeedUrl(url: string): string | null {
+  return normalize(url)?.url ?? null;
+}
+
+function normalize(url: string | null | undefined): { url: string; siteTop: boolean } | null {
   if (url == null) return null;
   let parsed: URL;
   try {
@@ -37,9 +52,10 @@ export function normalizeSourceUrl(url: string | null | undefined): string | nul
       return !name.toLowerCase().startsWith("utm_") && !TRACKING_PARAMS.has(name);
     });
   const query = params.length === 0 ? "" : `?${params.join("&")}`;
-  // サイトの最初のページは、壊れたフィードですべての項目が指すことがあるので使い回さない
-  if (path === "/" && query === "") return null;
-  return `https://${host}${explicitPort}${path}${query}`;
+  return {
+    url: `https://${host}${explicitPort}${path}${query}`,
+    siteTop: path === "/" && query === "",
+  };
 }
 
 /** パラメータの名前を読む（読めなければそのまま） */

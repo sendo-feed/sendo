@@ -12,6 +12,7 @@ import type {
   HeavyRead,
   LanguageDetector,
   PageContentExtractor,
+  PageFeedReader,
   Platform,
   SyncUpdates,
 } from "..";
@@ -85,6 +86,8 @@ export function createNodePlatform(input: {
   fetch?: typeof fetch;
   /** 記事のページから本文を抜く（Rust のモジュール） */
   pageContent: PageContentExtractor;
+  /** 記事の一覧のページから記事のカードを見つける（Rust のモジュール） */
+  pageFeed: PageFeedReader;
   /** 記事の主言語を調べる（Rust のモジュール） */
   languageDetection: LanguageDetector;
   /** 記事から候補の語と埋め込みを作る（Rust のモジュール） */
@@ -120,6 +123,7 @@ export function createNodePlatform(input: {
       }),
     }),
     pageContent: input.pageContent,
+    pageFeed: input.pageFeed,
     languageDetection: input.languageDetection,
     articleAnalysis: input.articleAnalysis,
     syncUpdates: input.syncUpdates,

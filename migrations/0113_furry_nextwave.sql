@@ -1,1 +1,0 @@
-CREATE INDEX `article_search_pending_queue_idx` ON `article_search_pending` (`queued_at`,`article_id`,`retry_at`);

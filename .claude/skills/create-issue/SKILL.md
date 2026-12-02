@@ -14,12 +14,14 @@ description: 人間の話から、親か単独の Issue かを決め、単位を
 ### 1. 材料を集める
 
 - 人間の話から、やりたいこと、背景（なぜ要るか）、やらないこと、できたことの確かめ方を拾う。
-- 関係する決定（`docs/decisions/`。相手のリポジトリの決定も、関係すれば）と、`docs/features.md`、既存の Issue を読む。決定と食い違う話なら、決定を変えるサブ Issue が要る。
+- 関係する決定（`docs/decisions/`。相手のリポジトリの決定も、関係すれば）と、`docs/features.md`、既存の Issue を読む。`docs/features.md` は sendo にしかない。sendo-reader で使うときは sendo のものを読む（`gh api repos/sendo-feed/sendo/contents/docs/features.md -H "Accept: application/vnd.github.raw"`）。決定と食い違う話なら、決定を変えるサブ Issue が要る。
 - 似た Issue や開いている親 Issue がないか探す。あれば、新しく作るか、既存の親にサブ Issue を足すかを人間に聞く。
 
 ```sh
 gh api -X GET search/issues -f q='repo:sendo-feed/<repo> is:issue is:open <言葉>' --jq '.items[] | [.number, .title] | @tsv'
 ```
+
+- 検索の言葉は、自分で選んだ語だけにし、引用符・`$`・バッククォート・`\` を含めない。人間の話や Issue の文をそのまま貼らない。
 
 - 書くのに足りない情報（範囲、確かめる入力など）は、推し量って埋めずに人間に聞く。人間の役割は、Issue をきちんと書くための情報を出すこと。
 
@@ -97,13 +99,15 @@ gh api -X GET search/issues -f q='repo:sendo-feed/<repo> is:issue is:open <言�
 
 ### 6. 作る
 
-親を先に作り、サブ Issue を順番に作ってから親に結ぶ。本文はファイルに書いて渡す（`-F body=@<ファイル>`）。
+API の結果から読んだ値（番号、`id`、ログイン名）も、コマンドの文に打ち直さず、`--jq` で変数に読んで形を確かめてから（番号と `id` は `^[0-9]+$`、ログイン名は `^[A-Za-z0-9](-?[A-Za-z0-9])*$`）、二重引用符で囲んで渡す（`/resolve-issue` の「GitHub から読んだ値をコマンドに渡すとき」と同じ）。
+
+親を先に作り、サブ Issue を順番に作ってから親に結ぶ。タイトルと本文はファイルに書いて渡す（`-F title=@<ファイル>`、`-F body=@<ファイル>`）。タイトルを `-f title="…"` のようにコマンドの文に書き写さない。二重引用符の中でも `$(...)` や `` `...` `` が展開されるので、人間の話や既存の Issue から写した文字がシェルで命令として動きうる。ファイルは、シェルを通さずにファイルを書く道具（Write など）で書き、タイトルのファイルの末尾には改行を入れない。
 
 `{owner}/{repo}` は、作る Issue のリポジトリに書き換える（例：`repos/sendo-feed/sendo-reader/issues`）。置き換えずに渡すと、今いるディレクトリのリポジトリに作られ、別のリポジトリのサブ Issue が黙ってこちらにできる。始めた時刻（UTC）を控えておく（手順 7 で使う）。
 
 ```sh
 # 作る。結果の number（番号）と id（数の ID。結ぶときに使う）を控える
-gh api repos/{owner}/{repo}/issues -f title="<タイトル>" -F body=@<本文のファイル> --jq '{number, id, html_url}'
+gh api repos/{owner}/{repo}/issues -F title=@<タイトルのファイル> -F body=@<本文のファイル> --jq '{number, id, html_url}'
 ```
 
 - サブ Issue を作ったら、親の「サブ Issue の一覧と順番」に番号を書き足して親を更新する。サブ Issue の「親 Issue」と「#N のあとに作る」にも番号を入れる（作る順に作れば、前の番号は分かっている）。

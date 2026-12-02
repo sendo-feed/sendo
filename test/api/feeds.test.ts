@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { insertArticles } from "../../src/db/articles";
 import { deliverNewArticles } from "../../src/db/inbox";
-import { testDb } from "../db";
+import { createPageFeedReader, loadNativeModule } from "../../src/platform/node/native";
+import { NATIVE_MODULE, testDb } from "../db";
 import {
   createTestPlatform,
   createUser,
@@ -10,6 +11,9 @@ import {
   subscribeFeed,
   TEST_USER,
 } from "../helpers";
+
+/** 記事の一覧のページのカードを見つける（Rust） */
+const pageFeed = createPageFeedReader(loadNativeModule(NATIVE_MODULE));
 
 type FeedJson = { id: string; url: string; title: string | null; folderId: string | null };
 
@@ -137,15 +141,24 @@ describe("POST /api/v1/feeds", () => {
     expect(res.status).toBe(200);
   });
 
-  it("フィードが見つからなければ 422（feed_not_found）", async () => {
-    const { fetch } = fakeFetch(() => new Response("<html><head></head></html>"));
-    const { platform, enqueued } = createTestPlatform({ fetch });
+  it("フィードが見つからず、一覧のページとして読んでも記事がなければ 422（no_articles）", async () => {
+    const { fetch } = fakeFetch(
+      () =>
+        new Response("<html><head></head><body><p>工事中</p></body></html>", {
+          headers: { "content-type": "text/html" },
+        }),
+    );
+    const { platform, enqueued } = createTestPlatform({ fetch, pageFeed });
 
     const res = await subscribe(platform, { url: "https://nofeed.example/" });
 
     expect(res.status).toBe(422);
-    expect(await res.json()).toMatchObject({ error: { code: "feed_not_found" } });
+    expect(await res.json()).toMatchObject({ error: { code: "no_articles" } });
     expect(enqueued).toEqual([]);
+    const feeds = await testDb
+      .prepare("SELECT count(*) AS n FROM feeds WHERE url LIKE 'https://nofeed.example/%'")
+      .first<number>("n");
+    expect(feeds).toBe(0);
   });
 
   it("取得できなければ 422（fetch_failed）", async () => {
@@ -249,15 +262,20 @@ describe("POST /api/v1/feeds", () => {
       expect(error.message).toBe(`unexpected status ${status}`);
     });
 
-    it("フィードが見つからないときは、時間をおいて試せるとは返さない", async () => {
-      const { fetch } = fakeFetch(() => new Response("<html><head></head></html>"));
-      const { platform } = createTestPlatform({ fetch });
+    it("フィードも記事も見つからないときは、時間をおいて試せるとは返さない", async () => {
+      const { fetch } = fakeFetch(
+        () =>
+          new Response("<html><head></head></html>", {
+            headers: { "content-type": "text/html" },
+          }),
+      );
+      const { platform } = createTestPlatform({ fetch, pageFeed });
 
       const res = await subscribe(platform, { url });
 
       expect(res.status).toBe(422);
       const error = await errorOf(res);
-      expect(error.code).toBe("feed_not_found");
+      expect(error.code).toBe("no_articles");
       expect(error.message).not.toContain(TEMPORARY);
     });
   });
@@ -274,7 +292,13 @@ describe("POST /api/v1/feeds", () => {
     const res = await subscribe(platform, { url: "https://evil.example/" });
 
     expect(res.status).toBe(422);
-    expect(calls.map((call) => call.url)).toEqual(["https://evil.example/"]);
+    // フィードが見つからないので、同じページを一覧のページとして取り直す（robots.txt を確かめてから）。
+    // <link> の内部のホストには取りにいかない
+    expect(calls.map((call) => call.url)).toEqual([
+      "https://evil.example/",
+      "https://evil.example/robots.txt",
+      "https://evil.example/",
+    ]);
   });
 
   it.each([

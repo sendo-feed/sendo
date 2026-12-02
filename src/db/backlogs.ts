@@ -31,6 +31,7 @@ export const BACKLOG_NAMES = [
   "tag-judge",
   "tag-rejudge",
   "storage-measure",
+  "page-article",
 ] as const;
 export type BacklogName = (typeof BACKLOG_NAMES)[number];
 
@@ -172,6 +173,12 @@ export function backlogLimits(
       delayAfterMinutes: configValues.storageMeasureBacklogDelayMinutes,
       measuredFrom: "progress",
     },
+    // フィードごとの仕事と続きの仕事で進む（docs/decisions/page-feeds.md の 8）
+    "page-article": {
+      perRunCount: null,
+      delayAfterMinutes: configValues.pageArticleBacklogDelayMinutes,
+      measuredFrom: "oldest",
+    },
   };
 }
 
@@ -309,6 +316,15 @@ function reportQueries(input: BacklogInput): Record<BacklogName, SQL> {
     "storage-measure": sql`
       select count(*) as pending, null as oldest, ${progressOf("storage-measure")} as last
       from content_sizes where bytes is null
+    `,
+    // 記事の一覧のページで見つけた URL の待ちの行のうち、諦めておらず、次に試す時刻を過ぎたもの
+    // （docs/decisions/page-feeds.md の 8）。いちばん古い待ちは、その行のいちばん古い次に試す時刻（やり直しを
+    // 待つ行を遅れに数えない）。最後に進んだ時刻は、仕事が行を消すか、諦めた時刻を書いたときに書く
+    "page-article": sql`
+      select count(*) as pending, min(next_attempt_at) as oldest,
+        ${progressOf("page-article")} as last
+      from page_article_queue
+      where given_up_at is null and next_attempt_at <= ${now}
     `,
   };
 }

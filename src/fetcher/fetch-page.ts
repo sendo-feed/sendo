@@ -1,6 +1,6 @@
 import { readLimited, TooLargeError } from "../lib/read-limited";
 import { FIXED_VALUES } from "../platform/config-values";
-import { USER_AGENT } from "./fetch-feed";
+import { parseRetryAfter, USER_AGENT } from "./fetch-feed";
 import type { RobotsDenial } from "./robots";
 import { toFetchableUrl, UrlNotAllowedError } from "./url-guard";
 
@@ -23,6 +23,13 @@ export type FetchPageOptions = {
    * URL を取りにいってよいか（robots.txt）。取りにいく前に、URL ごとに呼ぶ。なければ確かめない
    */
   isAllowed?: (url: URL) => Promise<boolean | RobotsDenial>;
+  /**
+   * 条件付き GET（記事の一覧のページ。docs/decisions/page-feed-discovery.md の 10）。前回の応答の ETag と
+   * Last-Modified を送り、304 なら notModified の結果を返す。なければ送らない
+   */
+  conditional?: { etag: string | null; lastModified: string | null };
+  /** Retry-After の日付を、応答に Date がないときに比べる時刻。省くと今 */
+  now?: Date;
 };
 
 export type FetchedPage = {
@@ -31,6 +38,11 @@ export type FetchedPage = {
   /** 応答の Content-Type。文字コードの判定に使う */
   contentType: string | null;
   bytes: Uint8Array;
+  /** 応答の ETag と Last-Modified（条件付き GET の次の回に送る） */
+  etag?: string | null;
+  lastModified?: string | null;
+  /** 条件付き GET で 304 が返った（bytes は空） */
+  notModified?: boolean;
 };
 
 export type FetchPageErrorCode =
@@ -45,7 +57,14 @@ export type FetchPageErrorCode =
 
 type FetchPageErrorDetail =
   | { stage: "robots"; redirects: number; reason?: RobotsDenial["reason"]; httpStatus?: number }
-  | { stage: "article_http"; redirects: number; httpStatus: number; challenge: boolean };
+  | {
+      stage: "article_http";
+      redirects: number;
+      httpStatus: number;
+      challenge: boolean;
+      /** 429 ／ 503 の Retry-After が伝えた、待ってほしい長さ（ミリ秒）。なければ undefined */
+      retryAfterMs?: number;
+    };
 
 /** ページを取得できなかった */
 export class FetchPageError extends Error {
@@ -80,10 +99,14 @@ const HTML_TYPES = new Set(["text/html", "application/xhtml+xml"]);
  */
 export async function fetchPage(url: string, options: FetchPageOptions): Promise<FetchedPage> {
   const { timeoutMs, maxBytes, maxRedirects } = { ...DEFAULTS, ...options };
-  const headers = {
+  const headers = new Headers({
     accept: "text/html,application/xhtml+xml;q=0.9,*/*;q=0.1",
     "user-agent": USER_AGENT,
-  };
+  });
+  if (options.conditional?.etag) headers.set("if-none-match", options.conditional.etag);
+  if (options.conditional?.lastModified) {
+    headers.set("if-modified-since", options.conditional.lastModified);
+  }
 
   let current = guard(url);
   await checkRobots(current, options, 0);
@@ -103,10 +126,16 @@ export async function fetchPage(url: string, options: FetchPageOptions): Promise
         current = guard(new URL(location, current));
         continue;
       }
+      // 検証子（ETag か Last-Modified）を送った回だけ、304 を変わっていないとみなす。送っていない回の 304 は、
+      // ほかの想定しない応答と同じく取得の失敗にする
+      if (res.status === 304 && (options.conditional?.etag || options.conditional?.lastModified)) {
+        await res.body?.cancel().catch(() => {});
+        return { url: current.href, contentType: null, bytes: new Uint8Array(), notModified: true };
+      }
       if (res.status !== 200) {
         // 応答の途中で切れても、受け取った HTTP ステータスを残す。
         await res.body?.cancel().catch(() => {});
-        throw httpError(res, redirects, `unexpected status ${res.status}`);
+        throw httpError(res, redirects, `unexpected status ${res.status}`, options.now);
       }
 
       const contentType = res.headers.get("content-type");
@@ -117,7 +146,13 @@ export async function fetchPage(url: string, options: FetchPageOptions): Promise
       }
 
       const bytes = await readLimited(res.body, res.headers.get("content-length"), maxBytes);
-      return { url: current.href, contentType, bytes };
+      return {
+        url: current.href,
+        contentType,
+        bytes,
+        etag: res.headers.get("etag"),
+        lastModified: res.headers.get("last-modified"),
+      };
     }
   } catch (error) {
     if (error instanceof FetchPageError) throw error;
@@ -127,12 +162,20 @@ export async function fetchPage(url: string, options: FetchPageOptions): Promise
   }
 }
 
-function httpError(res: Response, redirects: number, message: string): FetchPageError {
+function httpError(res: Response, redirects: number, message: string, now?: Date): FetchPageError {
+  const retryAfterMs =
+    res.status === 429 || res.status === 503
+      ? parseRetryAfter(res.headers.get("retry-after"), {
+          date: res.headers.get("date"),
+          now: now ?? new Date(),
+        })
+      : undefined;
   return new FetchPageError("http_status", message, {
     stage: "article_http",
     redirects,
     httpStatus: res.status,
     challenge: res.headers.get("cf-mitigated") === "challenge",
+    ...(retryAfterMs !== undefined && { retryAfterMs }),
   });
 }
 

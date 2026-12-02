@@ -7,12 +7,47 @@ import { type Feed, type FeedErrorCode, feeds, type NewFeed, subscriptions } fro
  * フィードは全員で共有する。誰がどのフォルダで購読しているかは subscriptions.ts。
  */
 
+/** ふつうのフィード（Discord のフィードと、記事の一覧のページから作るフィードを除く）を URL で引く */
 export async function findFeedByUrl(db: Database, url: string): Promise<Feed | undefined> {
   return db
     .select()
     .from(feeds)
-    .where(and(eq(feeds.url, url), isNull(feeds.discordCursor)))
+    .where(and(eq(feeds.url, url), isNull(feeds.discordCursor), isNull(feeds.pageKey)))
     .get();
+}
+
+/** 記事の一覧のページから作るフィードを、鍵（normalizePageFeedUrl）で引く */
+export async function findPageFeedByKey(db: Database, pageKey: string): Promise<Feed | undefined> {
+  return db.select().from(feeds).where(eq(feeds.pageKey, pageKey)).get();
+}
+
+/**
+ * 記事の一覧のページから作るフィードを登録する（docs/decisions/page-feed-discovery.md の 1）。同じ鍵のフィードが
+ * すでにあれば、それを返す。2 つの登録が同時に来ても、鍵の一意制約で 1 件にまとまる。
+ */
+export async function insertPageFeed(
+  db: Database,
+  input: { id: string; url: string; pageKey: string; title: string | null; now: Date },
+): Promise<{ feed: Feed; created: boolean }> {
+  const inserted = await db
+    .insert(feeds)
+    .values({
+      id: input.id,
+      url: input.url,
+      pageKey: input.pageKey,
+      title: input.title,
+      siteUrl: input.url,
+      nextFetchAt: input.now,
+      createdAt: input.now,
+    })
+    .onConflictDoNothing()
+    .returning()
+    .get();
+  if (inserted) return { feed: inserted, created: true };
+
+  const existing = await findPageFeedByKey(db, input.pageKey);
+  if (!existing) throw new Error(`page feed disappeared while inserting: ${input.pageKey}`);
+  return { feed: existing, created: false };
 }
 
 export async function getFeed(db: Database, id: string): Promise<Feed | undefined> {
@@ -83,7 +118,7 @@ export async function findFeedIdsByUrls(
     const rows = await db
       .select({ id: feeds.id, url: feeds.url })
       .from(feeds)
-      .where(and(inArray(feeds.url, chunk), isNull(feeds.discordCursor)))
+      .where(and(inArray(feeds.url, chunk), isNull(feeds.discordCursor), isNull(feeds.pageKey)))
       .all();
     for (const row of rows) ids.set(row.url, row.id);
   }

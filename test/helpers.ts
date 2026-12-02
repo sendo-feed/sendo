@@ -20,6 +20,7 @@ import type {
   HeavyRead,
   LanguageDetector,
   PageContentExtractor,
+  PageFeedReader,
   Platform,
   SyncUpdates,
 } from "../src/platform";
@@ -124,6 +125,13 @@ const unusedPageContent: PageContentExtractor = {
   readArticlePage: unusedReadArticlePage,
 };
 
+/** テストで呼ばれたら失敗させる、一覧のページのカードの読み取り。使うテストは差し替える */
+const unusedPageFeed: PageFeedReader = {
+  async findCards() {
+    throw new Error("finding page cards is not set up in this test; pass pageFeed");
+  },
+};
+
 /** テストで呼ばれたら失敗させる、言語の判定。使うテストは差し替える */
 const unusedLanguageDetection: LanguageDetector = {
   detector: "unused",
@@ -172,6 +180,7 @@ export function fakeArticleAnalysis() {
 /** Rust の処理を使わないテストで、Platform に渡すもの（呼ばれたら失敗する） */
 export const unusedNative = {
   pageContent: unusedPageContent,
+  pageFeed: unusedPageFeed,
   languageDetection: unusedLanguageDetection,
   articleAnalysis: unusedArticleAnalysis,
 };
@@ -241,6 +250,7 @@ export function createTestPlatform(overrides: Partial<Platform> = {}) {
     externalCalls: createExternalCallCounter(),
     health: createHealthRegistry(),
     pageContent: unusedPageContent,
+    pageFeed: unusedPageFeed,
     languageDetection: unusedLanguageDetection,
     articleAnalysis: unusedArticleAnalysis,
     ...overrides,
