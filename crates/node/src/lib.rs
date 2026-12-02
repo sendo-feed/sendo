@@ -649,3 +649,67 @@ pub fn find_page_cards(
         url,
     })
 }
+
+/// サイトマップに載っていたページ（docs/decisions/page-feed-sitemaps.md の 14）
+#[napi(object)]
+pub struct SitemapEntry {
+    pub url: String,
+    /// `<lastmod>`（UNIX 時刻のミリ秒）
+    pub lastmod: Option<f64>,
+}
+
+#[napi(object)]
+pub struct SitemapFile {
+    /// `urlset`、`sitemapindex`、`other`（サイトマップでない、XML として読めない）
+    pub kind: String,
+    /// 目次の子のファイルの URL（書かれたまま）
+    pub sitemaps: Vec<String>,
+    /// 一覧のページと同じホストのページ
+    pub urls: Vec<SitemapEntry>,
+    /// `<loc>` が上限（50,000 件）を超えたか
+    pub too_many_locs: bool,
+}
+
+pub struct ReadSitemapTask {
+    bytes: Vec<u8>,
+    host: String,
+}
+
+impl Task for ReadSitemapTask {
+    type Output = sendo_page_feed::sitemap::Sitemap;
+    type JsValue = SitemapFile;
+
+    /// スレッドプールの上で動く
+    fn compute(&mut self) -> Result<Self::Output> {
+        catch_unwind(AssertUnwindSafe(|| {
+            sendo_page_feed::sitemap::read_sitemap(&self.bytes, &self.host)
+        }))
+        .map_err(|_| Error::new(Status::GenericFailure, "reading the sitemap panicked"))
+    }
+
+    fn resolve(&mut self, _env: Env, output: Self::Output) -> Result<Self::JsValue> {
+        Ok(SitemapFile {
+            kind: output.kind.as_str().into(),
+            sitemaps: output.sitemaps,
+            urls: output
+                .urls
+                .into_iter()
+                .map(|url| SitemapEntry {
+                    url: url.url,
+                    // ミリ秒の UNIX 時刻は、2^53 より十分小さいので、数として正確に表せる
+                    lastmod: url.lastmod_ms.map(|ms| ms as f64),
+                })
+                .collect(),
+            too_many_locs: output.too_many_locs,
+        })
+    }
+}
+
+/// サイトマップのバイト列（gzip を伸ばしたあと）を読む（docs/decisions/page-feed-sitemaps.md の 14）
+#[napi]
+pub fn read_sitemap(bytes: Uint8Array, host: String) -> AsyncTask<ReadSitemapTask> {
+    AsyncTask::new(ReadSitemapTask {
+        bytes: bytes.to_vec(),
+        host,
+    })
+}

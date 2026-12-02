@@ -370,9 +370,11 @@
               "robots_disallowed",
               "no_articles",
               "page_layout_changed",
+              "sitemap_too_large",
+              "sitemap_unreadable",
               null
             ],
-            "description": "直近の取得失敗の理由。成功後や、理由を記録していない場合は null。記事の一覧のページから作るフィードでは、robots.txt で許されていない（robots_disallowed）、記事のカードが見つからない（no_articles）、ページの作りが変わったとみて取り込みを保留した（page_layout_changed）も返す"
+            "description": "直近の取得失敗の理由。成功後や、理由を記録していない場合は null。記事の一覧のページから作るフィードでは、robots.txt で許されていない（robots_disallowed）、記事のカードが見つからない（no_articles）、ページの作りが変わったとみて取り込みを保留した（page_layout_changed）も返す。サイトマップの方式のフィードでは、サイトマップのファイルの数・大きさ・URL の数が上限を超えた（sitemap_too_large）、サイトマップがない・取れない・別のホストを指す・robots.txt で許されていない（sitemap_unreadable）も返す"
           },
           "relocationCandidate": {
             "type": [
@@ -556,14 +558,61 @@
                   ]
                 },
                 "description": "ページの上から順の記事"
+              },
+              "sitemap": {
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "properties": {
+                  "partial": {
+                    "type": "boolean",
+                    "description": "ファイルの数か時間の上限で、サイトマップを途中まで読んで止めたか。止めたら、count はそこまでの数で、groups が空のこともある（目次だけを読んで止めたときなど）"
+                  },
+                  "groups": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "prefix": {
+                          "type": "string",
+                          "description": "パスの先頭の区切り（例：/inside/）。購読するときに選ぶ"
+                        },
+                        "count": {
+                          "type": "integer",
+                          "description": "区切りに合う URL の数（正規化した URL の重なりを除く）"
+                        },
+                        "examples": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          },
+                          "description": "区切りに合う URL の例（サイトマップの順に 3 件まで）"
+                        }
+                      },
+                      "required": [
+                        "prefix",
+                        "count",
+                        "examples"
+                      ]
+                    },
+                    "description": "区切りの候補。数の多い順に 20 個まで"
+                  }
+                },
+                "required": [
+                  "partial",
+                  "groups"
+                ],
+                "description": "同じホストのカードが 0 件で、サイトマップ（robots.txt の Sitemap: の行のうち同じホストのもの、なければ /sitemap.xml）から区切りの候補が見つかったか、途中で止めた（partial が true。groups が空のこともある）ときの候補。それ以外は null"
               }
             },
             "required": [
               "url",
               "title",
-              "articles"
+              "articles",
+              "sitemap"
             ],
-            "description": "kind が page のとき、一覧のページで見つかる記事"
+            "description": "kind が page のとき、一覧のページで見つかる記事と、サイトマップの区切りの候補。同じホストのカードが 0 件なら、articles には別のホストのカードだけが並ぶ（空のこともある）"
           }
         },
         "required": [
@@ -1881,9 +1930,11 @@
               "robots_disallowed",
               "no_articles",
               "page_layout_changed",
+              "sitemap_too_large",
+              "sitemap_unreadable",
               null
             ],
-            "description": "直近の取得失敗の理由。成功後や、理由を記録していない場合は null。記事の一覧のページから作るフィードでは、robots.txt で許されていない（robots_disallowed）、記事のカードが見つからない（no_articles）、ページの作りが変わったとみて取り込みを保留した（page_layout_changed）も返す"
+            "description": "直近の取得失敗の理由。成功後や、理由を記録していない場合は null。記事の一覧のページから作るフィードでは、robots.txt で許されていない（robots_disallowed）、記事のカードが見つからない（no_articles）、ページの作りが変わったとみて取り込みを保留した（page_layout_changed）も返す。サイトマップの方式のフィードでは、サイトマップのファイルの数・大きさ・URL の数が上限を超えた（sitemap_too_large）、サイトマップがない・取れない・別のホストを指す・robots.txt で許されていない（sitemap_unreadable）も返す"
           },
           "relocationCandidate": {
             "type": [
@@ -4118,7 +4169,7 @@
     "/feeds/preview": {
       "get": {
         "summary": "購読する前に、URL を購読したときに入るものを調べる",
-        "description": "購読はしない。URL からふつうのフィードが見つかればそれを返す（kind: feed）。\n見つからなければ、そのページを記事の一覧のページとして読み、見つけた記事を返す（kind: page）。\n一覧のページの取得は、robots.txt と同じホストへの順番を守る。\n記事が見つからなければ 422（no_articles）、robots.txt で許されていなければ 422（robots_disallowed）、\n取れなければ 422（fetch_failed）を返す。同時に進めるプレビューが多いときは、取りにいかずに 503（preview_busy）を返す。",
+        "description": "購読はしない。URL からふつうのフィードが見つかればそれを返す（kind: feed）。\n見つからなければ、そのページを記事の一覧のページとして読み、見つけた記事を返す（kind: page）。\n一覧のページの取得は、robots.txt と同じホストへの順番を守る。\n同じホストの記事のカードが 0 件なら、同じホストのサイトマップを 3 ファイル・30 秒まで読み、URL をパスの先頭の区切りでまとめた候補を返す（page.sitemap）。\nサイトマップの目次の子が 20 個を超えるか、ファイルが大きすぎれば 422（sitemap_too_large）、一部のファイルしか読めなければ 422（sitemap_unreadable）、一時的に取れなければ（5xx、429、時間切れなど）422（fetch_failed）を返す。\n記事のカードもサイトマップの候補もなければ 422（no_articles）、robots.txt で許されていなければ 422（robots_disallowed）、\n取れなければ 422（fetch_failed）を返す。同時に進めるプレビューが多いときは、取りにいかずに 503（preview_busy）を返す。\nサイトマップを読むのはプロセスの中で同時に 1 本だけで、ほかのプレビューがサイトマップを読んでいるときに、サイトマップを読む必要が出たら 503（preview_busy）を返す。",
         "parameters": [
           {
             "schema": {
@@ -4152,7 +4203,7 @@
             }
           },
           "422": {
-            "description": "記事が見つからない（no_articles）、robots.txt で許されていない（robots_disallowed）、取れない（fetch_failed）",
+            "description": "記事が見つからない（no_articles）、robots.txt で許されていない（robots_disallowed）、取れない（fetch_failed）、サイトマップが大きすぎる（sitemap_too_large）、サイトマップの一部が読めない（sitemap_unreadable）",
             "content": {
               "application/json": {
                 "schema": {
@@ -4162,7 +4213,7 @@
             }
           },
           "503": {
-            "description": "同時に進めるプレビューが多い（preview_busy）。あとで試せる",
+            "description": "同時に進めるプレビューが多いか、ほかのプレビューがサイトマップを読んでいる（preview_busy）。あとで試せる",
             "content": {
               "application/json": {
                 "schema": {

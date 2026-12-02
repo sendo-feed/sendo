@@ -30,6 +30,18 @@ export type FetchPageOptions = {
   conditional?: { etag: string | null; lastModified: string | null };
   /** Retry-After の日付を、応答に Date がないときに比べる時刻。省くと今 */
   now?: Date;
+  /** 送る Accept。省くと HTML を求める */
+  accept?: string;
+  /**
+   * Content-Type を確かめないか（サイトマップ。XML も gzip も、決まった Content-Type で来るとは限らない）。
+   * 省くと、HTML でない応答を受けない
+   */
+  anyMediaType?: boolean;
+  /**
+   * 取りにいく URL（リダイレクトの行き先を含む）を、toFetchableUrl に加えて絞る。false を返した URL は
+   * blocked_url にする（サイトマップは同じホストだけを読む。docs/decisions/page-feed-sitemaps.md の 2）
+   */
+  allowUrl?: (url: URL) => boolean;
 };
 
 export type FetchedPage = {
@@ -100,7 +112,7 @@ const HTML_TYPES = new Set(["text/html", "application/xhtml+xml"]);
 export async function fetchPage(url: string, options: FetchPageOptions): Promise<FetchedPage> {
   const { timeoutMs, maxBytes, maxRedirects } = { ...DEFAULTS, ...options };
   const headers = new Headers({
-    accept: "text/html,application/xhtml+xml;q=0.9,*/*;q=0.1",
+    accept: options.accept ?? "text/html,application/xhtml+xml;q=0.9,*/*;q=0.1",
     "user-agent": USER_AGENT,
   });
   if (options.conditional?.etag) headers.set("if-none-match", options.conditional.etag);
@@ -108,7 +120,7 @@ export async function fetchPage(url: string, options: FetchPageOptions): Promise
     headers.set("if-modified-since", options.conditional.lastModified);
   }
 
-  let current = guard(url);
+  let current = guard(url, options.allowUrl);
   await checkRobots(current, options, 0);
   const signal = AbortSignal.timeout(timeoutMs);
   try {
@@ -123,7 +135,7 @@ export async function fetchPage(url: string, options: FetchPageOptions): Promise
         if (redirects >= maxRedirects) {
           throw new FetchPageError("too_many_redirects", `more than ${maxRedirects} redirects`);
         }
-        current = guard(new URL(location, current));
+        current = guard(new URL(location, current), options.allowUrl);
         continue;
       }
       // 検証子（ETag か Last-Modified）を送った回だけ、304 を変わっていないとみなす。送っていない回の 304 は、
@@ -140,7 +152,7 @@ export async function fetchPage(url: string, options: FetchPageOptions): Promise
 
       const contentType = res.headers.get("content-type");
       const mediaType = contentType?.split(";")[0]?.trim().toLowerCase() ?? "";
-      if (!HTML_TYPES.has(mediaType)) {
+      if (!options.anyMediaType && !HTML_TYPES.has(mediaType)) {
         await res.body?.cancel();
         throw new FetchPageError("not_html", `not an html page: ${mediaType || "(none)"}`);
       }
@@ -196,9 +208,13 @@ async function checkRobots(url: URL, options: FetchPageOptions, redirects: numbe
   });
 }
 
-function guard(url: string | URL): URL {
+function guard(url: string | URL, allowUrl: FetchPageOptions["allowUrl"]): URL {
   try {
-    return toFetchableUrl(url);
+    const fetchable = toFetchableUrl(url);
+    if (allowUrl && !allowUrl(fetchable)) {
+      throw new FetchPageError("blocked_url", "the url is not allowed for this fetch");
+    }
+    return fetchable;
   } catch (error) {
     if (error instanceof UrlNotAllowedError) {
       throw new FetchPageError("blocked_url", error.message);

@@ -19,6 +19,7 @@ import type {
   PageContentExtractor,
   PageFeedReader,
   PageImageLink,
+  SitemapFile,
 } from "..";
 
 interface MediaResult {
@@ -66,6 +67,16 @@ export interface NativeModule {
     truncated: boolean;
     pageTitle?: string | null;
     tooDeep: boolean;
+  }>;
+  /** napi-rs は、値のない項目を省く（null にしない） */
+  readSitemap(
+    bytes: Uint8Array,
+    host: string,
+  ): Promise<{
+    kind: string;
+    sitemaps: string[];
+    urls: { url: string; lastmod?: number | null }[];
+    tooManyLocs: boolean;
   }>;
   /** napi-rs は、値のない項目を省く（null にしない） */
   readArticlePage(
@@ -195,5 +206,13 @@ export function createPageFeedReader(native: NativeModule): PageFeedReader {
         tooDeep,
       };
     },
+    // async にしない：napi が写したあとは、渡されたバイト列を読み終えるまで持ち続けない
+    readSitemap: ({ bytes, host }): Promise<SitemapFile> =>
+      native.readSitemap(bytes, host).then(({ kind, sitemaps, urls, tooManyLocs }) => ({
+        kind: kind === "urlset" || kind === "sitemapindex" ? kind : "other",
+        sitemaps,
+        urls: urls.map((entry) => ({ url: entry.url, lastmod: entry.lastmod ?? null })),
+        tooManyLocs,
+      })),
   };
 }

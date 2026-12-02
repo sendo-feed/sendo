@@ -130,6 +130,9 @@ const unusedPageFeed: PageFeedReader = {
   async findCards() {
     throw new Error("finding page cards is not set up in this test; pass pageFeed");
   },
+  async readSitemap() {
+    throw new Error("reading sitemaps is not set up in this test; pass pageFeed");
+  },
 };
 
 /** テストで呼ばれたら失敗させる、言語の判定。使うテストは差し替える */

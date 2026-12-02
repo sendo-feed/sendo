@@ -3,6 +3,7 @@
  * （docs/decisions/content.md の 18）。フィードの取得には使わない。
  *
  * - parseRobotsTxt：Sendo に当てはまる規則だけを取り出す
+ * - parseSitemapLines：`Sitemap:` の行を取り出す（docs/decisions/page-feed-sitemaps.md の 2）
  * - isAllowedByRules：規則で URL を照合する（最長一致。同じ長さなら Allow）
  * - fetchRobotsTxt：robots.txt を取りにいく。フィードの取得と同じ守りをかける
  * - RobotsCache：オリジンごとの結果を、プロセスのメモリに置く
@@ -20,8 +21,11 @@ export type RobotsRule = { allow: boolean; pattern: string };
 
 /** robots.txt を取りにいった結果 */
 export type RobotsTxt =
-  /** 読めた。当てはまる規則（なければ空で、すべて許可） */
-  | { status: "fetched"; rules: readonly RobotsRule[] }
+  /**
+   * 読めた。当てはまる規則（なければ空で、すべて許可）と、`Sitemap:` の行の URL（SITEMAP_LINES まで。
+   * docs/decisions/page-feed-sitemaps.md の 2）
+   */
+  | { status: "fetched"; rules: readonly RobotsRule[]; sitemaps: readonly string[] }
   /** ない（429 を除く 4xx、リダイレクトが多すぎる）。すべて許可 */
   | { status: "unavailable" }
   /** 届かない（429、5xx、時間切れ、接続できない、SSRF の守りで止めた）。すべて不許可（一時的） */
@@ -44,7 +48,7 @@ type Group = { agents: string[]; rules: RobotsRule[] };
  * - なければ、`*` のグループをすべてまとめる。それもなければ空（すべて許可）
  * - 続けて書いた User-agent の行は、1 つのグループになる。規則のあとの User-agent の行から、次のグループ
  * - 値が空の Allow ／ Disallow は、何にも当たらない（グループには数える）
- * - 知らない行（Sitemap、Crawl-delay など）は読まない
+ * - 知らない行（Sitemap、Crawl-delay など）は読まない（`Sitemap:` の行は parseSitemapLines で読む）
  */
 export function parseRobotsTxt(text: string, productToken = PRODUCT_TOKEN): RobotsRule[] {
   const groups: Group[] = [];
@@ -81,6 +85,33 @@ export function parseRobotsTxt(text: string, productToken = PRODUCT_TOKEN): Robo
   const chosen =
     matched.length > 0 ? matched : groups.filter((group) => group.agents.some((a) => a === "*"));
   return chosen.flatMap((group) => group.rules);
+}
+
+/** 覚える `Sitemap:` の行の数（docs/decisions/content.md の 18、page-feed-sitemaps.md の 2） */
+export const SITEMAP_LINES = FIXED_VALUES.sitemapRobotsLinesCount.value;
+
+/** 覚える `Sitemap:` の URL の長さの上限。超える行は覚えない（記事の URL と同じ長さ） */
+const SITEMAP_URL_CHARS = FIXED_VALUES.pageArticleUrlChars.value;
+
+/**
+ * robots.txt の `Sitemap:` の行（RFC 9309 の 2.2.4 のその他の行）の URL を、書かれた順に SITEMAP_LINES まで
+ * 取り出す。グループによらず読む。http ／ https の絶対の URL でない行と、長すぎる行は数えない。同じ URL は
+ * 1 つにする。同じホストかを確かめるのは使う側
+ */
+export function parseSitemapLines(text: string): string[] {
+  const found: string[] = [];
+  for (const rawLine of text.replace(/^\uFEFF/, "").split(/\r\n|\r|\n/)) {
+    if (found.length >= SITEMAP_LINES) break;
+    const line = rawLine.replace(/#.*$/, "");
+    const colon = line.indexOf(":");
+    if (colon === -1 || line.slice(0, colon).trim().toLowerCase() !== "sitemap") continue;
+    const value = line.slice(colon + 1).trim();
+    if (value.length > SITEMAP_URL_CHARS || !URL.canParse(value)) continue;
+    const url = new URL(value);
+    if (url.protocol !== "https:" && url.protocol !== "http:") continue;
+    if (!found.includes(url.href)) found.push(url.href);
+  }
+  return found;
 }
 
 /**
@@ -283,7 +314,11 @@ export async function fetchRobotsTxt(
         // 途中で切れた行は、意味が変わっているかもしれないので捨てる
         if (truncated)
           text = text.slice(0, Math.max(text.lastIndexOf("\n"), text.lastIndexOf("\r"), 0));
-        return { status: "fetched", rules: parseRobotsTxt(text) };
+        return {
+          status: "fetched",
+          rules: parseRobotsTxt(text),
+          sitemaps: parseSitemapLines(text),
+        };
       }
       if (res.status >= 400 && res.status < 500 && res.status !== 429) {
         await res.body?.cancel();
@@ -356,6 +391,16 @@ export class RobotsCache {
         return { code: "robots_unreachable", ...failure };
       }
     }
+  }
+
+  /**
+   * URL のオリジンの robots.txt の `Sitemap:` の行（docs/decisions/page-feed-sitemaps.md の 2）。結果がなければ
+   * （古ければ）取りにいく。robots.txt がない、届かないときは空
+   */
+  async sitemaps(url: URL, context: RobotsContext): Promise<readonly string[]> {
+    if (context.signal?.aborted) return [];
+    const result = await this.#get(url.origin, context);
+    return result.status === "fetched" ? result.sitemaps : [];
   }
 
   async #get(origin: string, context: RobotsContext): Promise<RobotsTxt> {

@@ -143,9 +143,32 @@ export interface PageCard {
   publishedAt: number | null;
 }
 
+/** サイトマップに載っていたページ（docs/decisions/page-feed-sitemaps.md の 14） */
+export interface SitemapEntry {
+  /** ページの URL（絶対の URL。フラグメントを除く。正規化していない） */
+  url: string;
+  /**
+   * `<lastmod>`（UNIX 時刻のミリ秒）。日付と時刻と時差がそろうときだけその時刻にし、日付だけ（時差のない時刻を
+   * 含む）ならその日の 0 時（UTC）。読めなければ null
+   */
+  lastmod: number | null;
+}
+
+/** サイトマップのファイルを読んだ結果（docs/decisions/page-feed-sitemaps.md の 14） */
+export interface SitemapFile {
+  /** `urlset`、`sitemapindex`、`other`（サイトマップでない、XML として正しくない、UTF-8 でない、途中で切れている） */
+  kind: "urlset" | "sitemapindex" | "other";
+  /** 目次の子のファイルの URL（書かれたまま）。ホストは確かめていない */
+  sitemaps: string[];
+  /** 一覧のページと同じホスト（先頭の `www.` の有無は同じとみなす）の http ／ https のページ。ファイルの順 */
+  urls: SitemapEntry[];
+  /** `<loc>` が 1 つのファイルの上限（50,000 件）を超えたか。超えたら、そこで読むのをやめる */
+  tooManyLocs: boolean;
+}
+
 /**
- * 記事の一覧のページから、記事のカードを見つける（docs/decisions/page-feed-discovery.md の 3、13）。
- * Rust の処理を napi-rs で読み込む。外への取得はしない
+ * 記事の一覧のページから、記事のカードを見つける（docs/decisions/page-feed-discovery.md の 3、13）。サイトマップも
+ * 読む（docs/decisions/page-feed-sitemaps.md の 14）。Rust の処理を napi-rs で読み込む。外への取得はしない
  */
 export interface PageFeedReader {
   findCards(input: {
@@ -163,6 +186,15 @@ export interface PageFeedReader {
     /** 要素の入れ子が深すぎて、読まなかったか（解析が二乗の時間になるページを断る） */
     tooDeep: boolean;
   }>;
+  /**
+   * サイトマップのバイト列（gzip を伸ばしたあと）を読む。DTD で定義した実体は展開せず、その実体を使った
+   * `<loc>` は使わない
+   */
+  readSitemap(input: {
+    bytes: Uint8Array;
+    /** 一覧のページのホスト。同じホストの URL だけを返す */
+    host: string;
+  }): Promise<SitemapFile>;
 }
 
 /**

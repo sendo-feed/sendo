@@ -253,14 +253,18 @@ export const workspaces = sqliteTable(
 /**
  * 取得の失敗の理由（docs/decisions/jobs.md の 10）。記事の一覧のページから作るフィードには、robots.txt で
  * 許されていない（robots_disallowed）、カードが 0 件（no_articles）、ページの作りが変わったとみて取り込みを
- * 保留した（page_layout_changed）も使う（docs/decisions/page-feed-discovery.md の 9、11）
+ * 保留した（page_layout_changed）も使う（docs/decisions/page-feed-discovery.md の 9、11）。サイトマップの方式の
+ * フィードには、サイトマップが上限を超えた（sitemap_too_large）、読めない（sitemap_unreadable）も使う
+ * （docs/decisions/page-feed-sitemaps.md の 4）
  */
 export type FeedErrorCode =
   | FetchFeedErrorCode
   | "invalid_feed"
   | "robots_disallowed"
   | "no_articles"
-  | "page_layout_changed";
+  | "page_layout_changed"
+  | "sitemap_too_large"
+  | "sitemap_unreadable";
 
 /** Discord OAuth で確認した、Sendo のユーザーと Discord のアカウントの結び付き */
 export const discordConnections = sqliteTable("discord_connections", {
