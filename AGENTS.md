@@ -119,7 +119,7 @@ Conventional Commits を土台にする。全文は https://github.com/sendo-fee
 
 ## 変更の進め方
 
-流れの全体（段階、人間が判断する場所、止まる条件）は [開発の流れ](docs/development-flow.md) に図にしてある。下の決まりとスキル、CONTRIBUTING.md が正本で、図はそこへの案内。スキルや CONTRIBUTING.md の流れ（段階、人間が判断する場所、止まる条件）を変えたら、この図も直す
+流れの全体（段階、人間が判断する場所、止まる条件）は [開発の流れ](docs/development-flow.md) に図にしてある。下の決まりとスキル、CONTRIBUTING.md が正本で、図はそこへの案内。この節、スキル、CONTRIBUTING.md の流れ（段階、人間が判断する場所、止まる条件）を変えたら、この図も直す
 
 - 作業の前に Issue を用意する。Issue が要るのは feat ／ fix ／ perf ／ 振る舞いが変わる refactor ／ decision。docs ／ ci ／ build ／ chore ／ test ／ 振る舞いを変えない refactor ／ Dependabot の PR には要らない
 - 1 Issue ＝ 1 PR。1 本の PR に収まらない作業は、親 Issue（やりたいこと、やらないこと、サブ Issue の一覧と順番）とサブ Issue（PR と 1 対 1）に分ける。決定の変更は、それだけで 1 つの Issue（またはサブ Issue）にする

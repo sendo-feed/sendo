@@ -7,7 +7,7 @@
 
 図には、段階、人間が判断する場所、止まる条件だけを書く。細かい手順と決まりの正本は、スキル（`.claude/skills/`）と [CONTRIBUTING.md](https://github.com/sendo-feed/.github/blob/main/CONTRIBUTING.md) にあり、図の下の表から各段階の節へたどれる。図と正本が食い違ったら、正本に従う。
 
-**スキルの流れ（段階、人間の判断の場所、止まる条件）を変えたら、この図も直す。** CONTRIBUTING.md の決まりを変えたときも同じ。
+**スキルの流れ（段階、人間の判断の場所、止まる条件）を変えたら、この図も直す。** CONTRIBUTING.md の決まりや、AGENTS.md の「変更の進め方」を変えたときも同じ。
 
 図の印：
 
@@ -53,7 +53,7 @@ flowchart TD
   subgraph RI2["resolve-issue（親）：報告を受けてから"]
     q2{"子の報告"}
     hD{{"★D 打ち切りのあとの選択<br>ほかの止まったとき（図 3）"}}
-    back1(["判断を同じ子に伝えて続ける<br>（戻る先は図 3）"])
+    back1(["判断に応じて、同じ子に伝えるか<br>子を作り直すか、⑤ に戻る（図 3）"])
     r4["⑩ マージの条件を<br>確かめてマージ"]
     q3{"残りの<br>サブ Issue？"}
     back2(["⑤ に戻る"])
@@ -153,7 +153,7 @@ sequenceDiagram
 | 5〜6 | 決定のサブ Issue は、子に任せる前に中身を人間と合意し、親が Issue に書く | resolve-issue の[手順 4](../.claude/skills/resolve-issue/SKILL.md#4-決定のサブ-issue-は子に任せる前に中身を合意する) |
 | 7 | 頼み（サブ Issue、本文のハッシュ、ブランチ、守ること）。子は Issue と決定だけを読んで始める | resolve-issue の[手順 5](../.claude/skills/resolve-issue/SKILL.md#5-子を作って任せる)・「[子に渡す頼みのひな形](../.claude/skills/resolve-issue/SKILL.md#子に渡す頼みのひな形)」 |
 | 8 | 自己レビューは、差分と関係する決定だけを渡したサブエージェントで行い、ラウンドに数えない | review-loop の[手順 1](../.claude/skills/review-loop/SKILL.md#1-codex-に出す前に自己レビューする) |
-| 9〜12 | push で CI が、下書きを外すか push するたびに Codex の Code Review（と、対象なら Security Review）が動く。通常のコードレビューは 3 回までで、終了の条件を満たすか打ち切ったらループを出る | review-loop の[手順 3](../.claude/skills/review-loop/SKILL.md#3-コードレビューのラウンドを記録して始める)〜[手順 7](../.claude/skills/review-loop/SKILL.md#7-セキュリティ指摘に対応する) |
+| 9〜12 | push で下書きの PR を作り、push で CI が、下書きを外すか push するたびに Codex の Code Review（と、対象なら Security Review）が動く。通常のコードレビューは 3 回までで、終了の条件を満たすか打ち切ったらループを出る | review-loop の[手順 2](../.claude/skills/review-loop/SKILL.md#2-下書きの-pr-を用意する)〜[手順 7](../.claude/skills/review-loop/SKILL.md#7-セキュリティ指摘に対応する) |
 | 13 | 最新 HEAD の CI が緑になるまで待つ | review-loop の[手順 8](../.claude/skills/review-loop/SKILL.md#8-マージ前に最新-head-を確認する) |
 | 14 | 報告（マージできる ／ 止まった）。子は人と直接やり取りせず、Issue を直さず、マージしない | resolve-issue の「[子からの報告の形](../.claude/skills/resolve-issue/SKILL.md#子からの報告の形)」、CONTRIBUTING.md の「[役割の分け方](https://github.com/sendo-feed/.github/blob/main/CONTRIBUTING.md#役割の分け方)」 |
 | 15〜17 | 止まった理由を親が人間に伝え、人間の判断を進行記録に書き、要れば Issue を直してから子に伝える | resolve-issue の[手順 6](../.claude/skills/resolve-issue/SKILL.md#6-子の報告を受ける) |
@@ -162,7 +162,7 @@ sequenceDiagram
 
 ## 3. 止まるところと戻る先
 
-`resolve-issue` で進めるときの止まり方を描く。`review-loop` だけを回すときは、「親に報告」を「人間に報告」と読み替える。
+`resolve-issue` で進めるときの止まり方を描く。`review-loop` だけを回すときの扱いは、表のリンク先の正本に従う（たとえば受け入れ条件や範囲は、止まらずに先に Issue を直す）。
 
 ```mermaid
 flowchart TD
@@ -172,14 +172,18 @@ flowchart TD
     a2["親に報告し<br>親が人間に報告する"]
     ah{{"★ どちらにするか"}}
     a3["判断を PR に記録し<br>セキュリティ対応<br>人間の指示で下書きを外す"]
+    a10{"解除の Code Review に<br>判断に含めていない<br>新しい有効な指摘？"}
+    a11{{"★ もう一度判断する"}}
     a8{"マージの条件が<br>そろう？"}
     a4(["マージ"])
     a9{{"★ 人間のマージか<br>改めての指示を待つ"}}
-    a5["PR を閉じて<br>Issue に戻る<br>（コードは引き継がない）"]
+    a5["前の子を止め、PR を閉じる<br>捨てた理由を Issue に書く<br>（コードは引き継がない）"]
     a6["やりたいこと → 受け入れ条件<br>→ 単位 の順に見直す"]
-    a7(["着手の判定から<br>main で作り直す"])
+    a7(["着手の判定から<br>main で作り直す<br>（Issue を新しく作るなら了承と範囲の確かめ）"])
     a1 --> a2 --> ah
-    ah -->|そのまま受け入れる| a3 --> a8
+    ah -->|そのまま受け入れる| a3 --> a10
+    a10 -->|ある| a11
+    a10 -->|ない| a8
     a8 -->|はい| a4
     a8 -->|いいえ| a9
     ah -->|捨ててやり直す| a5 --> a6 --> a7
@@ -189,15 +193,19 @@ flowchart TD
     direction TB
     b1["報告元を問わず<br>全件を判定する"]
     b2{"非公開で<br>扱う必要？"}
+    b7{"通常のラウンドの途中？"}
+    b8(["次のラウンドの修正に<br>入れて 1 回と数える"])
     bh1{{"★ 止まって判断を待つ"}}
-    b3["有効ならマージ前に解消<br>対応状況を PR に記録"]
+    b3["セキュリティ対応だけを push<br>対応状況を PR に記録"]
     b4{"追加の Code Review で<br>別の有効な指摘？"}
-    b6(["マージ前の確認へ"])
+    b6(["元の流れに戻る"])
     b5(["次のラウンドで直す"])
     bh2{{"★ 判断するまで<br>マージを保留"}}
     b1 --> b2
     b2 -->|はい| bh1
-    b2 -->|いいえ| b3 --> b4
+    b2 -->|いいえ| b7
+    b7 -->|はい| b8
+    b7 -->|"いいえ（終了か打ち切りのあと）"| b3 --> b4
     b4 -->|ない| b6
     b4 -->|ある・上限が残る| b5
     b4 -->|ある・上限を使い切った| bh2
@@ -230,7 +238,7 @@ flowchart TD
   S1 ~~~ S2 ~~~ S3 ~~~ S4
 
   classDef human fill:#fff3bf,stroke:#e67700,stroke-width:2px,color:#000
-  class ah,a9,bh1,bh2,c2,d2 human
+  class ah,a9,a11,bh1,bh2,c2,d2 human
 ```
 
 | 止まるところ | 詳しい手順 |
@@ -240,4 +248,4 @@ flowchart TD
 | 受け入れ条件や範囲を変えたい | review-loop の[手順 5](../.claude/skills/review-loop/SKILL.md#5-指摘を判定する)、resolve-issue の[手順 6](../.claude/skills/resolve-issue/SKILL.md#6-子の報告を受ける)、CONTRIBUTING.md の「[途中で変えたくなったら](https://github.com/sendo-feed/.github/blob/main/CONTRIBUTING.md#途中で変えたくなったら)」 |
 | 決定を変える必要が出た | resolve-issue の[手順 6](../.claude/skills/resolve-issue/SKILL.md#6-子の報告を受ける)、CONTRIBUTING.md の「[指摘の扱い](https://github.com/sendo-feed/.github/blob/main/CONTRIBUTING.md#指摘の扱い)」・「[決定のサブ Issue](https://github.com/sendo-feed/.github/blob/main/CONTRIBUTING.md#決定のサブ-issue)」 |
 
-このほかにも、原因の分からない CI の失敗、Codex が 30 分答えない、P0・P1 の指摘を却下したくなった、3 回目に P3 が残った、などで止まる。止まる条件の一覧は、resolve-issue の「[止まる条件](../.claude/skills/resolve-issue/SKILL.md#止まる条件)」と CONTRIBUTING.md の「[止まる条件](https://github.com/sendo-feed/.github/blob/main/CONTRIBUTING.md#止まる条件)」にある。`resolve-issue` で進めるときは、どの止まり方でも、子は親に報告し、親が人間に伝えて判断を待つ。
+`resolve-issue` で進めるときは、このほかにも、原因の分からない CI の失敗、Codex が 30 分答えない、P0・P1 の指摘を却下したくなった、3 回目に P3 が残った、などで止まる。止まる条件の一覧は、resolve-issue の「[止まる条件](../.claude/skills/resolve-issue/SKILL.md#止まる条件)」と CONTRIBUTING.md の「[止まる条件](https://github.com/sendo-feed/.github/blob/main/CONTRIBUTING.md#止まる条件)」にある。`resolve-issue` で進めるときは、どの止まり方でも、子は親に報告し、親が人間に伝えて判断を待つ。
