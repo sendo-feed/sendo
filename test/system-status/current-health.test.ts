@@ -26,6 +26,7 @@ describe("summarizeJudgements", () => {
       value: null,
       unit: null,
       judgedAt: AT,
+      description: null,
       targets: [],
     });
   });
@@ -54,7 +55,9 @@ describe("summarizeJudgements", () => {
       AT,
     );
     expect(result).toMatchObject({ state: "ok", value: 4 });
-    expect(result.targets).toEqual([{ target: "a", state: "unknown", value: null, unit: null }]);
+    expect(result.targets).toEqual([
+      { target: "a", state: "unknown", value: null, unit: null, description: null },
+    ]);
   });
 
   it("unknown の対象だけなら unknown で、値は unknown の対象のうちいちばん大きいもの（null はいちばん小さい）", () => {

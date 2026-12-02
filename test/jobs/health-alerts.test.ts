@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { markHealthAlerts } from "../../src/db/health-events";
+import { insertArticles } from "../../src/db/articles";
+import { insertFeed } from "../../src/db/feeds";
+import { type HealthEventRow, markHealthAlerts } from "../../src/db/health-events";
 import { createSession } from "../../src/db/sessions";
 import { runJob } from "../../src/jobs";
 import { runScheduled } from "../../src/jobs/schedule";
@@ -425,8 +427,107 @@ describe("管理者への健全性の知らせ（docs/decisions/system-status.md
   });
 });
 
-describe("決定の 12 の指標の知らせ", () => {
-  it("メモリが目安を続けて 3 回超えると、呼び名と値の書き方で知らせる", async () => {
+describe("言葉のファイルで書く知らせ（docs/decisions/system-status.md の 11、14）", () => {
+  it("検索の索引が遅れると、影響と、いちばん古い待ちと続いた長さで知らせ、解けたら回復の言い方で知らせる", async () => {
+    const { backlogDelayMetric } = await import("../../src/system-status/health");
+    const world = await createWorld({ metrics: [backlogDelayMetric] });
+    const phone = await world.register();
+    try {
+      await testDb.exec("UPDATE article_search_state SET backfill_done = 1 WHERE id = 1");
+      await insertFeed(world.platform.db, {
+        id: "search-feed",
+        url: "https://example.com/search-feed",
+        now: new Date(),
+      });
+      const now = new Date();
+      const id = crypto.randomUUID();
+      await insertArticles(world.platform.db, [
+        {
+          id,
+          feedId: "search-feed",
+          guid: id,
+          title: "タイトル",
+          summary: "要約です。",
+          url: null,
+          author: null,
+          publishedAt: now,
+          createdAt: now,
+          inCurrentFeed: false,
+        },
+      ]);
+      // 索引の待ちは、最初の標本の 29 分前から（20 分を超えるので、最初の標本から遅れ）
+      const queuedAt = Math.floor((world.slot(0).getTime() - 29 * MINUTE) / 1000);
+      await testDb.exec(`UPDATE article_search_pending SET queued_at = ${queuedAt}`);
+      const searchAlerts = () =>
+        payloads(world.service, phone)
+          .map((payload) => payload.notification)
+          .filter((notification) => notification.title.includes("検索の索引"));
+
+      for (const i of [0, 1, 2]) await world.sample(i);
+      await world.drain();
+      expect(searchAlerts()).toEqual([
+        expect.objectContaining({
+          title: "[要対応] 検索の索引が遅れています",
+          body: "新しい記事が検索で見つかるまでに時間がかかっています。いちばん古い記事は 49 分待っています。この状態が 20 分続いています。",
+        }),
+      ]);
+
+      // もう 1 回遅れ（いちばん長い待ちは 59 分）、次の標本で待ちがなくなる（40 分で解けた）
+      await world.sample(3);
+      await testDb.exec("DELETE FROM article_search_pending");
+      await world.sample(4);
+      await world.drain();
+      expect(searchAlerts().at(-1)).toEqual(
+        expect.objectContaining({
+          title: "[回復] 検索の索引の遅れが解消しました",
+          body: "40 分続いていました。いちばん長く待った記事は 59 分でした。",
+        }),
+      );
+    } finally {
+      await testDb.exec("DELETE FROM articles");
+      await testDb.exec("DELETE FROM feeds");
+    }
+  });
+
+  it("保存容量が上限の 92% で 20 分続くと知らせる。送る前に注意に下がっていれば、印と影響を注意にする", async () => {
+    const { storageUsageMetric } = await import("../../src/system-status/health");
+    const world = await createWorld({ metrics: [storageUsageMetric] });
+    const phone = await world.register();
+    const limit = 256 * 1024 * 1024;
+    const setUsage = (ratio: number) =>
+      testDb.exec(
+        `UPDATE storage_usage SET bytes = ${Math.floor(limit * ratio)}, limit_bytes = ${limit} WHERE id = 1`,
+      );
+    try {
+      await setUsage(0.925);
+      for (const i of [0, 1, 2]) await world.sample(i);
+      await world.drain();
+      expect(payloads(world.service, phone).map((payload) => payload.notification)).toEqual([
+        expect.objectContaining({
+          title: "[要対応] 保存容量が上限に近づいています",
+          body: "古い記事の自動の片付けが始まり、検索の索引、自動のタグ付け、記事の解析が止まっています。使用量は上限の 92% です。この状態が 20 分続いています。",
+        }),
+      ]);
+
+      // 知らせ直しを積んだあと、送る前の標本で warning に下がる
+      await testDb.exec("UPDATE health_events SET alerted_at = 0");
+      await world.sample(3);
+      await setUsage(0.85);
+      await world.sample(4);
+      await world.drain();
+      expect(payloads(world.service, phone).at(-1)?.notification).toEqual(
+        expect.objectContaining({
+          title: "[注意] 保存容量が上限に近づいています",
+          // 値は、それまでのいちばん悪かった値
+          body: "検索の索引と、記事の解析の拾い直しとさかのぼりが後回しになっています。使用量は上限の 92% です。この状態が 40 分続いています。",
+        }),
+      );
+    } finally {
+      await setUsage(0);
+    }
+  });
+
+  it("メモリが目安を続けて 3 回超えると、言葉と値で知らせる", async () => {
     const { memoryMetric } = await import("../../src/system-status/health");
     const world = await createWorld({
       metrics: [memoryMetric],
@@ -439,15 +540,15 @@ describe("決定の 12 の指標の知らせ", () => {
     await world.drain();
     expect(payloads(world.service, phone).map((payload) => payload.notification)).toEqual([
       expect.objectContaining({
-        title: "Memory",
-        body: "悪い状態が 20 分続き、危険です（RSS は最大 1,600 MiB）",
+        title: "[要対応] sendo のメモリの使用量が多すぎます",
+        body: "sendo が落ちるおそれがあります。使用量（RSS）は 1,600 MiB です。この状態が 20 分続いています。",
       }),
     ]);
   });
 });
 
 describe("標本の止まり（sampling-stall）の知らせ", () => {
-  it("見張りが続けて 3 回 critical と判定すると、呼び名と最後の標本からの長さで知らせる", async () => {
+  it("見張りが続けて 3 回 critical と判定すると、言葉と最後の標本からの長さで知らせる", async () => {
     const { watchSampling } = await import("../../src/system-status/watchdog");
     const world = await createWorld();
     const phone = await world.register();
@@ -458,9 +559,9 @@ describe("標本の止まり（sampling-stall）の知らせ", () => {
     await watchSampling(world.platform, sampler, world.slot(5));
     await world.drain();
     const [payload] = payloads(world.service, phone);
-    expect(payload?.notification.title).toBe("Sampling stalled");
+    expect(payload?.notification.title).toBe("[要対応] sendo の定期の処理が止まっています");
     expect(payload?.notification.body).toMatch(
-      /^悪い状態が 20 分続き、危険です（最後の標本から最大 \d+ 分）$/,
+      /^ほかの健全性の指標の判定が止まっています。フィードの取得も止まっているおそれがあります。最後に状態を記録してから \d+ 分たっています。この状態が 20 分続いています。$/,
     );
   });
 });
@@ -583,151 +684,149 @@ describe("プッシュサービスの失敗（external-service の web-push）",
 });
 
 describe("知らせの中身", () => {
-  it("積み残しの遅れは、呼び名と、待った長さで書く。対象のない指標は呼び名だけ", async () => {
+  const notification = async (event: Partial<HealthEventRow>) => {
     const { buildHealthAlertPayload } = await import("../../src/notify/health-payload");
-    const event = {
+    const full: HealthEventRow = {
       id: "e1",
-      metric: "backlog-delay",
-      target: "feed-fetch",
-      state: "critical" as const,
-      lastState: "critical" as const,
+      metric: "memory",
+      target: "",
+      state: "critical",
+      lastState: "critical",
       startedAt: new Date(0),
       lastBadAt: new Date(150 * MINUTE),
       endedAt: null,
       worstValue: 1500,
       unit: "minutes",
+      ...event,
     };
-    const payload = JSON.parse(buildHealthAlertPayload(event, { unread: 4, readerOrigin: READER }));
-    expect(payload.notification).toMatchObject({
-      title: "Backlog delay · feed-fetch",
-      body: "悪い状態が 2 時間 30 分続き、危険です（待った長さは最大 1 日 1 時間）",
+    return JSON.parse(buildHealthAlertPayload(full, { unread: 4, readerOrigin: READER }))
+      .notification as HealthPayload["notification"];
+  };
+
+  it("起点が最後に進んだ時刻の仕組みは「進んでいません」「止まっていたのは最長」の形で書く", async () => {
+    expect(await notification({ metric: "backlog-delay", target: "tag-judge" })).toMatchObject({
+      title: "[要対応] 自動のタグ付けの判定が進んでいません",
+      body: "新しい記事に自動のタグが付くのが遅れています。1 日 1 時間進んでいません。この状態が 2 時間 30 分続いています。",
     });
-    expect(payload.app_badge).toBe(4);
-    const plain = JSON.parse(
-      buildHealthAlertPayload(
-        { ...event, metric: "gone", target: "", worstValue: null, unit: null },
-        { unread: 0, readerOrigin: READER },
-      ),
-    );
-    expect(plain.notification).toMatchObject({
-      title: "gone",
-      body: "悪い状態が 2 時間 30 分続き、危険です",
+    expect(
+      await notification({
+        metric: "backlog-delay",
+        target: "tag-judge",
+        endedAt: new Date(160 * MINUTE),
+      }),
+    ).toMatchObject({
+      title: "[回復] 自動のタグ付けの判定が進むようになりました",
+      body: "2 時間 40 分続いていました。止まっていたのは最長 1 日 1 時間でした。",
     });
   });
 
-  it("決定の 12 の指標は、呼び名と値の書き方で書く", async () => {
-    const { buildHealthAlertPayload } = await import("../../src/notify/health-payload");
-    const base = {
-      id: "e1",
-      state: "critical" as const,
-      lastState: "critical" as const,
-      startedAt: new Date(0),
-      lastBadAt: new Date(20 * MINUTE),
-      endedAt: null,
-    };
-    const notification = (event: Parameters<typeof buildHealthAlertPayload>[0]) =>
-      JSON.parse(buildHealthAlertPayload(event, { unread: 0, readerOrigin: READER })).notification;
+  it("仕事の種類ごとの指標は、文の種類に仕事の種類の名前をそのまま入れる。数は千の位で区切る", async () => {
     expect(
-      notification({
-        ...base,
-        metric: "storage-usage",
-        target: "",
-        worstValue: 91,
-        unit: "percent",
-      }),
-    ).toMatchObject({
-      title: "Storage usage",
-      body: "悪い状態が 20 分続き、危険です（使用量は最大で上限の 91%）",
-    });
-    expect(
-      notification({ ...base, metric: "memory", target: "", worstValue: 1600, unit: "mebibytes" }),
-    ).toMatchObject({
-      title: "Memory",
-      body: "悪い状態が 20 分続き、危険です（RSS は最大 1,600 MiB）",
-    });
-    expect(
-      notification({
-        ...base,
-        metric: "job-queue-delay",
-        target: "extract-page",
-        worstValue: 45,
-        unit: "minutes",
-      }),
-    ).toMatchObject({
-      title: "Job queue delay · extract-page",
-      body: "悪い状態が 20 分続き、危険です（待った長さは最大 45 分）",
-    });
-    expect(
-      notification({
-        ...base,
+      await notification({
         metric: "job-gave-up",
         target: "extract-page",
-        worstValue: 3,
+        state: "warning",
+        lastState: "warning",
+        worstValue: 1234,
         unit: "runs",
       }),
     ).toMatchObject({
-      title: "Job gave up · extract-page",
-      body: "悪い状態が 20 分続き、危険です（直近 1 時間に諦めた仕事は最大 3 件）",
+      title: "[注意] 仕事（extract-page）が失敗し、やり直しを諦めました",
+      body: "諦めた仕事の分の処理が行われていません。直近 1 時間に 1,234 件を諦めています。この状態が 2 時間 30 分続いています。",
     });
     expect(
-      notification({
-        ...base,
-        metric: "job-lease-expired",
+      await notification({
+        metric: "job-queue-delay",
         target: "fetch-feed",
-        worstValue: 1,
-        unit: "runs",
+        endedAt: new Date(160 * MINUTE),
+        worstValue: 45,
       }),
     ).toMatchObject({
-      title: "Job lease expired · fetch-feed",
-      body: "悪い状態が 20 分続き、危険です（直近 1 時間に途中で落ちて消した仕事は最大 1 件）",
+      title: "[回復] 仕事（fetch-feed）の待ちが解消しました",
+      body: "2 時間 40 分続いていました。いちばん長く待った仕事は 45 分でした。",
     });
     expect(
-      notification({
-        ...base,
+      await notification({ metric: "job-lease-expired", target: "fetch-feed", worstValue: 2 }),
+    ).toMatchObject({
+      title: "[要対応] 仕事（fetch-feed）が途中で止まり、消されました",
+      body: "消した仕事の分の処理が行われていません。sendo がメモリ不足などで落ちているおそれがあります。直近 1 時間に 2 件が途中で止まっています。この状態が 2 時間 30 分続いています。",
+    });
+  });
+
+  it("影響のない指標は影響の文を書かず、値が空なら値の文を書かない", async () => {
+    expect(
+      await notification({
         metric: "article-intake",
-        target: "",
         worstValue: 750,
-        unit: "minutes",
+        lastBadAt: new Date(20 * MINUTE),
       }),
     ).toMatchObject({
-      title: "Article intake",
-      body: "悪い状態が 20 分続き、危険です（最後の取り込みから最大 12 時間 30 分）",
+      title: "[要対応] 新しい記事が入っていません",
+      body: "最後に記事が入ってから 12 時間 30 分たっています。この状態が 20 分続いています。",
     });
     expect(
-      notification({
-        ...base,
-        metric: "feed-fetch-failure",
-        target: "",
-        worstValue: 62,
-        unit: "percent",
+      await notification({
+        metric: "backlog-delay",
+        target: "feed-fetch",
+        worstValue: null,
+        unit: null,
+        endedAt: new Date(0),
       }),
     ).toMatchObject({
-      title: "Feed fetch failure",
-      body: "悪い状態が 20 分続き、危険です（取得を試したフィードの最大 62% が失敗）",
+      title: "[回復] フィードの取得の遅れが解消しました",
+      body: "0 分続いていました。",
     });
+  });
+
+  it("外のサービスは、サービスごとの言葉と、状態ごとの影響で書く", async () => {
     expect(
-      notification({
-        ...base,
+      await notification({
         metric: "external-service",
-        target: "claude-api",
-        worstValue: 4,
+        target: "web-push",
+        state: "critical",
+        lastState: "warning",
+        worstValue: 3,
         unit: "requests",
       }),
     ).toMatchObject({
-      title: "External service · claude-api",
-      body: "悪い状態が 20 分続き、危険です（標本の間に失敗した要求は最大 4 件）",
+      title: "[注意] 通知の送信が失敗しています",
+      body: "一部の端末に通知が届いていません。前に状態を記録してから 3 件の要求が失敗しています。この状態が 2 時間 30 分続いています。",
+    });
+  });
+
+  it("言葉のない指標と対象は、呼び名と値の書き方で書く。外した指標は名前と数と単位をそのまま", async () => {
+    // 言葉のない仕組み（足し忘れ）：指標の呼び名と値の書き方（決定の 12 の括弧の中）
+    expect(
+      await notification({ metric: "backlog-delay", target: "removed-backlog", worstValue: 1500 }),
+    ).toMatchObject({
+      title: "Backlog delay · removed-backlog",
+      body: "悪い状態が 2 時間 30 分続き、危険です（待った長さは最大 1 日 1 時間）",
     });
     expect(
-      notification({
-        ...base,
-        metric: "sampling-stall",
-        target: "",
-        worstValue: 50,
-        unit: "minutes",
+      await notification({
+        metric: "backlog-delay",
+        target: "removed-backlog",
+        worstValue: 1500,
+        endedAt: new Date(160 * MINUTE),
       }),
     ).toMatchObject({
-      title: "Sampling stalled",
-      body: "悪い状態が 20 分続き、危険です（最後の標本から最大 50 分）",
+      body: "解けました（悪い状態は 2 時間 40 分続きました。待った長さは最大 1 日 1 時間）",
+    });
+    // 外した指標の古い記録
+    expect(
+      await notification({ metric: "gone", target: "", worstValue: null, unit: null }),
+    ).toMatchObject({ title: "gone", body: "悪い状態が 2 時間 30 分続き、危険です" });
+    expect(
+      await notification({
+        metric: "gone",
+        target: "x",
+        lastState: "warning",
+        worstValue: 7,
+        unit: "items",
+      }),
+    ).toMatchObject({
+      title: "gone · x",
+      body: "悪い状態が 2 時間 30 分続き、注意です（値は最大 7 items）",
     });
   });
 });

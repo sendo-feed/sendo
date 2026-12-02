@@ -29,6 +29,7 @@ import { FIXED_VALUES } from "../platform/config-values";
 import { collectHeavyStatus, type HeavyStatus } from "../system-status/collect";
 import { type CurrentHealth, currentHealth } from "../system-status/current-health";
 import { judgeHealth } from "../system-status/health";
+import { describeHealth } from "../system-status/health-words";
 import type { AuthVariables } from "./auth";
 import { defaultHook } from "./hook";
 import { ErrorSchema, errorBody } from "./schemas";
@@ -242,6 +243,12 @@ const healthValueFields = {
       "値の単位（英語の固定の名前。minutes、percent、mebibytes、runs、requests など）。値がなければ null。単位は今後増えうる",
   }),
 };
+const healthDescriptionField = {
+  description: z.string().nullable().openapi({
+    description:
+      "説明の文（日本語。docs/decisions/system-status.md の 6、14）。「何が起きているか。影響。」の形で、影響がなければ「何が起きているか。」。値は入れない。状態が warning か critical のときだけ入れ、ok と unknown は null。言葉のない対象（言葉を足し忘れた仕組みやサービス）も null",
+  }),
+};
 const currentStateDescription =
   "ok、warning（注意）、critical（危険）、unknown（分からない。悪い状態ではなく、値が足りず状態を決められなかったこと）。状態は今後増えうるので、知らない値も文字のまま扱う";
 
@@ -259,6 +266,10 @@ const CurrentHealthSchema = z
       description:
         "判定した時刻。求めのたびに判定する指標は collectedAt と同じ。external-service は最後に取った標本の時刻、sampling-stall は見張りが最後に判定した区切りの時刻。起動してからまだ判定していなければ null",
     }),
+    description: z.string().nullable().openapi({
+      description:
+        "説明の文（日本語。docs/decisions/system-status.md の 6、14）。「何が起きているか。影響。」の形で、影響がなければ「何が起きているか。」。値は入れない。状態が warning か critical のときだけ入れ、ok と unknown は null。言葉のない指標も null。対象を分ける指標は、targets の先頭（いちばん悪い対象）の description と同じ（targets が空なら null）",
+    }),
     targets: z
       .array(
         z
@@ -269,6 +280,7 @@ const CurrentHealthSchema = z
             }),
             state: z.string().openapi({ description: currentStateDescription }),
             ...healthValueFields,
+            ...healthDescriptionField,
           })
           .openapi("AdminCurrentHealthTarget"),
       )
@@ -534,6 +546,10 @@ const HealthEventSchema = z
       description:
         "値の単位（英語の固定の名前。minutes、percent、mebibytes など）。値がなければ null。単位は今後増えうる",
     }),
+    description: z.string().nullable().openapi({
+      description:
+        "説明の文（日本語。docs/decisions/system-status.md の 10、14）。state（この 1 回でいちばん悪かった状態）の影響で作る「何が起きているか。影響。」の形で、影響がなければ「何が起きているか。」。値は入れない。続いている行と終えた行で同じ。言葉のない指標と対象（足し忘れたもの、外した指標の古い記録）は null",
+    }),
   })
   .openapi("AdminHealthEvent");
 
@@ -776,6 +792,7 @@ export function adminApi(platform: Platform) {
             endedAt: event.endedAt?.toISOString() ?? null,
             worstValue: event.worstValue,
             unit: event.unit,
+            description: describeHealth(event.metric, event.target, event.state),
           })),
           nextCursor: next === null ? null : encodeHealthEventCursor(next),
         },
