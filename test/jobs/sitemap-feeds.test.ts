@@ -1492,3 +1492,142 @@ describe("最初に読むファイルが目次の子にもなる形（docs/decis
     expect(await feedRow(feedId)).toMatchObject({ last_error_code: "sitemap_too_large" });
   });
 });
+
+/** REST API で購読をやめる */
+async function unsubscribed(world: World, token: string, feedId: string) {
+  const res = await requestApp(world.platform, `/api/v1/feeds/${feedId}`, {
+    method: "DELETE",
+    token,
+  });
+  expect(res.status).toBe(204);
+}
+
+/** 1 日 1 回の片付けの仕事を動かす（定期実行が積むのと同じ仕事） */
+async function cleanUp(world: World) {
+  await runJob(world.platform, { type: "clean-up" });
+}
+
+/** 購読して基準を作り、購読をやめたフィード */
+async function abandonedFeed(world: World, count = 3) {
+  world.urlset("/sitemap.xml", entries(urls(world.origin, "/inside/", count)));
+  const user = await createUser();
+  const feedId = await subscribed(world, user.token);
+  await fetchOnce(world, feedId);
+  expect(await seenCount(feedId)).toBe(count);
+  await unsubscribed(world, user.token, feedId);
+  return { user, feedId };
+}
+
+describe("誰も購読していないフィードの片付け（docs/decisions/page-feed-sitemaps.md の 9）", () => {
+  it("購読をやめて 29 日では消さず、30 日たつと基準の印と見た記録を消し、フィードの行は残す。消した分だけ使用量が減る", async () => {
+    const world = createWorld();
+    const { feedId } = await abandonedFeed(world);
+    const seenBytes = (await seenGuids(feedId)).reduce(
+      (sum, guid) => sum + 128 + new TextEncoder().encode(guid).length,
+      0,
+    );
+
+    world.advance(29 * DAY);
+    await cleanUp(world);
+    expect((await feedRow(feedId)).sitemap_baseline_at).not.toBeNull();
+    expect(await seenCount(feedId)).toBe(3);
+
+    world.advance(DAY);
+    let beforeDelete = 0;
+    world.before(/delete from sitemap_seen/, async () => {
+      beforeDelete = await usedBytes();
+    });
+    await cleanUp(world);
+
+    expect((await feedRow(feedId)).sitemap_baseline_at).toBeNull();
+    expect(await seenCount(feedId)).toBe(0);
+    expect(await usedBytes()).toBe(beforeDelete - seenBytes);
+  });
+
+  it("片付けのあとで購読し直すと、最初の取得が基準を作り直し、間に載った記事も取り込まない", async () => {
+    const world = createWorld();
+    const { user, feedId } = await abandonedFeed(world);
+    world.advance(30 * DAY);
+    await cleanUp(world);
+    expect(await seenCount(feedId)).toBe(0);
+    // 購読がない間に新しい記事が載った
+    const all = [...urls(world.origin, "/inside/", 2, 100), ...urls(world.origin, "/inside/", 3)];
+    world.urlset("/sitemap.xml", entries(all));
+
+    expect(await subscribed(world, user.token)).toBe(feedId);
+    await fetchAndDrain(world, feedId);
+
+    expect(await queueRows(feedId)).toEqual([]);
+    expect(await articleRows(feedId)).toEqual([]);
+    expect(await seenGuids(feedId)).toEqual(guidsOf(all));
+    expect((await feedRow(feedId)).sitemap_baseline_at).toBe(world.now().getTime());
+  });
+
+  it("基準の印を消したあと、見た記録を消す前に購読し直されたら、見た記録を消さない。次の取得が基準を作り直す", async () => {
+    const world = createWorld();
+    const { user, feedId } = await abandonedFeed(world);
+    world.advance(30 * DAY);
+    world.before(/delete from sitemap_seen/, async () => {
+      expect(await subscribed(world, user.token)).toBe(feedId);
+    });
+
+    await cleanUp(world);
+
+    expect((await feedRow(feedId)).sitemap_baseline_at).toBeNull();
+    expect(await seenCount(feedId)).toBe(3);
+
+    await fetchOnce(world, feedId);
+    expect((await feedRow(feedId)).sitemap_baseline_at).toBe(world.now().getTime());
+    expect(await queueRows(feedId)).toEqual([]);
+  });
+
+  it("基準の印を消したあとで落ちても、次の片付けが見た記録を消す", async () => {
+    const world = createWorld();
+    const { feedId } = await abandonedFeed(world);
+    world.advance(30 * DAY);
+    world.before(/delete from sitemap_seen/, async () => {
+      throw new Error("落ちた");
+    });
+
+    await expect(cleanUp(world)).rejects.toThrow();
+    expect((await feedRow(feedId)).sitemap_baseline_at).toBeNull();
+    expect(await seenCount(feedId)).toBe(3);
+
+    await cleanUp(world);
+    expect(await seenCount(feedId)).toBe(0);
+  });
+
+  it(
+    "見た記録が多くても、1 回の片付けで消すのは文の行の数×文の数まで。残りは次の回に消す",
+    async () => {
+      const world = createWorld();
+      world.platform.configValues = {
+        ...world.platform.configValues,
+        cleanUpRowsPerStatementCount: 100,
+      };
+      // 1 回に消せるのは 100 行×20 文＝2,000 行
+      const { feedId } = await abandonedFeed(world, 2500);
+      world.advance(30 * DAY);
+
+      await cleanUp(world);
+      expect(await seenCount(feedId)).toBe(500);
+
+      await cleanUp(world);
+      expect(await seenCount(feedId)).toBe(0);
+    },
+    SLOW,
+  );
+
+  it("ほかの人が購読を続けているフィードは、購読をやめた人がいても 30 日たっても消さない", async () => {
+    const world = createWorld();
+    const { feedId } = await abandonedFeed(world);
+    const other = await createUser();
+    expect(await subscribed(world, other.token)).toBe(feedId);
+    world.advance(31 * DAY);
+
+    await cleanUp(world);
+
+    expect((await feedRow(feedId)).sitemap_baseline_at).not.toBeNull();
+    expect(await seenCount(feedId)).toBe(3);
+  });
+});

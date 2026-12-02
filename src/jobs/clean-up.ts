@@ -19,6 +19,11 @@ import {
   DELETED_SETTING_RETENTION_MS,
   raiseSettingHorizons,
 } from "../db/settings";
+import {
+  ABANDONED_SITEMAP_RETENTION_MS,
+  clearAbandonedSitemapBaselines,
+  collectAbandonedSitemapSeen,
+} from "../db/sitemap-seen";
 import { collectOldJobRuns, collectOldSystemSamples } from "../db/system-status";
 import { collectRemovedTags, TAG_REMOVAL_RETENTION_MS } from "../db/tags";
 import type { Platform } from "../platform";
@@ -54,6 +59,10 @@ export const SWEEP_ROUNDS = {
   healthEvents: 16,
   // 諦めた待ちの行は、1 つのフィードに 1,000 行まで（docs/decisions/page-feeds.md の 1）
   pageArticles: 2,
+  // 誰も購読していないサイトマップの方式のフィードの基準の印（フィードの数）と見た記録（1 つのフィードに 5,000 行
+  // まで。docs/decisions/page-feed-sitemaps.md の 5、9）。見た記録は、既定で 1 日に 2 フィード分ほど消せる
+  sitemapBaselines: 1,
+  sitemapSeen: 20,
 } as const;
 
 export type CleanUpOutcome = {
@@ -84,6 +93,10 @@ export type CleanUpOutcome = {
   healthEvents: number;
   /** 諦めてから 30 日たった、記事の一覧のページで見つけた URL の待ちの行 */
   pageArticles: number;
+  /** 購読がなくなってから 30 日たった、サイトマップの方式のフィードの基準の印（フィードの数） */
+  sitemapBaselines: number;
+  /** 購読がなくなってから 30 日たった、サイトマップの方式のフィードの見た記録 */
+  sitemapSeen: number;
 };
 
 /** 消し切るか、文の数の上限に届くまで、消すのを繰り返す */
@@ -277,6 +290,17 @@ export async function runCleanUp(
     collectGivenUpPageArticles(db, { before: new Date(now - GIVEN_UP_RETENTION_MS), limit: batch }),
   );
 
+  // 購読がなくなってから 30 日たったサイトマップの方式のフィードは、基準の印を先に消し、そのあとで見た記録を消す
+  // （docs/decisions/page-feed-sitemaps.md の 9）。印を消したあとで落ちても、次の回が見た記録を消す。購読し直した
+  // フィードは、最初の取得が基準を作り直す。消しきれない見た記録は、次の回に回す
+  const abandonedBefore = new Date(now - ABANDONED_SITEMAP_RETENTION_MS);
+  const sitemapBaselines = await repeat(SWEEP_ROUNDS.sitemapBaselines, batch, () =>
+    clearAbandonedSitemapBaselines(db, { before: abandonedBefore, limit: batch }),
+  );
+  const sitemapSeen = await repeat(SWEEP_ROUNDS.sitemapSeen, batch, () =>
+    collectAbandonedSitemapSeen(db, { before: abandonedBefore, limit: batch }),
+  );
+
   return {
     inbox,
     articles,
@@ -295,5 +319,7 @@ export async function runCleanUp(
     systemSamples,
     healthEvents,
     pageArticles,
+    sitemapBaselines,
+    sitemapSeen,
   };
 }

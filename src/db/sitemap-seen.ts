@@ -106,3 +106,67 @@ export async function insertQueuedSitemapSeen(
     on conflict do nothing
   `);
 }
+
+/** 誰も購読していないフィードの見た記録と基準の印を残す長さ（決定の 9） */
+export const ABANDONED_SITEMAP_RETENTION_MS =
+  FIXED_VALUES.sitemapSeenRetentionDays.value * 24 * 60 * 60 * 1000;
+
+/**
+ * 購読がなくなってから before まで、誰も購読していないか（決定の 9）。有効な購読がなく、最後の購読に消した印が
+ * 付いたのが before より前（ちょうども含む）。購読の行がないフィードも、購読がなくなったものとする。消す文の中に
+ * 入れて確かめる
+ */
+function abandonedSince(feedId: SQL, before: Date): SQL {
+  return sql`(
+    not exists (select 1 from subscriptions s where s.feed_id = ${feedId} and s.deleted_at is null)
+    and coalesce(
+      (select max(s.deleted_at) from subscriptions s where s.feed_id = ${feedId}), 0
+    ) <= ${before.getTime()}
+  )`;
+}
+
+/**
+ * 購読がなくなってから 30 日たったサイトマップの方式のフィードの、基準の印を消す（決定の 9。見た記録より先に、
+ * 1 つの文で消す）。フィードの行は残す。消す文の中で、有効な購読がないことと日数を確かめる
+ * @returns 印を消したフィードの数
+ */
+export async function clearAbandonedSitemapBaselines(
+  db: Database,
+  input: { before: Date; limit: number },
+): Promise<number> {
+  const rows = await db.all<{ id: string }>(sql`
+    update feeds set sitemap_baseline_at = null
+    where id in (
+      select f.id from feeds f
+      where f.sitemap_prefixes is not null and f.sitemap_baseline_at is not null
+        and ${abandonedSince(sql`f.id`, input.before)}
+      limit ${input.limit}
+    )
+    returning id
+  `);
+  return rows.length;
+}
+
+/**
+ * 購読がなくなってから 30 日たったサイトマップの方式のフィードの見た記録を、limit 行まで消す（決定の 9）。基準の
+ * 印が消えたフィードの行だけを消し、消す文の中で、有効な購読がないことと日数を確かめる（印を消したあとで購読し
+ * 直されたら消さない）。使用量はトリガーが減らす
+ * @returns 消した行の数
+ */
+export async function collectAbandonedSitemapSeen(
+  db: Database,
+  input: { before: Date; limit: number },
+): Promise<number> {
+  const rows = await db.all<{ guid: string }>(sql`
+    delete from sitemap_seen
+    where rowid in (
+      select s.rowid from feeds f
+      join sitemap_seen s on s.feed_id = f.id
+      where f.sitemap_prefixes is not null and f.sitemap_baseline_at is null
+        and ${abandonedSince(sql`f.id`, input.before)}
+      limit ${input.limit}
+    )
+    returning guid
+  `);
+  return rows.length;
+}
