@@ -9,6 +9,7 @@ import { type SQL, sql } from "drizzle-orm";
 import { FIXED_VALUES } from "../platform/config-values";
 import type { Database } from ".";
 import { getRow } from ".";
+import { SITEMAP_HOLDS_BEFORE_ACCEPT } from "./feeds";
 
 /** 1 つのフィードの見た記録の上限（区切りに合う URL の上限と同じ） */
 export const MAX_SITEMAP_SEEN = FIXED_VALUES.sitemapMatchedUrlsCount.value;
@@ -27,6 +28,27 @@ export function sitemapSeenRoom(feedId: string, guidsJson: string): SQL {
       select 1 from sitemap_seen s where s.feed_id = ${feedId} and s.guid = n.value
     ))
   ) <= ${MAX_SITEMAP_SEEN}`;
+}
+
+/**
+ * そのフィードが、大きく増えた新しい URL を受け入れている途中でない（受け入れている途中の印がない。決定の 7、
+ * db/feeds.ts の startSitemapAcceptance）。ふつうの回が待ちの行を入れる文の中に入れて確かめる。取得の仕事は
+ * フィードごとに直列ではないので、始めに読んだ保留の回数が古いことがある。並んだ受け入れの回が印を付けて一部の
+ * URL を見た記録に書いたあとでは、残りが少なく見えても、古い URL を待ちの行に入れない
+ */
+export function sitemapNotAccepting(feedId: string): SQL {
+  return sql`not exists (
+    select 1 from feeds f where f.id = ${feedId} and f.page_hold_count > ${SITEMAP_HOLDS_BEFORE_ACCEPT}
+  )`;
+}
+
+/** そのフィードに、受け入れている途中の印があるか（sitemapNotAccepting で断られたかを、あとで確かめる） */
+export async function isSitemapAccepting(db: Database, feedId: string): Promise<boolean> {
+  const row = await getRow<{ n: number }>(
+    db,
+    sql`select count(*) as n from feeds where id = ${feedId} and not ${sitemapNotAccepting(feedId)}`,
+  );
+  return (row?.n ?? 0) > 0;
 }
 
 /**

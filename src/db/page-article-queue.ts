@@ -8,7 +8,7 @@ import { sql } from "drizzle-orm";
 import { FIXED_VALUES } from "../platform/config-values";
 import { type Database, getRow } from ".";
 import type { PageArticleQueueRow } from "./schema";
-import { sitemapSeenRoom } from "./sitemap-seen";
+import { sitemapNotAccepting, sitemapSeenRoom } from "./sitemap-seen";
 
 /** 1 つのフィードの待ちの行（諦めた行を含む）の上限 */
 const CANDIDATES_PER_FEED = FIXED_VALUES.pageArticleCandidatesPerFeedCount.value;
@@ -55,9 +55,10 @@ export async function insertPageArticleCandidates(
     unjudged?: ReadonlySet<string>;
     limit: number;
     /**
-     * サイトマップの方式のフィード（docs/decisions/page-feed-sitemaps.md の 5）。入れた行はトリガーが同じ文の中で見た
-     * 記録に足すので、articles のうちまだ見た記録にないものを足しても見た記録が上限を超えないことを、入れる文の中で
-     * 確かめる（超えるなら 1 行も入れない）
+     * サイトマップの方式のフィード（docs/decisions/page-feed-sitemaps.md の 5、7）。入れた行はトリガーが同じ文の中で
+     * 見た記録に足すので、articles のうちまだ見た記録にないものを足しても見た記録が上限を超えないことを、入れる文の
+     * 中で確かめる（超えるなら 1 行も入れない）。フィードが大きく増えた URL を受け入れている途中でないことも、同じ
+     * 文の中で確かめる（途中なら 1 行も入れない。sitemapNotAccepting）
      */
     sitemap?: boolean;
   },
@@ -97,7 +98,7 @@ export async function insertPageArticleCandidates(
           ? sql`and ${sitemapSeenRoom(
               input.feedId,
               JSON.stringify(input.articles.map((article) => article.guid)),
-            )}`
+            )} and ${sitemapNotAccepting(input.feedId)}`
           : sql``
       }
     order by c.position

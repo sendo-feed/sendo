@@ -326,14 +326,14 @@ export async function recordFetchSuccess(
         pageAcceptedAt: input.now,
       }),
       ...(input.sitemap && {
-        // 受け入れの回（と、すべてを見た記録にする基準を作る回）は 0 に戻す。ふつうの回は、並んだ受け入れの回が
-        // 付けた受け入れている途中の印（上限を超えた値。startSitemapAcceptance）を残し、ほかは 0 に戻す。取得の
-        // 仕事はフィードごとに直列ではないので、受け入れの回が印を付けて書ききれずに終わったあとで、ふつうの回が
-        // 成功を記録することがある。印を消すと、次の回は残りの数で決め直し、古い URL を待ちの行に入れてしまう
-        pageHoldCount:
-          input.sitemap.baseline || input.sitemap.accepted
-            ? 0
-            : sql`case when ${feeds.pageHoldCount} > ${SITEMAP_HOLDS_BEFORE_ACCEPT}
+        // すべてを見た記録に書けた受け入れの回だけが 0 に戻す。ほかの回（ふつうの回と基準を作る回）は、並んだ
+        // 受け入れの回が付けた受け入れている途中の印（上限を超えた値。startSitemapAcceptance）を残し、ほかは 0 に
+        // 戻す。取得の仕事はフィードごとに直列ではないので、受け入れの回が印を付けて書ききれずに終わったあとで、
+        // ほかの回が成功を記録することがある。印を消すと、次の回は残りの数で決め直し、古い URL を待ちの行に入れて
+        // しまう
+        pageHoldCount: input.sitemap.accepted
+          ? 0
+          : sql`case when ${feeds.pageHoldCount} > ${SITEMAP_HOLDS_BEFORE_ACCEPT}
                 then ${feeds.pageHoldCount} else 0 end`,
         ...(input.sitemap.baseline && {
           sitemapBaselineAt: sql`coalesce(${feeds.sitemapBaselineAt}, ${input.now.getTime()})`,

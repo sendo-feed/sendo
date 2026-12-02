@@ -1146,6 +1146,51 @@ describe("新しい URL が大きく増えた回（docs/decisions/page-feed-site
     expect(await feedRow(feedId)).toMatchObject({ last_error_code: null, page_hold_count: 0 });
   });
 
+  it(
+    "ふつうの回がサイトマップを読んだあと、見た記録と照らす前に、受け入れの回が印を付けて一部を書いて落ちたら、ふつうの回は待ちの行を入れずに何も書かずに終え、次の回が受け入れを続ける",
+    async () => {
+      const world = createWorld();
+      const { feedId } = await establishedFeed(world, 100);
+      grown(world, 100, 1200);
+      await fetchOnce(world, feedId);
+      await fetchOnce(world, feedId);
+      expect((await feedRow(feedId)).page_hold_count).toBe(2);
+      const before = await feedRow(feedId);
+      // ふつうの回（回数 2 を読んだ）が見た記録と照らす直前に、あとで始めた受け入れの回が印を付け、1,000 行を
+      // 書いたあと、2 つめの文の直前で落ちる。ふつうの回が照らすと、残り 200 件は全 1,300 件の半分に届かない
+      world.before(/select count\(\*\) as n from sitemap_seen/, async () => {
+        world.before(/insert into sitemap_seen/, async () => {
+          world.before(/insert into sitemap_seen/, async () => {
+            throw new Error("落ちた");
+          });
+        });
+        world.advance(MINUTE);
+        await expect(runJob(world.platform, { type: "fetch-feed", feedId })).rejects.toThrow();
+        expect((await feedRow(feedId)).page_hold_count).toBe(3);
+        expect(await seenCount(feedId)).toBe(1100);
+      });
+
+      await fetchOnce(world, feedId);
+
+      expect(await queueRows(feedId)).toEqual([]);
+      expect(await seenCount(feedId)).toBe(1100);
+      // 取得の記録も書かない
+      expect(await feedRow(feedId)).toMatchObject({
+        last_error_code: "page_layout_changed",
+        last_successful_fetch_at: before.last_successful_fetch_at,
+        next_fetch_at: before.next_fetch_at,
+        page_hold_count: 3,
+      });
+
+      await fetchOnce(world, feedId);
+
+      expect(await queueRows(feedId)).toEqual([]);
+      expect(await seenCount(feedId)).toBe(1300);
+      expect(await feedRow(feedId)).toMatchObject({ last_error_code: null, page_hold_count: 0 });
+    },
+    SLOW,
+  );
+
   it("受け入れる回が印を付ける前に、別の回が保留せずに回数を 0 に戻していたら、見た記録を書かず、取得の記録も書かずに終える", async () => {
     const world = createWorld();
     const { feedId } = await establishedFeed(world, 100);

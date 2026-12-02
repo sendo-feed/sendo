@@ -5,6 +5,7 @@ import {
   findUnseenSitemapUrls,
   insertQueuedSitemapSeen,
   insertSitemapSeen,
+  isSitemapAccepting,
   MAX_SITEMAP_SEEN,
 } from "../db/sitemap-seen";
 import { matchesSitemapPrefixes } from "../feeds/sitemap-prefixes";
@@ -70,8 +71,14 @@ export type SitemapFeedReadResult =
    */
   | { status: "storage-full" }
   /**
+   * 読んだあとで、並んだ別の回が状態を進めていたので、この回は何も書かずに終える。
+   *
+   * ふつうの回が待ちの行を入れようとしたが、別の回が受け入れている途中の印を付けていた（入れる文が断った）とき。
+   * 受け入れは印を付けた回が進め、その回が落ちていても、印を見た次の回が続ける。この回の記録（失敗も成功も）は
+   * 書かない（成功を書くと、この回が読んだ古い状態で取得の時刻と間隔を進めてしまう）。
+   *
    * 大きな変化を受け入れようとしたが、読んだあとで別の回が保留の回数を 0 に戻していた（受け入れている途中の印を
-   * 付けられなかった）。この回は何も書かずに終える。0 に戻したのは、保留しなかったほかの回の取得の記録か、記録できなかった
+   * 付けられなかった）とき。0 に戻したのは、保留しなかったほかの回の取得の記録か、記録できなかった
    * 受け入れの回（より新しい回が記録を書いている）か、片付けで、どれも取得の予定は止まらないので、この回の記録（失敗も成功も）は書かない
    */
   | { status: "superseded" };
@@ -185,6 +192,12 @@ export async function readSitemapFeed(
     limit,
     sitemap: true,
   });
+  // 始めに読んだ保留の回数が古く、並んだ受け入れの回が印を付けていたら、入れる文が 1 行も入れない。この回は受け入れ
+  // を追い越さないよう、見た記録にも足さずに終える（決定の 7）。印のあとに入れた行はない（文の中で確かめた）ので、
+  // 1 行でも入れた回は、印より先に入れた回としてふつうに進める
+  if (inserted === 0 && batch.length > 0 && (await isSitemapAccepting(db, feed.id))) {
+    return { status: "superseded" };
+  }
   const batchGuids = batch.map((candidate) => candidate.guid);
   await insertQueuedSitemapSeen(db, { feedId: feed.id, guids: batchGuids });
   if (inserted > 0) await enqueuePageArticles(platform, feed.id);
