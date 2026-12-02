@@ -38,6 +38,9 @@ const articleExists = (row: string) =>
  * docs/decisions/page-feed-discovery.md の 5）。記事と待ちの行がないこと、フィードの行の上限、URL の長さは、
  * 入れる文の中で確かめる。保存容量に届く行は、トリガーが入れない。
  *
+ * 行に書く前回の成功時刻は、ベルで判定する URL の行だけ previousSuccessAt にし、unjudged の URL（正規化した
+ * URL）の行は空にする（docs/decisions/page-feed-discovery.md の 5 の後半。空の行はベルで判定しない）
+ *
  * @returns 入れた行の数
  */
 export async function insertPageArticleCandidates(
@@ -47,16 +50,20 @@ export async function insertPageArticleCandidates(
     articles: readonly FoundPageArticle[];
     foundAt: Date;
     previousSuccessAt: Date | null;
+    /** ベルで判定しない URL（正規化した URL）。省くと、すべての行を判定する */
+    unjudged?: ReadonlySet<string>;
     limit: number;
   },
 ): Promise<number> {
   if (input.articles.length === 0 || input.limit < 1) return 0;
+  const previousSuccessAt = input.previousSuccessAt?.getTime() ?? null;
   const json = JSON.stringify(
     input.articles.map((article) => ({
       guid: article.guid,
       url: article.url,
       title: article.title,
       listedAt: article.listedAt?.getTime() ?? null,
+      previousSuccessAt: input.unjudged?.has(article.guid) ? null : previousSuccessAt,
     })),
   );
   const foundAt = input.foundAt.getTime();
@@ -66,11 +73,11 @@ export async function insertPageArticleCandidates(
       next_attempt_at
     )
     select lower(hex(randomblob(16))), ${input.feedId}, c.guid, c.url, c.title, c.listed_at,
-      ${foundAt}, ${input.previousSuccessAt?.getTime() ?? null}, 0, ${foundAt}
+      ${foundAt}, c.previous_success_at, 0, ${foundAt}
     from (
       select json_extract(value, '$.guid') as guid, json_extract(value, '$.url') as url,
         json_extract(value, '$.title') as title, json_extract(value, '$.listedAt') as listed_at,
-        key as position
+        json_extract(value, '$.previousSuccessAt') as previous_success_at, key as position
       from json_each(${json})
     ) c
     where length(c.url) <= ${MAX_CANDIDATE_URL_CHARS}
@@ -89,25 +96,23 @@ export async function insertPageArticleCandidates(
 }
 
 /**
- * 一覧で見えた記事のうち、同じ組の記事も待ちの行もない（入れられなかった）ものの数。0 なら、その回に見えた
- * 新しい URL をすべて入れられた（docs/decisions/page-feed-discovery.md の 10）。長すぎて入れない URL は数えない
+ * 一覧で見えた記事（正規化した URL）のうち、同じ組の記事も待ちの行もない（入れられなかった）もの。空なら、
+ * その回に見えた新しい URL をすべて入れられた（docs/decisions/page-feed-discovery.md の 10）。ほかは、この回に
+ * 行を入れたものか、すでに記事か待ちの行があったもの（9 のふつうに受け入れた回の基準の集まりに入れる）
  */
-export async function countUnqueuedPageArticles(
+export async function findUnqueuedPageArticles(
   db: Database,
   input: { feedId: string; guids: readonly string[] },
-): Promise<number> {
-  if (input.guids.length === 0) return 0;
-  const row = await getRow<{ count: number }>(
-    db,
-    sql`
-      select count(*) as count from json_each(${JSON.stringify(input.guids)}) c
-      where not exists (select 1 from articles a where a.feed_id = ${input.feedId} and a.guid = c.value)
-        and not exists (
-          select 1 from page_article_queue q where q.feed_id = ${input.feedId} and q.guid = c.value
-        )
-    `,
-  );
-  return row?.count ?? 0;
+): Promise<Set<string>> {
+  if (input.guids.length === 0) return new Set();
+  const rows = await db.all<{ guid: string }>(sql`
+    select c.value as guid from json_each(${JSON.stringify(input.guids)}) c
+    where not exists (select 1 from articles a where a.feed_id = ${input.feedId} and a.guid = c.value)
+      and not exists (
+        select 1 from page_article_queue q where q.feed_id = ${input.feedId} and q.guid = c.value
+      )
+  `);
+  return new Set(rows.map((row) => row.guid));
 }
 
 /**

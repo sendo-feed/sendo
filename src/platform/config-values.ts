@@ -1529,11 +1529,11 @@ export const FIXED_VALUES = {
     unit: "count",
     decision: { file: "page-feeds.md", item: "5" },
   },
-  /** 1 つのページから読むカード */
+  /** 1 つのページから読むカードと、基準と保留中の URL の集まりの上限 */
   pageFeedCardsCount: {
     value: 200,
     unit: "count",
-    decision: { file: "page-feed-discovery.md", item: "3" },
+    decision: { file: "page-feed-discovery.md", item: "3、9" },
   },
   /** 見出しのリンクのカードがこれより少なければ、文字のあるリンクで探し直す */
   pageFeedHeadingCardsCount: {
@@ -1552,6 +1552,36 @@ export const FIXED_VALUES = {
     value: 3,
     unit: "count",
     decision: { file: "page-feed-discovery.md", item: "3" },
+  },
+  /** 基準の集まりがこの数より少なければ、重ならなくてもふつうに受け入れる */
+  pageLayoutMinUrlsCount: {
+    value: 5,
+    unit: "count",
+    decision: { file: "page-feed-discovery.md", item: "9" },
+  },
+  /** 保留中の集まりと、小さいほうの集まりに対してこの割合以上重なれば、新しい一覧として受け入れる */
+  pageLayoutOverlapRatio: {
+    value: 0.5,
+    unit: "ratio",
+    decision: { file: "page-feed-discovery.md", item: "9" },
+  },
+  /** 集まりに持つ、正規化した URL のハッシュの長さ */
+  pageLayoutUrlHashBytes: {
+    value: 16,
+    unit: "bytes",
+    decision: { file: "page-feed-discovery.md", item: "9" },
+  },
+  /** 前回受け入れた回からこの長さ以上たっていれば、新しい一覧として受け入れる */
+  pageLayoutAcceptAfterDays: {
+    value: 1,
+    unit: "days",
+    decision: { file: "page-feed-discovery.md", item: "9" },
+  },
+  /** この回数続けて保留したら、次の重ならない回は新しい一覧として受け入れる */
+  pageLayoutMaxHoldsCount: {
+    value: 2,
+    unit: "times",
+    decision: { file: "page-feed-discovery.md", item: "9" },
   },
   /** 帯を除くと縦か横がこれ未満になる画像は一致としない */
   letterboxLowestRatio: { value: 0.5, unit: "ratio", decision: { file: "content.md", item: "21" } },

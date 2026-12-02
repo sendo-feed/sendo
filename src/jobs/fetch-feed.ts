@@ -329,6 +329,7 @@ export async function runFetchFeed(
       message,
       errorCode,
       relocationCandidate,
+      pageHold: error instanceof PageFeedFetchError ? error.pageHold : undefined,
     });
     if (retryDiscord) await platform.jobs.enqueue([{ type: "fetch-discord", feedId: feed.id }]);
     return { status: "failed", error: message };
@@ -372,6 +373,10 @@ async function runFetchPageFeed(
       title: result.title,
       siteUrl: result.siteUrl,
     }),
+    // 一覧を受け入れた。基準の集まりは、ここで取得の記録と同じ文で書く（docs/decisions/page-feed-discovery.md
+    // の 9、10）。条件付き GET の記録は受け入れた一覧のものだけなので、304 は前に受け入れた一覧のまま
+    // （基準の集まりは変えず、保留を消す）
+    pageLayout: result.status === "fetched" ? { baseline: result.baseline } : {},
   });
   if (recorded) {
     await refreshIcon(
@@ -403,9 +408,12 @@ async function recordFailedAttempt(
     message: string;
     errorCode: FeedErrorCode;
     relocationCandidate: Feed["relocationCandidate"] | undefined;
+    /** 一覧のページの取り込みを保留した回の、保留中にする集まり（docs/decisions/page-feed-discovery.md の 9） */
+    pageHold: { pending: Uint8Array } | undefined;
   },
 ): Promise<boolean> {
-  const { startedAt, minIntervalMs, retryAt, message, errorCode, relocationCandidate } = input;
+  const { startedAt, minIntervalMs, retryAt, message, errorCode, relocationCandidate, pageHold } =
+    input;
   const rateLimited = errorCode === "rate_limited";
   const discord = feed.discordCursor !== null;
   let latest: Feed | undefined = feed;
@@ -446,6 +454,7 @@ async function recordFailedAttempt(
       failureStartedAt,
       fetchStalled,
       relocationCandidate,
+      pageHold,
     });
     // Discord の失敗は、取得を始めたときのカーソルと記録が変わっていない場合だけ残す。
     if (recorded || discord) return recorded && discordRetryAt !== null;

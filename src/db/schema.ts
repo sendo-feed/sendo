@@ -252,13 +252,15 @@ export const workspaces = sqliteTable(
 
 /**
  * 取得の失敗の理由（docs/decisions/jobs.md の 10）。記事の一覧のページから作るフィードには、robots.txt で
- * 許されていない（robots_disallowed）と、カードが 0 件（no_articles）も使う（docs/decisions/page-feed-discovery.md の 11）
+ * 許されていない（robots_disallowed）、カードが 0 件（no_articles）、ページの作りが変わったとみて取り込みを
+ * 保留した（page_layout_changed）も使う（docs/decisions/page-feed-discovery.md の 9、11）
  */
 export type FeedErrorCode =
   | FetchFeedErrorCode
   | "invalid_feed"
   | "robots_disallowed"
-  | "no_articles";
+  | "no_articles"
+  | "page_layout_changed";
 
 /** Discord OAuth で確認した、Sendo のユーザーと Discord のアカウントの結び付き */
 export const discordConnections = sqliteTable("discord_connections", {
@@ -333,6 +335,18 @@ export const feeds = sqliteTable(
     iconUrl: text("icon_url"),
     /** アイコンを最後に探した時刻。null なら、まだ探していない */
     iconCheckedAt: integer("icon_checked_at", { mode: "timestamp_ms" }),
+    /**
+     * 記事の一覧のページから作るフィードの基準の集まり（docs/decisions/page-feed-discovery.md の 9）。最後に
+     * 受け入れた一覧の URL を正規化したものの SHA-256 の先頭 16 バイトを、一覧の順に並べたもの（200 件まで。
+     * jobs/page-layout.ts）。受け入れた回にだけ書き換える。null なら、まだ受け入れた回がない（購読して最初の取得）
+     */
+    pageBaseline: blob("page_baseline", { mode: "buffer" }).$type<Uint8Array>(),
+    /** 保留中の集まり（形は基準の集まりと同じ）。受け入れた回に消す。null なら、保留していない */
+    pagePending: blob("page_pending", { mode: "buffer" }).$type<Uint8Array>(),
+    /** 続けて保留した回数（page_layout_changed）。受け入れた回に 0 に戻す */
+    pageHoldCount: integer("page_hold_count").notNull().default(0),
+    /** 一覧を最後に受け入れた取得の開始時刻 */
+    pageAcceptedAt: integer("page_accepted_at", { mode: "timestamp_ms" }),
     createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
   },
   (t) => [
