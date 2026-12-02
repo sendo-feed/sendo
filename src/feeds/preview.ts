@@ -39,8 +39,9 @@ export type SubscriptionPreview =
         title: string | null;
         articles: PreviewArticle[];
         /**
-         * サイトマップの区切りの候補（同じホストのカードが 0 件で、サイトマップから候補が見つかったときだけ）。
-         * partial は、ファイルの数か時間の上限で途中で止めたか
+         * サイトマップの区切りの候補（同じホストのカードが 0 件で、サイトマップから候補が見つかったか、途中で
+         * 止めたときだけ）。partial は、ファイルの数か時間の上限で途中で止めたか。途中で止めたときは、groups が
+         * 空のこともある
          */
         sitemap: { groups: SitemapGroup[]; partial: boolean } | null;
       };
@@ -167,7 +168,8 @@ async function previewListPage(
     options.sitemap && articles.every((article) => article.otherHost)
       ? await sitemapGroups(platform, pageUrl)
       : null;
-  // サイトマップがなく、別のホストのカードもなければ、記事は見つからない（page-feed-sitemaps.md の 13）
+  // サイトマップがなく（途中で止めたときは、候補が空でも「ある」とする）、別のホストのカードもなければ、記事は
+  // 見つからない（page-feed-sitemaps.md の 13）
   if (articles.length === 0 && sitemap === null) {
     throw new PreviewError("no_articles", "no article cards were found");
   }
@@ -258,7 +260,11 @@ async function readSitemapGroups(
     case "none":
       return null;
     case "groups":
-      return found.groups.length === 0 ? null : { groups: found.groups, partial: found.partial };
+      // 途中で止めたときは、候補が空でも、ないとはみなさない（決定の 13「途中までの数と、途中であること」）。
+      // 最後まで読めて同じホストの URL がなかったときだけ、候補なしにする
+      return found.groups.length === 0 && !found.partial
+        ? null
+        : { groups: found.groups, partial: found.partial };
   }
 }
 

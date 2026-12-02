@@ -1290,4 +1290,72 @@ describe("GET /api/v1/feeds/preview（サイトマップ）", () => {
     },
     SLOW,
   );
+
+  /** robots.txt の Sitemap: の行に、同じホストの目次を count 個並べるサイト。目次はそれぞれ記事入りの子を指す */
+  function indexesSite(count: number, cards = "", indexStatus = 200) {
+    const host = `${crypto.randomUUID()}.example.com`;
+    const origin = `https://${host}`;
+    const robots = `User-agent: *\nAllow: /\n${Array.from(
+      { length: count },
+      (_, i) => `Sitemap: ${origin}/index-${i + 1}.xml\n`,
+    ).join("")}`;
+    const fetched = fakeFetch((url) => {
+      if (url.pathname === "/robots.txt") return new Response(robots);
+      if (url.hostname !== host) return new Response("not found", { status: 404 });
+      if (url.pathname === "/news") return scriptPage(cards);
+      const index = /^\/index-(\d+)\.xml$/.exec(url.pathname)?.[1];
+      if (index !== undefined) {
+        return indexStatus === 200
+          ? xmlResponse(sitemapIndex([`${origin}/posts-${index}.xml`]))
+          : new Response("not found", { status: indexStatus });
+      }
+      const posts = /^\/posts-(\d+)\.xml$/.exec(url.pathname)?.[1];
+      if (posts !== undefined) return xmlResponse(urlset(pages(origin, `/part-${posts}/`, 3)));
+      return new Response("not found", { status: 404 });
+    });
+    return { origin, ...fetched };
+  }
+
+  it.each([
+    ["別のホストのカードがなくても", "", []],
+    [
+      "別のホストのカードがあれば並べて",
+      card("https://other.example.org/news/1", "別のホストの記事"),
+      [{ url: "https://other.example.org/news/1", otherHost: true }],
+    ],
+  ])(
+    "目次だけを読んでファイルの数の上限で止めたら、候補が空でも、%s 途中であることを返す",
+    async (_, cards, articles) => {
+      const s = indexesSite(3, cards);
+      const { platform } = createTestPlatform({ fetch: s.fetch, pageFeed });
+
+      const res = await preview(platform, `${s.origin}/news`);
+
+      expect(res.status).toBe(200);
+      expect(await res.json()).toMatchObject({
+        kind: "page",
+        page: { articles, sitemap: { partial: true, groups: [] } },
+      });
+      // 目次の子（記事の入ったファイル）は、3 個の上限で読まない
+      expect(paths(s.calls).filter((path) => path.startsWith("/posts-"))).toEqual([]);
+    },
+    SLOW,
+  );
+
+  it(
+    "読んだファイルがどれも確かに読めなくても、読まずに残したファイルがあれば、ないとはみなさず途中であることを返す",
+    async () => {
+      const s = indexesSite(5, "", 404);
+      const { platform } = createTestPlatform({ fetch: s.fetch, pageFeed });
+
+      const res = await preview(platform, `${s.origin}/news`);
+
+      expect(res.status).toBe(200);
+      expect(await res.json()).toMatchObject({
+        page: { articles: [], sitemap: { partial: true, groups: [] } },
+      });
+      expect(paths(s.calls)).not.toContain("/index-4.xml");
+    },
+    SLOW,
+  );
 });

@@ -61,7 +61,10 @@ export type SitemapGroup = {
 };
 
 export type SitemapPreview =
-  /** 読めた。groups は件数の多い順に MAX_GROUPS 個まで（空のこともある）。partial は途中で止めたか */
+  /**
+   * 読めた。groups は件数の多い順に MAX_GROUPS 個まで（空のこともある）。partial は途中で止めたか（途中で止めた
+   * ときは、groups が空でも、ないとはみなさない）
+   */
   | { status: "groups"; groups: SitemapGroup[]; partial: boolean }
   /**
    * サイトマップがない：最初に読むファイルが、どれも確かに読めなかった（404 など、robots.txt で許されていない、
@@ -175,8 +178,14 @@ export async function previewSitemap(
     break;
   }
 
-  // 締め切りで止め、1 つも読めていなければ、ないとはみなさない（時間切れは一時的な失敗）
-  if (read === 0) return pastDeadline ? { status: "failed" } : { status: "none" };
+  if (read === 0) {
+    // 締め切りで止め、1 つも読めていなければ、ないとはみなさない（時間切れは一時的な失敗）
+    if (pastDeadline) return { status: "failed" };
+    // 読んだファイルはどれも確かに読めなかったが、ファイルの数の上限で読まずに残したものがある。ないとは
+    // みなさず、途中であることを返す
+    if (partial) return { status: "groups", groups: [], partial: true };
+    return { status: "none" };
+  }
   if (failed > 0) return { status: "unreadable" };
   return { status: "groups", groups: counter.groups(), partial: partial || counter.overflowed };
 }

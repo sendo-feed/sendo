@@ -140,7 +140,7 @@ const PreviewSchema = z
           .object({
             partial: z.boolean().openapi({
               description:
-                "ファイルの数か時間の上限で、サイトマップを途中まで読んで止めたか。止めたら、count はそこまでの数",
+                "ファイルの数か時間の上限で、サイトマップを途中まで読んで止めたか。止めたら、count はそこまでの数で、groups が空のこともある（目次だけを読んで止めたときなど）",
             }),
             groups: z
               .array(
@@ -161,7 +161,7 @@ const PreviewSchema = z
           .nullable()
           .openapi({
             description:
-              "同じホストのカードが 0 件で、サイトマップ（robots.txt の Sitemap: の行のうち同じホストのもの、なければ /sitemap.xml）から区切りの候補が見つかったときの候補。それ以外は null",
+              "同じホストのカードが 0 件で、サイトマップ（robots.txt の Sitemap: の行のうち同じホストのもの、なければ /sitemap.xml）から区切りの候補が見つかったか、途中で止めた（partial が true。groups が空のこともある）ときの候補。それ以外は null",
           }),
       })
       .nullable()
