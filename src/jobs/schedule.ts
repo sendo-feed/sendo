@@ -4,6 +4,7 @@ import type { Platform } from "../platform";
 import { FIXED_VALUES } from "../platform/config-values";
 import type { SystemSampler } from "../system-status/sampler";
 import { enqueueAnalysisBackground } from "./article-analyses";
+import { enqueuePageArticleRepicks } from "./page-articles";
 import { enqueueStalledTagJudging } from "./tag-judging";
 
 /**
@@ -150,6 +151,15 @@ export async function runScheduled(
     await enqueueStalledTagJudging(platform);
   } catch (error) {
     console.warn("could not enqueue stalled tag rejudges; retrying at the next schedule", {
+      error,
+    });
+  }
+  // 記事の一覧のページで見つけた URL のうち、進めてよい行のあるフィードの仕事を積み直す
+  // （docs/decisions/page-feeds.md の 5）
+  try {
+    await enqueuePageArticleRepicks(platform);
+  } catch (error) {
+    console.warn("could not enqueue page article repicks; retrying at the next schedule", {
       error,
     });
   }

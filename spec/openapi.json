@@ -367,9 +367,11 @@
               "gone",
               "rate_limited",
               "invalid_feed",
+              "robots_disallowed",
+              "no_articles",
               null
             ],
-            "description": "直近の取得失敗の理由。成功後や、理由を記録していない場合は null"
+            "description": "直近の取得失敗の理由。成功後や、理由を記録していない場合は null。記事の一覧のページから作るフィードでは、robots.txt で許されていない（robots_disallowed）と、記事のカードが見つからない（no_articles）も返す"
           },
           "relocationCandidate": {
             "type": [
@@ -1875,9 +1877,11 @@
               "gone",
               "rate_limited",
               "invalid_feed",
+              "robots_disallowed",
+              "no_articles",
               null
             ],
-            "description": "直近の取得失敗の理由。成功後や、理由を記録していない場合は null"
+            "description": "直近の取得失敗の理由。成功後や、理由を記録していない場合は null。記事の一覧のページから作るフィードでは、robots.txt で許されていない（robots_disallowed）と、記事のカードが見つからない（no_articles）も返す"
           },
           "relocationCandidate": {
             "type": [
@@ -2685,7 +2689,8 @@
               "translation",
               "tag-judge",
               "tag-rejudge",
-              "storage-measure"
+              "storage-measure",
+              "page-article"
             ],
             "description": "裏の仕組みの名前"
           },
@@ -3134,7 +3139,8 @@
               "translation",
               "tag-judge",
               "tag-rejudge",
-              "storage-measure"
+              "storage-measure",
+              "page-article"
             ],
             "description": "裏の仕組みの名前"
           },
@@ -3925,7 +3931,7 @@
     "/feeds": {
       "post": {
         "summary": "フィードを購読する",
-        "description": "フィードの URL か、サイトの URL を受け取る。サイトの URL なら、ページの\n<link rel=\"alternate\"> からフィードを見つける。見つけたフィードを実際に取得して、\n読めることを確かめてから登録し、記事の取得をキューに積む。\n同じフィードをすでに購読していれば、それを返す（200）。",
+        "description": "フィードの URL か、サイトの URL を受け取る。サイトの URL なら、ページの\n<link rel=\"alternate\"> からフィードを見つける。見つけたフィードを実際に取得して、\n読めることを確かめてから登録し、記事の取得をキューに積む。\nフィードが見つからなければ、プレビューと同じくそのページを記事の一覧のページとして読み、記事が見つかれば\n一覧のページから作るフィードとして購読する。記事が見つからなければ 422（no_articles）、robots.txt で\n許されていなければ 422（robots_disallowed）、同時に進めるプレビューが多いときは 503（preview_busy）を返す。\n同じフィードをすでに購読していれば、それを返す（200）。",
         "requestBody": {
           "required": true,
           "content": {
@@ -3984,7 +3990,17 @@
             }
           },
           "422": {
-            "description": "取得できなかった（fetch_failed）、またはフィードが見つからなかった（feed_not_found）",
+            "description": "取得できなかった（fetch_failed）、記事の一覧のページとして読んでも記事が見つからなかった（no_articles）、robots.txt で許されていない（robots_disallowed）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "同時に進めるプレビューが多い（preview_busy）。あとで試す",
             "content": {
               "application/json": {
                 "schema": {

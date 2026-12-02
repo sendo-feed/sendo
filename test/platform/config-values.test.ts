@@ -40,6 +40,8 @@ const DEFAULTS = {
   analysisBackfillPerJobCount: 100,
   analysisBackfillScanPerJobCount: 1000,
   analysisRepickPerScheduleCount: 1000,
+  pageArticleRepickPerScheduleCount: 200,
+  pageFeedNewPerFetchCount: 50,
   searchIndexPerJobCount: 10,
   searchIndexPerDayCount: 1500,
   tagJudgePerJobCount: 500,
@@ -61,6 +63,7 @@ const DEFAULTS = {
   tagJudgeBacklogDelayMinutes: 20,
   tagRejudgeBacklogDelayMinutes: 30,
   storageMeasureBacklogDelayMinutes: 60,
+  pageArticleBacklogDelayMinutes: 30,
 };
 
 describe("設定できる数の値", () => {

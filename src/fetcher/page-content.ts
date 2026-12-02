@@ -21,7 +21,7 @@ import { enqueueArticleLanguages } from "../jobs/article-languages";
 import { canStoreArticles } from "../jobs/storage";
 import { enqueueDecideTranslations } from "../jobs/translations";
 import { findImgurPosts, sanitizeHtml } from "../lib/sanitize-html";
-import type { PageContentExtractor, Platform } from "../platform";
+import type { ExtractedPage, PageContentExtractor, Platform } from "../platform";
 import { FIXED_VALUES } from "../platform/config-values";
 import { FetchPageError, type fetchPage } from "./fetch-page";
 import { type GatePriority, GateTicket } from "./host-gate";
@@ -173,6 +173,26 @@ async function extract(
     console.error("could not extract the article page", { ...detail, error });
     return null;
   }
+  return finishExtractedContent(platform, extractor, { page, extracted, ticket, detail });
+}
+
+/**
+ * 抜いた本文をサニタイズし、大きさの上限と下限を確かめ、本文の外の取得（Imgur の投稿のページ、本文の画像）で
+ * 画像を足す・替える（決定の 2、19〜22）。抜けなければ null（理由はログにだけ出す）。記事の一覧のページから作る
+ * フィードの記事を作る仕事も、取ったページから抜いた本文をここに通す（docs/decisions/page-feeds.md の 6）
+ */
+export async function finishExtractedContent(
+  platform: Pick<Platform, "fetch" | "now">,
+  extractor: PageContentExtractor,
+  input: {
+    page: { url: string };
+    extracted: ExtractedPage | null;
+    ticket: GateTicket;
+    /** ログに添える情報 */
+    detail: Record<string, unknown>;
+  },
+): Promise<string | null> {
+  const { page, extracted, ticket, detail } = input;
   if (extracted === null) {
     console.warn("no readable content in the article page", detail);
     return null;

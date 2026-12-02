@@ -1,6 +1,6 @@
 import type { Platform } from "../platform";
 import { FIXED_VALUES } from "../platform/config-values";
-import { type FetchedPage, fetchPage } from "./fetch-page";
+import { type FetchedPage, type FetchPageOptions, fetchPage } from "./fetch-page";
 import { type GateTicket, HostGate } from "./host-gate";
 import { RobotsCache } from "./robots";
 
@@ -27,10 +27,13 @@ export function politeFetchPage(
   platform: Pick<Platform, "fetch" | "now">,
   url: string,
   ticket: GateTicket,
+  options: Pick<FetchPageOptions, "conditional"> = {},
 ): Promise<FetchedPage> {
   const fetchIt = () =>
     fetchPage(url, {
+      ...options,
       fetch: platform.fetch,
+      now: platform.now(),
       isAllowed: async (target) =>
         (await robots.denial(target, { fetch: platform.fetch, now: platform.now() })) ?? true,
     });

@@ -59,6 +59,9 @@ const subscribeRoute = createRoute({
     "フィードの URL か、サイトの URL を受け取る。サイトの URL なら、ページの",
     '<link rel="alternate"> からフィードを見つける。見つけたフィードを実際に取得して、',
     "読めることを確かめてから登録し、記事の取得をキューに積む。",
+    "フィードが見つからなければ、プレビューと同じくそのページを記事の一覧のページとして読み、記事が見つかれば",
+    "一覧のページから作るフィードとして購読する。記事が見つからなければ 422（no_articles）、robots.txt で",
+    "許されていなければ 422（robots_disallowed）、同時に進めるプレビューが多いときは 503（preview_busy）を返す。",
     "同じフィードをすでに購読していれば、それを返す（200）。",
   ].join("\n"),
   request: {
@@ -75,8 +78,9 @@ const subscribeRoute = createRoute({
     },
     400: error("URL が正しくない、取得が許されていない、フォルダかワークスペースがない"),
     422: error(
-      "取得できなかった（fetch_failed）、またはフィードが見つからなかった（feed_not_found）",
+      "取得できなかった（fetch_failed）、記事の一覧のページとして読んでも記事が見つからなかった（no_articles）、robots.txt で許されていない（robots_disallowed）",
     ),
+    503: error("同時に進めるプレビューが多い（preview_busy）。あとで試す"),
   },
 });
 
@@ -311,6 +315,9 @@ export function feedsApi(platform: Platform) {
         );
       } catch (e) {
         if (e instanceof DiscoverError) return c.json(errorBody(e.code, e.message), 422);
+        if (e instanceof PreviewError) {
+          return c.json(errorBody(e.code, e.message), e.code === "preview_busy" ? 503 : 422);
+        }
         if (e instanceof WorkspaceNotFoundError) {
           return c.json(errorBody("workspace_not_found", e.message), 400);
         }

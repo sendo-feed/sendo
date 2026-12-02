@@ -9,6 +9,7 @@ import { runFetchFeed } from "./fetch-feed";
 import { runSendHealthAlert } from "./health-alerts";
 import { runImportFeeds } from "./import-feeds";
 import type { Job } from "./job";
+import { runPageArticles } from "./page-articles";
 import { runJudgeTags, runRejudgeTags } from "./tag-judging";
 import { maintainTranslations, runDecideTranslations, runTranslateArticle } from "./translations";
 
@@ -86,6 +87,10 @@ export async function runJob(platform: Platform, job: Job): Promise<void> {
     }
     case "send-health-alert": {
       await runSendHealthAlert(platform, job);
+      return;
+    }
+    case "fetch-page-articles": {
+      await runPageArticles(platform, job.feedId);
       return;
     }
     case "extract-page": {

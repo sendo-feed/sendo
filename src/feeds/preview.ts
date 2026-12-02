@@ -65,13 +65,7 @@ export async function previewSubscription(
   input: { url: string },
 ): Promise<SubscriptionPreview> {
   const url = toFetchableUrl(input.url);
-  // 取ったページはプレビューが終わるまで手元に残るので、同時に進めるプレビューの数に上限を置く。
-  // 上限を超えた頼みは、取りにいく前に断る（あとで試せる）
-  if (previewsInFlight >= MAX_PREVIEWS_IN_FLIGHT) {
-    throw new PreviewError("preview_busy", "too many previews are in progress; try again later");
-  }
-  previewsInFlight += 1;
-  try {
+  return withPreviewSlot(async () => {
     try {
       const feed = await discoverFeed(url, { fetch: platform.fetch });
       return { kind: "feed", feed: { url: feed.url, title: feed.title } };
@@ -80,6 +74,35 @@ export async function previewSubscription(
       if (error.code !== "feed_not_found") throw new PreviewError("fetch_failed", error.message);
     }
     return { kind: "page", page: await previewListPage(platform, url) };
+  });
+}
+
+/**
+ * 購読の手続きで、ふつうのフィードが見つからなかった URL を、プレビューと同じく記事の一覧のページとして取り直して
+ * 読む（docs/decisions/page-feed-discovery.md の 12）。同時に進めるプレビューの数に、この読み取りも数える
+ * @throws PreviewError 記事が見つからない、取れない、robots.txt で許されていない
+ */
+export function readListPage(
+  platform: Pick<Platform, "fetch" | "now" | "pageFeed">,
+  url: URL,
+): Promise<ListPage> {
+  return withPreviewSlot(() => previewListPage(platform, url));
+}
+
+/** 一覧のページとして読んだ結果 */
+export type ListPage = Extract<SubscriptionPreview, { kind: "page" }>["page"];
+
+/**
+ * 取ったページはプレビューが終わるまで手元に残るので、同時に進めるプレビューの数に上限を置く。
+ * 上限を超えた頼みは、取りにいく前に断る（あとで試せる）
+ */
+async function withPreviewSlot<T>(task: () => Promise<T>): Promise<T> {
+  if (previewsInFlight >= MAX_PREVIEWS_IN_FLIGHT) {
+    throw new PreviewError("preview_busy", "too many previews are in progress; try again later");
+  }
+  previewsInFlight += 1;
+  try {
+    return await task();
   } finally {
     previewsInFlight -= 1;
   }
@@ -99,7 +122,7 @@ let previewsInFlight = 0;
 async function previewListPage(
   platform: Pick<Platform, "fetch" | "now" | "pageFeed">,
   url: URL,
-): Promise<Extract<SubscriptionPreview, { kind: "page" }>["page"]> {
+): Promise<ListPage> {
   let page: Awaited<ReturnType<typeof politeFetchPage>>;
   try {
     page = await politeFetchPage(platform, url.href, new GateTicket("interactive"));

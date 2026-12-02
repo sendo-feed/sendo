@@ -35,6 +35,7 @@ import {
   retryAfterWait,
   STALLED_FETCH_INTERVAL_MS,
 } from "./fetch-interval";
+import { PageFeedFetchError, readPageFeed } from "./fetch-page-feed";
 import { nextFetchInterval } from "./fetch-slots";
 import { canStoreArticles, measureExistingContents, reportStorageFull } from "./storage";
 import { enqueueQueuedJudges } from "./tag-judging";
@@ -76,6 +77,7 @@ export async function runFetchFeed(
     | "discord"
     | "syncUpdates"
     | "push"
+    | "pageFeed"
   >,
   feedId: string,
   jobType?: "fetch-feed" | "fetch-discord",
@@ -100,6 +102,7 @@ export async function runFetchFeed(
   try {
     if (feed.discordCursor !== null)
       return await runFetchDiscord(platform, feed, startedAt, canStore);
+    if (feed.pageKey !== null) return await runFetchPageFeed(platform, feed, startedAt, canStore);
 
     const result = await fetchFeed(feed.url, {
       fetch: platform.fetch,
@@ -277,12 +280,25 @@ export async function runFetchFeed(
       await platform.jobs.enqueue([{ type: "clean-up" }]);
       return { status: "storage-full" };
     }
-    if (!(error instanceof FetchFeedError || error instanceof ParseFeedError)) throw error;
+    if (
+      !(
+        error instanceof FetchFeedError ||
+        error instanceof ParseFeedError ||
+        error instanceof PageFeedFetchError
+      )
+    ) {
+      throw error;
+    }
 
-    const errorCode = error instanceof FetchFeedError ? error.code : "invalid_feed";
+    const errorCode =
+      error instanceof FetchFeedError || error instanceof PageFeedFetchError
+        ? error.code
+        : "invalid_feed";
     // Retry-After は、応答を受けた時刻から数える（docs/decisions/jobs.md の 8）
     const retryAfter =
-      error instanceof FetchFeedError ? retryAfterWait(error.retryAfterMs, minIntervalMs) : 0;
+      error instanceof FetchFeedError || error instanceof PageFeedFetchError
+        ? retryAfterWait(error.retryAfterMs, minIntervalMs)
+        : 0;
     const failedAt = platform.now().getTime();
     const retryAt = failedAt + retryAfter;
     const discordRetryAt =
@@ -313,6 +329,63 @@ export async function runFetchFeed(
     if (retryDiscord) await platform.jobs.enqueue([{ type: "fetch-discord", feedId: feed.id }]);
     return { status: "failed", error: message };
   }
+}
+
+/**
+ * 記事の一覧のページから作るフィードを取得する（docs/decisions/page-feed-discovery.md の 5、7、8、10）。一覧の
+ * ページを読んで待ちの行を入れ（jobs/fetch-page-feed.ts）、ふつうのフィードと同じく取得の記録を書く。条件付き
+ * GET の ETag と Last-Modified は、その回に見えた新しい URL をすべて行に入れられたときだけ進める。記事は、記事の
+ * ページの仕事（jobs/page-articles.ts）が作って受信箱に配る。失敗は PageFeedFetchError で投げ、呼ぶ側が
+ * ふつうのフィードと同じく記録する
+ */
+async function runFetchPageFeed(
+  platform: Parameters<typeof runFetchFeed>[0],
+  feed: Feed,
+  startedAt: Date,
+  canStore: boolean,
+): Promise<FetchFeedOutcome> {
+  const { db } = platform;
+  const minIntervalMs = fetchIntervalMs(platform.configValues);
+  // 保存容量が上限に届いているときは、行を入れない（docs/decisions/page-feeds.md の 1）
+  if (!canStore) {
+    await platform.jobs.enqueue([{ type: "clean-up" }]);
+    return { status: "storage-full" };
+  }
+  const result = await readPageFeed(platform, feed, startedAt);
+  const nextIntervalMs = await nextFetchInterval(db, {
+    feedId: feed.id,
+    now: startedAt,
+    minMs: minIntervalMs,
+    feedCreatedAt: feed.createdAt,
+  });
+  const recorded = await recordFetchSuccess(db, feed.id, {
+    now: startedAt,
+    nextFetchAt: new Date(startedAt.getTime() + nextIntervalMs),
+    fetchIntervalMs: nextIntervalMs,
+    ...(result.status === "fetched" && {
+      // 入れられなかった URL があった回は、次の取得で同じ一覧を読み直せるよう、条件付き GET の記録を進めない
+      ...(result.complete && { etag: result.etag, lastModified: result.lastModified }),
+      title: result.title,
+      siteUrl: result.siteUrl,
+    }),
+  });
+  if (recorded) {
+    await refreshIcon(
+      platform,
+      recorded,
+      { siteUrl: recorded.siteUrl ?? feed.url, feedIconUrl: null },
+      startedAt,
+    );
+  }
+  if (result.status === "not-modified") return { status: "not-modified" };
+  const usage = await readStorageUsage(db);
+  if (
+    usage.bytes >=
+    storageLimitBytes(platform.configValues) * FIXED_VALUES.storageReclaimStartRatio.value
+  ) {
+    await platform.jobs.enqueue([{ type: "clean-up" }]);
+  }
+  return { status: "fetched", inserted: result.inserted };
 }
 
 async function recordFailedAttempt(
