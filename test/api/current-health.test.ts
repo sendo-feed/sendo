@@ -36,13 +36,20 @@ const METRIC_ORDER = [
   "sampling-stall",
 ];
 
-type TargetJson = { target: string; state: string; value: number | null; unit: string | null };
+type TargetJson = {
+  target: string;
+  state: string;
+  value: number | null;
+  unit: string | null;
+  description: string | null;
+};
 type HealthJson = {
   metric: string;
   state: string;
   value: number | null;
   unit: string | null;
   judgedAt: string | null;
+  description: string | null;
   targets: TargetJson[];
 };
 type StatusJson = {
@@ -145,6 +152,7 @@ describe("指標の一覧", () => {
         value: null,
         unit: null,
         judgedAt: null,
+        description: null,
         targets: [],
       });
     }
@@ -178,7 +186,9 @@ describe("指標の一覧", () => {
       value: 3,
       unit: "things",
       judgedAt: body.collectedAt,
-      targets: [{ target: "a", state: "warning", value: 3, unit: "things" }],
+      // 言葉のない指標は、説明の文を null にする
+      description: null,
+      targets: [{ target: "a", state: "warning", value: 3, unit: "things", description: null }],
     });
   });
 
@@ -196,17 +206,26 @@ describe("求めのたびに判定する指標", () => {
     // 今の状態は 15 秒使い回すが、保存容量は求めのたびに読み、判定も求めのたびに行う
     const { platform } = admin();
     await setUsedBytes(LIMIT_BYTES * 0.8);
-    expect((await health(platform))["storage-usage"]).toMatchObject({ state: "ok", value: 80 });
+    expect((await health(platform))["storage-usage"]).toMatchObject({
+      state: "ok",
+      value: 80,
+      description: null,
+    });
     await setUsedBytes(LIMIT_BYTES * 0.8 + 1);
     expect((await health(platform))["storage-usage"]).toMatchObject({
       state: "warning",
       value: 80,
+      // 対象を分けない指標の説明の文は、その状態の影響で作る
+      description:
+        "保存容量が上限に近づいています。検索の索引と、記事の解析の拾い直しとさかのぼりが後回しになっています。",
     });
     await setUsedBytes(LIMIT_BYTES * 0.9);
     expect((await health(platform))["storage-usage"]).toMatchObject({
       state: "critical",
       value: 90,
       unit: "percent",
+      description:
+        "保存容量が上限に近づいています。古い記事の自動の片付けが始まり、検索の索引、自動のタグ付け、記事の解析が止まっています。",
       targets: [],
     });
   });
@@ -231,8 +250,17 @@ describe("求めのたびに判定する指標", () => {
     const row = body.health.find((item) => item.metric === "backlog-delay");
     expect(row).toMatchObject({ state: "critical", unit: "minutes", judgedAt: body.collectedAt });
     expect(row?.value).toBeGreaterThanOrEqual(61);
+    const description =
+      "保存容量の集計が進んでいません。集計が終わるまで、新しい記事と本文の取り込みと、容量の片付けが止まっています。";
+    expect(row?.description).toBe(description);
     expect(row?.targets).toEqual([
-      { target: "storage-measure", state: "critical", value: row?.value, unit: "minutes" },
+      {
+        target: "storage-measure",
+        state: "critical",
+        value: row?.value,
+        unit: "minutes",
+        description,
+      },
     ]);
   });
 
@@ -243,8 +271,15 @@ describe("求めのたびに判定する指標", () => {
     expect(body.backlogs.find((row) => row.name === "storage-measure")?.state).toBe("on_schedule");
     expect(body.health.find((item) => item.metric === "backlog-delay")).toMatchObject({
       state: "ok",
+      description: null,
       targets: [
-        { target: "storage-measure", state: "unknown", value: expect.any(Number), unit: "minutes" },
+        {
+          target: "storage-measure",
+          state: "unknown",
+          value: expect.any(Number),
+          unit: "minutes",
+          description: null,
+        },
       ],
     });
   });
@@ -269,10 +304,18 @@ describe("最後の標本と見張りの判定を返す指標", () => {
       value: 2,
       unit: "requests",
       judgedAt: slot(0).toISOString(),
+      // 対象を分ける指標は、対象の一覧の先頭の説明の文
+      description: "Claude API への要求が失敗しています。翻訳が進んでいません。",
       targets: [
-        { target: "claude-api", state: "critical", value: 2, unit: "requests" },
-        // 要求のなかったサービスは unknown の対象
-        { target: "discord-api", state: "unknown", value: null, unit: null },
+        {
+          target: "claude-api",
+          state: "critical",
+          value: 2,
+          unit: "requests",
+          description: "Claude API への要求が失敗しています。翻訳が進んでいません。",
+        },
+        // 要求のなかったサービスは unknown の対象で、説明の文は null
+        { target: "discord-api", state: "unknown", value: null, unit: null, description: null },
       ],
     });
     await sampler.stop();
@@ -366,6 +409,7 @@ describe("最後の標本と見張りの判定を返す指標", () => {
       value: 10,
       unit: "minutes",
       judgedAt: slot(1).toISOString(),
+      description: null,
       targets: [],
     });
 

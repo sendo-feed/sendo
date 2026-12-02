@@ -1,7 +1,7 @@
 /**
  * 健全性の指標（docs/decisions/system-status.md の 8、12）。指標ごとに、標本で集めた値から、対象ごとの状態と
  * 値を決める。指標を足すときは、判定の処理を HEALTH_METRICS に足すだけで、記録（db/health-events.ts）と記録の
- * API と管理者への知らせに載る。扱うのは、管理者が対処すべき、仕組み全体の指標だけ。合計の数と固定の名前だけ
+ * API と管理者への知らせに載る（同じ PR で、言葉（health-words.ts。決定の 14）も足す）。扱うのは、管理者が対処すべき、仕組み全体の指標だけ。合計の数と固定の名前だけ
  * から決め、誰のものかが分かる中身は使わない。状態は切り捨てる前の値で比べ、記録の値だけを切り捨てる（12）
  */
 import type { BacklogStatus } from "../db/backlogs";
@@ -65,10 +65,15 @@ export interface HealthMetric {
    * （区切りの途中の数では決められない）、見張りが判定する指標は watchdog、ほかは on_request
    */
   currentJudgement: CurrentJudgement;
-  /** 管理者への知らせの title に出す短い呼び名（英語。reader の Recent issues と同じ） */
+  /**
+   * 短い呼び名（英語。決定の 12 の括弧の中）。言葉（health-words.ts）のない指標と対象の知らせの title にだけ使う
+   */
   label: string;
   judge(input: HealthInput): HealthJudgement[];
-  /** 管理者への知らせの本文に出す、いちばん悪かった値の書き方（日本語） */
+  /**
+   * いちばん悪かった値の書き方（決定の 12 の括弧の中）。言葉（health-words.ts）のない指標と対象の知らせの body に
+   * だけ使う。言葉のある指標と対象の値の書き方は、言葉のファイルが持つ
+   */
   describeWorst(value: number): string;
 }
 

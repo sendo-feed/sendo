@@ -570,6 +570,8 @@ describe("健全性の記録の API（docs/decisions/system-status.md の 10）"
         endedAt: null,
         worstValue: 4,
         unit: "items",
+        // 言葉のない指標は、説明の文を null にする
+        description: null,
       },
       expect.objectContaining({
         startedAt: slot(2).toISOString(),
@@ -588,6 +590,86 @@ describe("健全性の記録の API（docs/decisions/system-status.md の 10）"
       expect.objectContaining({ state: "warning", startedAt: slot(0).toISOString() }),
     ]);
     expect(second.nextCursor).toBeNull();
+  });
+
+  it("説明の文は、行の状態（いちばん悪かったもの）の影響で作り、続いている行と終えた行で同じ", async () => {
+    const { platform, clock } = admin();
+    const slot = slots();
+    // 保存容量の割合（上限は beforeEach の 256 MiB）を、標本ごとに変える
+    const limit = 268435456;
+    const setUsage = (ratio: number) =>
+      testDb.exec(
+        `UPDATE storage_usage SET bytes = ${Math.floor(limit * ratio)}, limit_bytes = ${limit} WHERE id = 1`,
+      );
+    const storageEvents = async () =>
+      (
+        (await (await requestApp(platform, "/api/v1/admin/health-events")).json()) as EventsJson
+      ).events.filter((event) => event.metric === "storage-usage");
+    const warning =
+      "保存容量が上限に近づいています。検索の索引と、記事の解析の拾い直しとさかのぼりが後回しになっています。";
+    const critical =
+      "保存容量が上限に近づいています。古い記事の自動の片付けが始まり、検索の索引、自動のタグ付け、記事の解析が止まっています。";
+    try {
+      await setUsage(0.85);
+      await sample(platform, clock, slot(0));
+      expect(await storageEvents()).toEqual([
+        expect.objectContaining({ state: "warning", endedAt: null, description: warning }),
+      ]);
+
+      // critical に上がってから warning に下がった：行の状態は critical のままで、critical の影響
+      await setUsage(0.92);
+      await sample(platform, clock, slot(1));
+      await setUsage(0.85);
+      await sample(platform, clock, slot(2));
+      expect(await storageEvents()).toEqual([
+        expect.objectContaining({
+          state: "critical",
+          lastState: "warning",
+          endedAt: null,
+          description: critical,
+        }),
+      ]);
+
+      // 終えた行も同じ文
+      await setUsage(0.1);
+      await sample(platform, clock, slot(3));
+      expect(await storageEvents()).toEqual([
+        expect.objectContaining({
+          state: "critical",
+          endedAt: slot(3).toISOString(),
+          description: critical,
+        }),
+      ]);
+    } finally {
+      await setUsage(0);
+    }
+  });
+
+  it("言葉のない対象と、外した指標の古い記録の説明の文は null", async () => {
+    const { platform } = admin();
+    for (const [metric, target] of [
+      ["backlog-delay", "removed-backlog"],
+      ["removed-metric", ""],
+    ]) {
+      await testDb
+        .prepare(
+          `INSERT INTO health_events (id, metric, target, state, last_state, started_at, last_bad_at,
+            ended_at, worst_value, unit, critical_streak)
+          VALUES (?, ?, ?, 'critical', 'critical', 0, 0, NULL, 5, 'minutes', 1)`,
+        )
+        .bind(crypto.randomUUID(), metric, target)
+        .run();
+    }
+    const body = (await (
+      await requestApp(platform, "/api/v1/admin/health-events")
+    ).json()) as EventsJson;
+    expect(body.events.map((event) => [event.metric, event.description])).toEqual(
+      expect.arrayContaining([
+        ["backlog-delay", null],
+        ["removed-metric", null],
+      ]),
+    );
+    expect(body.events).toHaveLength(2);
   });
 
   it("既定で 20 件を返し、1 ページに上限まで頼める。正しくない引数は 400", async () => {

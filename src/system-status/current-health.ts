@@ -5,6 +5,7 @@
  * メモリに置いた結果を返す。判定の処理は記録（db/health-events.ts）と同じものを使い、別に決め直さない
  */
 import { HEALTH_METRICS, type HealthJudgement, type HealthMetric } from "./health";
+import { describeHealth } from "./health-words";
 
 /** 判定したときにプロセスのメモリに置いた、指標ごとの最後の判定 */
 interface RememberedJudgements {
@@ -46,6 +47,8 @@ export interface CurrentHealthTarget {
   state: HealthJudgement["state"];
   value: number | null;
   unit: string | null;
+  /** 説明の文（言葉のファイルから作る。warning と critical の対象だけ。ほかと、言葉のない対象は null） */
+  description: string | null;
 }
 
 /** 指標ごとの今の判定 */
@@ -56,6 +59,11 @@ export interface CurrentHealth {
   unit: string | null;
   /** 判定した時刻。まだ判定していなければ null */
   judgedAt: Date | null;
+  /**
+   * 説明の文（決定の 6）。対象を分ける指標は、対象の一覧の先頭（いちばん悪い対象）の説明の文と同じ。対象を
+   * 分けない指標は、warning と critical のときだけ言葉のファイルから作り、ほかと、言葉のない指標は null
+   */
+  description: string | null;
   /** ok でない対象（悪い順、値の大きい順、名前の順）。対象を分けない指標は空 */
   targets: CurrentHealthTarget[];
 }
@@ -82,7 +90,15 @@ export function summarizeJudgements(
   judgedAt: Date | null,
 ): CurrentHealth {
   if (judgements.length === 0) {
-    return { metric, state: "ok", value: null, unit: null, judgedAt, targets: [] };
+    return {
+      metric,
+      state: "ok",
+      value: null,
+      unit: null,
+      judgedAt,
+      description: null,
+      targets: [],
+    };
   }
   const known = judgements.filter((judgement) => judgement.state !== "unknown");
   const state: HealthJudgement["state"] =
@@ -98,14 +114,24 @@ export function summarizeJudgements(
     );
   const targets = judgements
     .filter((judgement) => judgement.target !== "" && judgement.state !== "ok")
-    .map(({ target, state, value, unit }) => ({ target, state, value, unit }))
+    .map(({ target, state, value, unit }) => ({
+      target,
+      state,
+      value,
+      unit,
+      description: describeHealth(metric, target, state),
+    }))
     .sort(
       (a, b) =>
         SEVERITY[b.state] - SEVERITY[a.state] ||
         compareValue(b.value, a.value) ||
         (a.target < b.target ? -1 : a.target > b.target ? 1 : 0),
     );
-  return { metric, state, value: top.value, unit: top.unit, judgedAt, targets };
+  // 対象を分ける指標は対象の一覧の先頭の文。一覧が空なら（対象を分けない指標か、すべての対象が ok）、
+  // 指標としてまとめた状態で作る（対象を分ける指標で ok なら null）
+  const first = targets[0];
+  const description = first === undefined ? describeHealth(metric, "", state) : first.description;
+  return { metric, state, value: top.value, unit: top.unit, judgedAt, description, targets };
 }
 
 /**
@@ -132,6 +158,7 @@ export function currentHealth(
         value: null,
         unit: null,
         judgedAt: null,
+        description: null,
         targets: [],
       };
     }
