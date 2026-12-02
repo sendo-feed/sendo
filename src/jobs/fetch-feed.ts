@@ -428,8 +428,9 @@ async function runFetchPageFeed(
  * サイトマップの方式のフィードを取得する（docs/decisions/page-feed-sitemaps.md の 4〜7、12）。サイトマップを読んで
  * 待ちの行と見た記録を入れ（jobs/fetch-sitemap-feed.ts）、ふつうのフィードと同じく取得の記録を書く。基準を作った回は、
  * 取得の記録と同じ文で基準の印を書く。間隔は一覧のページのフィードと同じく決め、1 回に入れる数の上限で入れなかった
- * 候補が残った回は、次の取得を下限の間隔にする。条件付き GET は使わない。失敗は PageFeedFetchError で投げ、呼ぶ側が
- * ふつうのフィードと同じく記録する
+ * 候補が残った回は、次の取得を下限の間隔にする。条件付き GET の記録（決定の 8）も、その回の処理をすべて書き終えた
+ * あとで、取得の記録と同じ文で書く。覚えたファイルがすべて 304 の回は、取得の成功だけを記録し、保留の回数と受け
+ * 入れている途中の印を変えない。失敗は PageFeedFetchError で投げ、呼ぶ側がふつうのフィードと同じく記録する
  */
 async function runFetchSitemapFeed(
   platform: Parameters<typeof runFetchFeed>[0],
@@ -444,22 +445,25 @@ async function runFetchSitemapFeed(
     await platform.jobs.enqueue([{ type: "clean-up" }]);
     return { status: "storage-full" };
   }
-  const nextIntervalMs = result.leftover
-    ? minIntervalMs
-    : await nextFetchInterval(db, {
-        feedId: feed.id,
-        now: startedAt,
-        minMs: minIntervalMs,
-        feedCreatedAt: feed.createdAt,
-        pageFeed: true,
-      });
+  const nextIntervalMs =
+    result.status === "fetched" && result.leftover
+      ? minIntervalMs
+      : await nextFetchInterval(db, {
+          feedId: feed.id,
+          now: startedAt,
+          minMs: minIntervalMs,
+          feedCreatedAt: feed.createdAt,
+          pageFeed: true,
+        });
   const recorded = await recordFetchSuccess(db, feed.id, {
     now: startedAt,
     nextFetchAt: new Date(startedAt.getTime() + nextIntervalMs),
     fetchIntervalMs: nextIntervalMs,
     // 保留にならなかった成功の回なので、保留の回数を 0 に戻し、受け入れている途中の印を消す（決定の 7）。受け入れる
-    // 回は、新しい記事の候補をすべて見た記録に書けたときだけここに来る
-    sitemap: { baseline: result.baseline },
+    // 回は、新しい記事の候補をすべて見た記録に書けたときだけここに来る。全部 304 の回は、何も変えない（決定の 8）
+    ...(result.status === "fetched" && {
+      sitemap: { baseline: result.baseline, validators: result.validators },
+    }),
   });
   if (recorded) {
     await refreshIcon(
@@ -469,6 +473,7 @@ async function runFetchSitemapFeed(
       startedAt,
     );
   }
+  if (result.status === "not-modified") return { status: "not-modified" };
   const usage = await readStorageUsage(db);
   if (
     usage.bytes >=

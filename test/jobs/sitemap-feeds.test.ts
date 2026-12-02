@@ -140,15 +140,22 @@ function createWorld(options: { push?: boolean; pageFeed?: PageFeedReader } = {}
     /** robots.txt の Sitemap: の行。空なら /sitemap.xml を読む */
     sitemaps: [] as string[],
   };
-  /** パスごとの応答（サイトマップのファイル、記事のページ、フィード） */
-  const files = new Map<string, () => Response | Promise<Response>>();
+  /** パスごとの応答（サイトマップのファイル、記事のページ、フィード）。受け取るのは要求のヘッダー */
+  const files = new Map<string, (headers: Headers) => Response | Promise<Response>>();
   const service = createPushService();
   /** 取りにいったパス */
   const fetched: string[] = [];
+  /** 取りにいったパスと、条件付きの要求（If-None-Match か If-Modified-Since を送った）だったか */
+  const requests: { path: string; conditional: boolean }[] = [];
   const fake = fakeFetch(async (url, init) => {
     if (service.has(url)) return service.receive(url, init);
     if (url.hostname !== host) return new Response("not found", { status: 404 });
     fetched.push(url.pathname);
+    const headers = new Headers(init?.headers);
+    requests.push({
+      path: url.pathname,
+      conditional: headers.has("if-none-match") || headers.has("if-modified-since"),
+    });
     if (url.pathname === "/robots.txt") {
       return new Response(
         `User-agent: *\nAllow: /\n${site.sitemaps.map((line) => `Sitemap: ${line}\n`).join("")}`,
@@ -160,7 +167,7 @@ function createWorld(options: { push?: boolean; pageFeed?: PageFeedReader } = {}
       );
     }
     const file = files.get(url.pathname);
-    return file ? file() : new Response("not found", { status: 404 });
+    return file ? file(headers) : new Response("not found", { status: 404 });
   });
   const jobs = createSqliteJobQueue(db, { now });
   const { platform } = createTestPlatform({
@@ -185,6 +192,7 @@ function createWorld(options: { push?: boolean; pageFeed?: PageFeedReader } = {}
     site,
     files,
     fetched,
+    requests,
     host,
     origin,
     listUrl: `${origin}/news`,
@@ -205,6 +213,17 @@ function createWorld(options: { push?: boolean; pageFeed?: PageFeedReader } = {}
     index(path: string, children: readonly string[]) {
       const body = sitemapIndex(children);
       files.set(path, () => xml(body));
+    },
+    /**
+     * path にサイトマップ（urlset）を、中身から決まる ETag と Last-Modified を付けて置く。送られた If-None-Match が
+     * 今の ETag と同じなら 304 を返す
+     */
+    cachedUrlset(path: string, list: readonly Entry[]) {
+      files.set(path, cached(urlset(list)));
+    },
+    /** path にサイトマップの目次を、cachedUrlset と同じく ETag と Last-Modified を付けて置く */
+    cachedIndex(path: string, children: readonly string[]) {
+      files.set(path, cached(sitemapIndex(children)));
     },
     /** 記事のページを置く */
     article(url: string, page: string | (() => Response)) {
@@ -230,6 +249,27 @@ function createWorld(options: { push?: boolean; pageFeed?: PageFeedReader } = {}
 
 type World = ReturnType<typeof createWorld>;
 
+/** 中身から決まる ETag（FNV-1a） */
+function etagOf(body: string) {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < body.length; i++) {
+    hash = Math.imul(hash ^ body.charCodeAt(i), 0x01000193) >>> 0;
+  }
+  return `"${hash.toString(16)}"`;
+}
+
+/** ETag と Last-Modified を付けて body を返し、If-None-Match が同じなら 304 を返す応答 */
+function cached(body: string) {
+  const etag = etagOf(body);
+  const lastModified = "Tue, 01 Dec 2026 00:00:00 GMT";
+  return (headers: Headers) =>
+    headers.get("if-none-match") === etag
+      ? new Response(null, { status: 304, headers: { etag } })
+      : new Response(body, {
+          headers: { "content-type": "application/xml", etag, "last-modified": lastModified },
+        });
+}
+
 /** origin の下の、パスの先頭が prefix の URL を count 件（番号は from から） */
 const urls = (origin: string, prefix: string, count: number, from = 1) =>
   Array.from({ length: count }, (_, i) => `${origin}${prefix}post-${from + i}`);
@@ -242,6 +282,8 @@ async function subscribed(world: World, token: string, prefixes: unknown = ["/in
   expect(res.status).toBe(201);
   const { feed } = (await res.json()) as { feed: { id: string } };
   await dropJobs();
+  // 購読の確かめ（プレビュー）が読んだファイルは数えない
+  world.requests.length = 0;
   return feed.id;
 }
 
@@ -1131,10 +1173,10 @@ describe("時間の上限（docs/decisions/page-feed-sitemaps.md の 4）", () =
     // 子のファイルは、取るのにそれぞれ 40 秒かかる（platform.now で数える）
     for (let i = 1; i <= 4; i++) {
       const body = world.files.get(`/child-${i}.xml`);
-      world.files.set(`/child-${i}.xml`, () => {
+      world.files.set(`/child-${i}.xml`, (headers) => {
         world.advance(40 * SECOND);
         if (!body) throw new Error("no file");
-        return body();
+        return body(headers);
       });
     }
 
@@ -2153,5 +2195,513 @@ describe("取得の仕事はフィードごとに同時に 1 本（docs/decision
         { slot: null, attempts: 0 },
       ]);
     }
+  });
+});
+
+type Validator = { url: string; etag: string | null; lastModified: string | null };
+
+/** 条件付き GET の記録（docs/decisions/page-feed-sitemaps.md の 8） */
+async function validatorsOf(feedId: string) {
+  const row = await testDb
+    .prepare("SELECT sitemap_validators AS v FROM feeds WHERE id = ?")
+    .bind(feedId)
+    .first<{ v: string | null }>();
+  return row?.v == null ? null : (JSON.parse(row.v) as Validator[]);
+}
+
+/** 取りにいったサイトマップのファイル（.xml）と、条件付きだったか。返したあとで空にする */
+function takeRequests(world: World) {
+  const taken = world.requests.filter((request) => request.path.endsWith(".xml"));
+  world.requests.length = 0;
+  return taken;
+}
+
+const conditional = (...paths: string[]) => paths.map((path) => ({ path, conditional: true }));
+const unconditional = (...paths: string[]) => paths.map((path) => ({ path, conditional: false }));
+
+/** Rust でサイトマップを読んだ回数を数える読み手 */
+function countingReader() {
+  const counter = { reads: 0 };
+  const reader: PageFeedReader = {
+    ...pageFeed,
+    readSitemap(input) {
+      counter.reads += 1;
+      return pageFeed.readSitemap(input);
+    },
+  };
+  return { counter, reader };
+}
+
+/**
+ * robots.txt が挙げる 3 つのファイル（/a.xml、/b.xml、/c.xml。ETag と Last-Modified を付ける）に、区切りに合う
+ * URL を置き、購読して基準を作ったフィード
+ */
+async function threeFileFeed(world: World, counts = { a: 3, b: 3, c: 3 }) {
+  const lists = {
+    a: urls(world.origin, "/inside/", counts.a, 1),
+    b: urls(world.origin, "/inside/", counts.b, 10_001),
+    c: urls(world.origin, "/inside/", counts.c, 20_001),
+  };
+  world.site.sitemaps = ["a", "b", "c"].map((name) => `${world.origin}/${name}.xml`);
+  world.cachedUrlset("/a.xml", entries(lists.a));
+  world.cachedUrlset("/b.xml", entries(lists.b));
+  world.cachedUrlset("/c.xml", entries(lists.c));
+  const user = await createUser();
+  const feedId = await subscribed(world, user.token);
+  await fetchOnce(world, feedId);
+  expect((await feedRow(feedId)).sitemap_baseline_at).not.toBeNull();
+  expect(takeRequests(world)).toEqual(unconditional("/a.xml", "/b.xml", "/c.xml"));
+  return { user, feedId, lists };
+}
+
+describe("条件付き GET（docs/decisions/page-feed-sitemaps.md の 8）", () => {
+  it("基準を作った回に、読んだファイルの URL と ETag・Last-Modified を記録する。次の回に 3 つのファイルがすべて 304 なら、中身を読まず、待ちの行も見た記録も変えずに成功にする", async () => {
+    const { counter, reader } = countingReader();
+    const world = createWorld({ pageFeed: reader });
+    const { feedId, lists } = await threeFileFeed(world);
+    const all = [...lists.a, ...lists.b, ...lists.c];
+    const recorded = await validatorsOf(feedId);
+    expect(recorded).toEqual(
+      ["a", "b", "c"].map((name) => ({
+        url: `${world.origin}/${name}.xml`,
+        etag: expect.stringMatching(/^".+"$/),
+        lastModified: "Tue, 01 Dec 2026 00:00:00 GMT",
+      })),
+    );
+    const reads = counter.reads;
+
+    await fetchOnce(world, feedId);
+
+    expect(takeRequests(world)).toEqual(conditional("/a.xml", "/b.xml", "/c.xml"));
+    expect(counter.reads).toBe(reads);
+    expect(await seenGuids(feedId)).toEqual(guidsOf(all));
+    expect(await queueRows(feedId)).toEqual([]);
+    expect(await feedRow(feedId)).toMatchObject({
+      last_error_code: null,
+      last_successful_fetch_at: world.now().getTime(),
+    });
+    expect(await validatorsOf(feedId)).toEqual(recorded);
+  });
+
+  it("3 つのうち 1 つだけ中身が返ると、そこで止め、3 つすべてを条件なしで読み直してから新しい URL を入れ、記録を書き換える。次の回はまた 304 で済む", async () => {
+    const world = createWorld();
+    const { feedId, lists } = await threeFileFeed(world);
+    const before = await validatorsOf(feedId);
+    const [fresh] = urls(world.origin, "/inside/", 1, 50_000);
+    if (fresh === undefined) throw new Error("no url");
+    world.cachedUrlset("/b.xml", entries([fresh, ...lists.b]));
+
+    await fetchOnce(world, feedId);
+
+    expect(takeRequests(world)).toEqual([
+      ...conditional("/a.xml", "/b.xml"),
+      ...unconditional("/a.xml", "/b.xml", "/c.xml"),
+    ]);
+    expect((await queueRows(feedId)).map((row) => row.url)).toEqual([fresh]);
+    const after = await validatorsOf(feedId);
+    expect(after?.map((file) => file.url)).toEqual(before?.map((file) => file.url));
+    expect(after?.[0]).toEqual(before?.[0]);
+    expect(after?.[1]?.etag).not.toBe(before?.[1]?.etag);
+    expect(after?.[2]).toEqual(before?.[2]);
+
+    await fetchOnce(world, feedId);
+
+    expect(takeRequests(world)).toEqual(conditional("/a.xml", "/b.xml", "/c.xml"));
+    expect((await queueRows(feedId)).map((row) => row.url)).toEqual([fresh]);
+  });
+
+  it("読み直すときの条件なしの要求に 304 が返ったら、読めなかったもの（sitemap_unreadable）にし、何も変えない。記録も前のまま", async () => {
+    const world = createWorld();
+    const { feedId, lists } = await threeFileFeed(world);
+    const before = await validatorsOf(feedId);
+    const seen = await seenGuids(feedId);
+    const [fresh] = urls(world.origin, "/inside/", 1, 50_000);
+    if (fresh === undefined) throw new Error("no url");
+    world.cachedUrlset("/b.xml", entries([fresh, ...lists.b]));
+    // 条件を送らなくても 304 を返す
+    world.files.set("/c.xml", () => new Response(null, { status: 304 }));
+
+    await fetchOnce(world, feedId);
+
+    expect(takeRequests(world)).toEqual([
+      ...conditional("/a.xml", "/b.xml"),
+      ...unconditional("/a.xml", "/b.xml", "/c.xml"),
+    ]);
+    expect((await feedRow(feedId)).last_error_code).toBe("sitemap_unreadable");
+    expect(await queueRows(feedId)).toEqual([]);
+    expect(await seenGuids(feedId)).toEqual(seen);
+    expect(await validatorsOf(feedId)).toEqual(before);
+  });
+
+  it("覚えたファイルが取れない（503）回は、読み直して、そこでも取れなければ今の理由のコードの失敗にし、記録を変えない", async () => {
+    const world = createWorld();
+    const { feedId } = await threeFileFeed(world);
+    const before = await validatorsOf(feedId);
+    world.files.set("/a.xml", () => new Response("busy", { status: 503 }));
+
+    await fetchOnce(world, feedId);
+
+    expect(takeRequests(world)).toEqual([...conditional("/a.xml"), ...unconditional("/a.xml")]);
+    expect((await feedRow(feedId)).last_error_code).toBe("http_status");
+    expect(await validatorsOf(feedId)).toEqual(before);
+  });
+
+  it("1 回の上限で次の回に回した URL がある回は記録を書かず、次の回は中身を読んで残りを入れ、そこで記録を書く", async () => {
+    const world = createWorld();
+    const { feedId, lists } = await threeFileFeed(world, { a: 100, b: 0, c: 0 });
+    const before = await validatorsOf(feedId);
+    // 新しい候補が 60 件（上限 50 を超え、合う URL 160 件の半分未満）
+    const fresh = urls(world.origin, "/inside/", 60, 50_000);
+    world.cachedUrlset("/b.xml", entries(fresh));
+
+    await fetchOnce(world, feedId);
+
+    expect(await queueRows(feedId)).toHaveLength(50);
+    expect(await validatorsOf(feedId)).toEqual(before);
+    takeRequests(world);
+
+    await fetchOnce(world, feedId);
+
+    expect(takeRequests(world)).toEqual([
+      ...conditional("/a.xml", "/b.xml"),
+      ...unconditional("/a.xml", "/b.xml", "/c.xml"),
+    ]);
+    expect(await queueRows(feedId)).toHaveLength(60);
+    expect(await seenCount(feedId)).toBe(lists.a.length + 60);
+    expect(await validatorsOf(feedId)).not.toEqual(before);
+
+    await fetchOnce(world, feedId);
+
+    expect(takeRequests(world)).toEqual(conditional("/a.xml", "/b.xml", "/c.xml"));
+  });
+
+  it("page_layout_changed で保留した回は記録を書かず、次の回は中身を読む。全部 304 の回は保留の回数を変えない。受け入れた回に記録を書く", async () => {
+    const world = createWorld();
+    const { feedId } = await threeFileFeed(world, { a: 100, b: 0, c: 0 });
+    const before = await validatorsOf(feedId);
+    const emptyB = world.files.get("/b.xml");
+    // 新しい URL が 200 件（合う URL 300 件の半分以上）
+    const fresh = urls(world.origin, "/inside/", 200, 50_000);
+    world.cachedUrlset("/b.xml", entries(fresh));
+    const surgedB = world.files.get("/b.xml");
+
+    await fetchOnce(world, feedId);
+
+    expect(await holdState(feedId)).toEqual({
+      code: "page_layout_changed",
+      holds: 1,
+      accepting: null,
+    });
+    expect(await validatorsOf(feedId)).toEqual(before);
+    takeRequests(world);
+
+    // サイトマップが前回最後まで読めたときに戻った。すべて 304 で、保留の回数を変えない
+    if (emptyB) world.files.set("/b.xml", emptyB);
+    await fetchOnce(world, feedId);
+
+    expect(takeRequests(world)).toEqual(conditional("/a.xml", "/b.xml", "/c.xml"));
+    expect(await holdState(feedId)).toEqual({ code: null, holds: 1, accepting: null });
+    expect(await queueRows(feedId)).toEqual([]);
+
+    // また大きく増えた。中身を読み、2 回目の保留にする
+    if (surgedB) world.files.set("/b.xml", surgedB);
+    await fetchOnce(world, feedId);
+
+    expect(takeRequests(world)).toEqual([
+      ...conditional("/a.xml", "/b.xml"),
+      ...unconditional("/a.xml", "/b.xml", "/c.xml"),
+    ]);
+    expect(await holdState(feedId)).toEqual({
+      code: "page_layout_changed",
+      holds: 2,
+      accepting: null,
+    });
+    expect(await validatorsOf(feedId)).toEqual(before);
+
+    // 3 回目は受け入れ、記録を書く。その次は 304 で済む
+    await fetchOnce(world, feedId);
+
+    expect(await holdState(feedId)).toEqual({ code: null, holds: 0, accepting: null });
+    expect(await queueRows(feedId)).toEqual([]);
+    expect(await validatorsOf(feedId)).not.toEqual(before);
+    takeRequests(world);
+
+    await fetchOnce(world, feedId);
+
+    expect(takeRequests(world)).toEqual(conditional("/a.xml", "/b.xml", "/c.xml"));
+    expect(await holdState(feedId)).toEqual({ code: null, holds: 0, accepting: null });
+  });
+
+  it("基準の印がないフィードは、条件付きで要求しない（購読して最初の取得と、基準を作る途中で落ちたあとの取得）", async () => {
+    const world = createWorld();
+    world.site.sitemaps = [`${world.origin}/a.xml`];
+    world.cachedUrlset("/a.xml", entries(urls(world.origin, "/inside/", 3)));
+    const user = await createUser();
+    const feedId = await subscribed(world, user.token);
+    // 基準を作る回の、取得の記録を書く直前で落とす
+    world.before(/update "feeds" set "last_fetched_at"/, async () => {
+      throw new Error("落ちた");
+    });
+
+    await expect(fetchOnce(world, feedId)).rejects.toThrow();
+    expect(takeRequests(world)).toEqual(unconditional("/a.xml"));
+    expect(await feedRow(feedId)).toMatchObject({ sitemap_baseline_at: null });
+    expect(await validatorsOf(feedId)).toBeNull();
+
+    await fetchOnce(world, feedId);
+
+    expect(takeRequests(world)).toEqual(unconditional("/a.xml"));
+    expect((await feedRow(feedId)).sitemap_baseline_at).toBe(world.now().getTime());
+    expect(await validatorsOf(feedId)).toHaveLength(1);
+  });
+
+  it("ETag も Last-Modified もないファイルがあれば記録を消し、次の回は条件なしで読む", async () => {
+    const world = createWorld();
+    const { feedId, lists } = await threeFileFeed(world);
+    // /c.xml が検証子を返さなくなった（中身も変わった）
+    const [fresh] = urls(world.origin, "/inside/", 1, 50_000);
+    if (fresh === undefined) throw new Error("no url");
+    world.urlset("/c.xml", entries([fresh, ...lists.c]));
+
+    await fetchOnce(world, feedId);
+
+    expect((await queueRows(feedId)).map((row) => row.url)).toEqual([fresh]);
+    expect(await validatorsOf(feedId)).toBeNull();
+    takeRequests(world);
+
+    await fetchOnce(world, feedId);
+
+    expect(takeRequests(world)).toEqual(unconditional("/a.xml", "/b.xml", "/c.xml"));
+  });
+
+  it("待ちの行を入れたあと、記録を書く前に落ちたら、次の取得はファイルを読み直し、待ちの行を重ねずに記録を書く", async () => {
+    const world = createWorld();
+    const { feedId, lists } = await threeFileFeed(world);
+    const before = await validatorsOf(feedId);
+    const [fresh] = urls(world.origin, "/inside/", 1, 50_000);
+    if (fresh === undefined) throw new Error("no url");
+    world.cachedUrlset("/b.xml", entries([fresh, ...lists.b]));
+    world.before(/update "feeds" set "last_fetched_at"/, async () => {
+      throw new Error("落ちた");
+    });
+
+    await expect(fetchOnce(world, feedId)).rejects.toThrow();
+    expect((await queueRows(feedId)).map((row) => row.url)).toEqual([fresh]);
+    expect(await validatorsOf(feedId)).toEqual(before);
+    takeRequests(world);
+
+    await fetchOnce(world, feedId);
+
+    expect(takeRequests(world)).toEqual([
+      ...conditional("/a.xml", "/b.xml"),
+      ...unconditional("/a.xml", "/b.xml", "/c.xml"),
+    ]);
+    expect((await queueRows(feedId)).map((row) => row.url)).toEqual([fresh]);
+    expect(await feedRow(feedId)).toMatchObject({ last_error_code: null });
+    expect(await validatorsOf(feedId)).not.toEqual(before);
+
+    await fetchOnce(world, feedId);
+
+    expect(takeRequests(world)).toEqual(conditional("/a.xml", "/b.xml", "/c.xml"));
+  });
+
+  it("目次のあるサイトでは、目次と子を記録し、すべて 304 なら中身を読まない。子が変わったら目次から読み直す", async () => {
+    const world = createWorld();
+    const first = urls(world.origin, "/inside/", 2, 1);
+    const second = urls(world.origin, "/inside/", 2, 100);
+    world.cachedIndex("/sitemap.xml", [`${world.origin}/s1.xml`, `${world.origin}/s2.xml`]);
+    world.cachedUrlset("/s1.xml", entries(first));
+    world.cachedUrlset("/s2.xml", entries(second));
+    const user = await createUser();
+    const feedId = await subscribed(world, user.token);
+    await fetchOnce(world, feedId);
+    expect(takeRequests(world)).toEqual(unconditional("/sitemap.xml", "/s1.xml", "/s2.xml"));
+    expect((await validatorsOf(feedId))?.map((file) => new URL(file.url).pathname)).toEqual([
+      "/sitemap.xml",
+      "/s1.xml",
+      "/s2.xml",
+    ]);
+
+    await fetchOnce(world, feedId);
+
+    expect(takeRequests(world)).toEqual(conditional("/sitemap.xml", "/s1.xml", "/s2.xml"));
+    expect(await queueRows(feedId)).toEqual([]);
+
+    const [fresh] = urls(world.origin, "/inside/", 1, 50_000);
+    if (fresh === undefined) throw new Error("no url");
+    world.cachedUrlset("/s2.xml", entries([fresh, ...second]));
+    await fetchOnce(world, feedId);
+
+    expect(takeRequests(world)).toEqual([
+      ...conditional("/sitemap.xml", "/s1.xml", "/s2.xml"),
+      ...unconditional("/sitemap.xml", "/s1.xml", "/s2.xml"),
+    ]);
+    expect((await queueRows(feedId)).map((row) => row.url)).toEqual([fresh]);
+  });
+
+  it("2 分の上限は、条件付きで要求した時間と読み直した時間の合計で数える", async () => {
+    const world = createWorld();
+    const { feedId, lists } = await threeFileFeed(world);
+    const before = await validatorsOf(feedId);
+    const [fresh] = urls(world.origin, "/inside/", 1, 50_000);
+    if (fresh === undefined) throw new Error("no url");
+    world.cachedUrlset("/b.xml", entries([fresh, ...lists.b]));
+    // どのファイルも、取るのに 30 秒かかる。条件付きの 2 つ（60 秒）と、読み直しの 3 つ（90 秒）で 2 分を超える
+    for (const path of ["/a.xml", "/b.xml", "/c.xml"]) {
+      const file = world.files.get(path);
+      world.files.set(path, (headers) => {
+        world.advance(30 * SECOND);
+        if (!file) throw new Error("no file");
+        return file(headers);
+      });
+    }
+
+    await fetchOnce(world, feedId);
+
+    expect(takeRequests(world)).toEqual([
+      ...conditional("/a.xml", "/b.xml"),
+      ...unconditional("/a.xml", "/b.xml"),
+    ]);
+    expect((await feedRow(feedId)).last_error_code).toBe("timeout");
+    expect(await queueRows(feedId)).toEqual([]);
+    expect(await validatorsOf(feedId)).toEqual(before);
+  });
+
+  it("保存容量で新しい URL を待ちの行に入れられなかった回は記録を書かず、空いた次の回は中身を読み直して入れる", async () => {
+    const world = createWorld();
+    const { feedId, lists } = await threeFileFeed(world);
+    const before = await validatorsOf(feedId);
+    const [fresh] = urls(world.origin, "/inside/", 1, 50_000);
+    if (fresh === undefined) throw new Error("no url");
+    world.cachedUrlset("/b.xml", entries([fresh, ...lists.b]));
+    // 取りにいく前の確かめ（使用量が上限に届いていない）は通るが、待ちの行 1 行は入らない
+    setStorageLimitBytes(world.platform, (await usedBytes()) + 100);
+
+    await fetchOnce(world, feedId);
+
+    expect(takeRequests(world)).toEqual([
+      ...conditional("/a.xml", "/b.xml"),
+      ...unconditional("/a.xml", "/b.xml", "/c.xml"),
+    ]);
+    expect(await queueRows(feedId)).toEqual([]);
+    expect(await seenGuids(feedId)).toEqual(guidsOf([...lists.a, ...lists.b, ...lists.c]));
+    expect(await validatorsOf(feedId)).toEqual(before);
+
+    world.platform.configValues = {
+      ...world.platform.configValues,
+      storageLimitMib: defaultConfigValues().storageLimitMib,
+    };
+    await fetchOnce(world, feedId);
+
+    expect(takeRequests(world)).toEqual([
+      ...conditional("/a.xml", "/b.xml"),
+      ...unconditional("/a.xml", "/b.xml", "/c.xml"),
+    ]);
+    expect((await queueRows(feedId)).map((row) => row.url)).toEqual([fresh]);
+    expect(await validatorsOf(feedId)).not.toEqual(before);
+  });
+
+  it("取得の記録を書く直前に、片付けが基準の印と記録を消したら、その取得は記録を書かない", async () => {
+    const world = createWorld();
+    const { user, feedId, lists } = await threeFileFeed(world);
+    const [fresh] = urls(world.origin, "/inside/", 1, 50_000);
+    if (fresh === undefined) throw new Error("no url");
+    world.cachedUrlset("/b.xml", entries([fresh, ...lists.b]));
+    await unsubscribed(world, user.token, feedId);
+    world.advance(30 * DAY);
+    let cleared: { baseline: number | null; validators: string | null } | null = null;
+    world.before(/update "feeds" set "last_fetched_at"/, async () => {
+      await cleanUp(world);
+      cleared = await testDb
+        .prepare(
+          "SELECT sitemap_baseline_at AS baseline, sitemap_validators AS validators FROM feeds WHERE id = ?",
+        )
+        .bind(feedId)
+        .first();
+    });
+
+    await fetchOnce(world, feedId, 0);
+
+    expect(cleared).toEqual({ baseline: null, validators: null });
+    expect(await feedRow(feedId)).toMatchObject({
+      sitemap_baseline_at: null,
+      last_error_code: null,
+      last_successful_fetch_at: world.now().getTime(),
+    });
+    expect(await validatorsOf(feedId)).toBeNull();
+  });
+
+  it("空の ETag と Last-Modified は値のないものとして扱い、両方とも空のファイルがあれば記録を消して、次の回は条件なしで読む", async () => {
+    const world = createWorld();
+    const lists = {
+      a: urls(world.origin, "/inside/", 2, 1),
+      c: urls(world.origin, "/inside/", 2, 100),
+    };
+    world.site.sitemaps = [`${world.origin}/a.xml`, `${world.origin}/c.xml`];
+    const lastModified = "Tue, 01 Dec 2026 00:00:00 GMT";
+    const serve = (body: string, headers: Record<string, string>) => () =>
+      new Response(body, { headers: { "content-type": "application/xml", ...headers } });
+    // ETag だけが空なら、Last-Modified で記録する
+    world.files.set(
+      "/a.xml",
+      serve(urlset(entries(lists.a)), { etag: "", "last-modified": lastModified }),
+    );
+    world.cachedUrlset("/c.xml", entries(lists.c));
+    const user = await createUser();
+    const feedId = await subscribed(world, user.token);
+    await fetchOnce(world, feedId);
+
+    expect(await validatorsOf(feedId)).toEqual([
+      { url: `${world.origin}/a.xml`, etag: null, lastModified },
+      expect.objectContaining({ url: `${world.origin}/c.xml` }),
+    ]);
+
+    // 両方とも空になった（中身も変わった）。中身を読んで新しい URL を入れ、記録を消す
+    const [fresh] = urls(world.origin, "/inside/", 1, 50_000);
+    if (fresh === undefined) throw new Error("no url");
+    world.files.set(
+      "/a.xml",
+      serve(urlset(entries([fresh, ...lists.a])), { etag: "", "last-modified": "" }),
+    );
+    takeRequests(world);
+    await fetchOnce(world, feedId);
+
+    expect((await queueRows(feedId)).map((row) => row.url)).toEqual([fresh]);
+    expect(await validatorsOf(feedId)).toBeNull();
+    takeRequests(world);
+
+    await fetchOnce(world, feedId);
+
+    expect(takeRequests(world)).toEqual(unconditional("/a.xml", "/c.xml"));
+  });
+
+  it("誰も購読しなくなって 30 日たつと、基準の印と同じ文で条件付き GET の記録も消す。購読し直すと、条件なしで読んで基準を作り直す", async () => {
+    const world = createWorld();
+    const { user, feedId } = await threeFileFeed(world);
+    await unsubscribed(world, user.token, feedId);
+    world.advance(30 * DAY);
+    let cleared: { baseline: number | null; validators: string | null } | null = null;
+    world.before(/delete from sitemap_seen/, async () => {
+      cleared = await testDb
+        .prepare(
+          "SELECT sitemap_baseline_at AS baseline, sitemap_validators AS validators FROM feeds WHERE id = ?",
+        )
+        .bind(feedId)
+        .first();
+    });
+
+    await cleanUp(world);
+
+    expect(cleared).toEqual({ baseline: null, validators: null });
+    expect(await validatorsOf(feedId)).toBeNull();
+    expect(await seenCount(feedId)).toBe(0);
+
+    expect(await subscribed(world, user.token)).toBe(feedId);
+    await fetchOnce(world, feedId);
+
+    expect(takeRequests(world)).toEqual(unconditional("/a.xml", "/b.xml", "/c.xml"));
+    expect(await queueRows(feedId)).toEqual([]);
+    expect(await seenCount(feedId)).toBe(9);
+    expect(await validatorsOf(feedId)).toHaveLength(3);
   });
 });

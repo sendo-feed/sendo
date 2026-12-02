@@ -107,7 +107,7 @@ export async function insertQueuedSitemapSeen(
   `);
 }
 
-/** 誰も購読していないフィードの見た記録、基準の印、保留の回数を残す長さ（決定の 9） */
+/** 誰も購読していないフィードの見た記録、基準の印、条件付き GET の記録、保留の回数を残す長さ（決定の 9） */
 export const ABANDONED_SITEMAP_RETENTION_MS =
   FIXED_VALUES.sitemapSeenRetentionDays.value * 24 * 60 * 60 * 1000;
 
@@ -126,9 +126,9 @@ function abandonedSince(feedId: SQL, before: Date): SQL {
 }
 
 /**
- * 購読がなくなってから 30 日たったサイトマップの方式のフィードの、基準の印、保留の回数、受け入れている途中の印を
- * 消す（決定の 7、9。見た記録より先に、1 つの文で消す）。フィードの行は残す。消す文の中で、有効な購読がないことと
- * 日数を確かめる
+ * 購読がなくなってから 30 日たったサイトマップの方式のフィードの、基準の印、条件付き GET の記録、保留の回数、
+ * 受け入れている途中の印を消す（決定の 7〜9。見た記録より先に、1 つの文で消す）。フィードの行は残す。消す文の中で、
+ * 有効な購読がないことと日数を確かめる
  * @returns 印を消したフィードの数
  */
 export async function clearAbandonedSitemapBaselines(
@@ -136,13 +136,14 @@ export async function clearAbandonedSitemapBaselines(
   input: { before: Date; limit: number },
 ): Promise<number> {
   const rows = await db.all<{ id: string }>(sql`
-    update feeds set sitemap_baseline_at = null, page_hold_count = 0, sitemap_accepting_at = null
+    update feeds set sitemap_baseline_at = null, sitemap_validators = null, page_hold_count = 0,
+      sitemap_accepting_at = null
     where id in (
       select f.id from feeds f
       where f.sitemap_prefixes is not null
         and (
-          f.sitemap_baseline_at is not null or f.page_hold_count <> 0
-          or f.sitemap_accepting_at is not null
+          f.sitemap_baseline_at is not null or f.sitemap_validators is not null
+          or f.page_hold_count <> 0 or f.sitemap_accepting_at is not null
         )
         and ${abandonedSince(sql`f.id`, input.before)}
       limit ${input.limit}

@@ -1,4 +1,5 @@
 import { and, asc, eq, exists, inArray, isNotNull, isNull, lt, lte, or, sql } from "drizzle-orm";
+import type { SitemapFileValidator } from "../fetcher/sitemap";
 import type { Database } from ".";
 import { chunked } from "./chunk";
 import { type Feed, type FeedErrorCode, feeds, type NewFeed, subscriptions } from "./schema";
@@ -273,9 +274,11 @@ export async function recordFetchSuccess(
     /**
      * サイトマップの方式のフィードの、保留にならなかった成功の回（docs/decisions/page-feed-sitemaps.md の 6、7）。
      * 保留の回数を 0 に戻し、受け入れている途中の印を消す。baseline なら、区切りに合う URL をすべて見た記録に
-     * 書けた回で、基準ができた印がなければ now を書く
+     * 書けた回で、基準ができた印がなければ now を書く。validators は条件付き GET の記録（決定の 8）で、undefined
+     * なら今のまま、null なら消す。基準の印がない行（この回に基準を作るときを除く。片付けが印を消したあと）には
+     * 書かず、消す
      */
-    sitemap?: { baseline: boolean };
+    sitemap?: { baseline: boolean; validators?: SitemapFileValidator[] | null | undefined };
   },
 ): Promise<Pick<Feed, "id" | "siteUrl" | "iconUrl" | "iconCheckedAt"> | undefined> {
   const sameConnection = input.discord && eq(feeds.discordConnectionId, input.discord.connectionId);
@@ -323,6 +326,15 @@ export async function recordFetchSuccess(
         sitemapAcceptingAt: null,
         ...(input.sitemap.baseline && {
           sitemapBaselineAt: sql`coalesce(${feeds.sitemapBaselineAt}, ${input.now.getTime()})`,
+        }),
+        ...(input.sitemap.validators !== undefined && {
+          sitemapValidators:
+            input.sitemap.validators === null
+              ? null
+              : input.sitemap.baseline
+                ? input.sitemap.validators
+                : sql`case when ${feeds.sitemapBaselineAt} is not null
+                    then ${JSON.stringify(input.sitemap.validators)} end`,
         }),
       }),
     })

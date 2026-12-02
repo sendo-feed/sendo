@@ -22,7 +22,7 @@ export const robots = new RobotsCache();
 /** 行儀よく取るときに、fetchPage に渡せるもの */
 export type PoliteFetchOptions = Pick<
   FetchPageOptions,
-  "conditional" | "maxBytes" | "accept" | "anyMediaType" | "allowUrl"
+  "conditional" | "maxBytes" | "accept" | "anyMediaType" | "allowUrl" | "discardBody"
 > & {
   /**
    * 時間の上限。関数なら、順番が来たときに呼んで決める（順番を待つ間に減った残りの時間を、上限にするため。
