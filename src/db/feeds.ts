@@ -279,7 +279,7 @@ export async function recordFetchSuccess(
     pageLayout?: { baseline?: Uint8Array };
     /**
      * サイトマップの方式のフィードの、最後まで読めた回（docs/decisions/page-feed-sitemaps.md の 6、7）。保留しなかった
-     * 回なので、続けて保留した回数を 0 に戻す。baseline：区切りに合う URL をすべて見た記録に書けた。基準ができた
+     * 回なので、続けて保留した回数を 0 に戻す（ふつうの回は、受け入れている途中の印を残す）。baseline：区切りに合う URL をすべて見た記録に書けた。基準ができた
      * 印がなければ、now を書く。accepted：大きく増えた新しい URL を、すべて見た記録に書いて受け入れた
      */
     sitemap?: { baseline: boolean; accepted: boolean };
@@ -326,7 +326,15 @@ export async function recordFetchSuccess(
         pageAcceptedAt: input.now,
       }),
       ...(input.sitemap && {
-        pageHoldCount: 0,
+        // 受け入れの回（と、すべてを見た記録にする基準を作る回）は 0 に戻す。ふつうの回は、並んだ受け入れの回が
+        // 付けた受け入れている途中の印（上限を超えた値。startSitemapAcceptance）を残し、ほかは 0 に戻す。取得の
+        // 仕事はフィードごとに直列ではないので、受け入れの回が印を付けて書ききれずに終わったあとで、ふつうの回が
+        // 成功を記録することがある。印を消すと、次の回は残りの数で決め直し、古い URL を待ちの行に入れてしまう
+        pageHoldCount:
+          input.sitemap.baseline || input.sitemap.accepted
+            ? 0
+            : sql`case when ${feeds.pageHoldCount} > ${SITEMAP_HOLDS_BEFORE_ACCEPT}
+                then ${feeds.pageHoldCount} else 0 end`,
         ...(input.sitemap.baseline && {
           sitemapBaselineAt: sql`coalesce(${feeds.sitemapBaselineAt}, ${input.now.getTime()})`,
         }),

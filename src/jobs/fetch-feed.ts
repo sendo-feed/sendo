@@ -461,7 +461,8 @@ async function runFetchSitemapFeed(
     now: startedAt,
     nextFetchAt: new Date(startedAt.getTime() + nextIntervalMs),
     fetchIntervalMs: nextIntervalMs,
-    // 最後まで読めて保留しなかった回なので、保留の回数を 0 に戻す。基準を作った回は基準の印も書く（決定の 6、7）。
+    // 最後まで読めて保留しなかった回なので、保留の回数を 0 に戻す（ふつうの回は、並んだ受け入れの回が付けた受け入れ
+    // ている途中の印を残す）。基準を作った回は基準の印も書く（決定の 6、7）。
     // 読めなかった回、no_articles と sitemap_too_large の回は失敗の記録を書くので、ここに来ず、回数を変えない（決定の 4）
     sitemap: { baseline: result.baseline, accepted: result.accepted },
   });
