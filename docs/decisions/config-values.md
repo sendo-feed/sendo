@@ -240,7 +240,7 @@
    | [仕事の流し方](jobs.md)の 11 | `slotWindowDays`（28 日）、`slotSampleCount`（700 件）、`slotMinDays`（7 日）、`slotWidthMinutes`（30 分）、`slotRatio`（0.6）、`slotMinHitDays`（3 日）、`slotRetryMinutes`（60 分） |
    | [仕事の流し方](jobs.md)の 12 | `scheduleIntervalMinutes`（5 分） |
    | [保存容量と古い記事の片付け](retention.md)の 2〜5 | `articleLanguageRowBytes`（512 バイト）、`articleTranslationRowBytes`（512 バイト）、`articleTagRowBytes`（256 バイト）、`tagSimilarityRowBytes`（256 バイト）、`storageEvictionPerDayCount`（10 回）、`removalRetentionDays`（30 日。[差分同期](sync.md)の 3 も同じ）、`articleRowBytes`（2KiB）、`inboxRowBytes`（512 バイト）、`removalRowBytes`（256 バイト）、`extractionRowBytes`（256 バイト）、`contentRowBytes`（256 バイト）、`candidateRowBytes`（128 バイト）、`feedCategoryRowBytes`（128 バイト）、`analysisRowBytes`（256 バイト）、`storageReclaimStartRatio`（0.9）、`storageReclaimTargetRatio`（0.8） |
-   | [裏の仕事の実行状況](system-status.md)の 1、3、6、12、13 | `errorKindChars`（64 文字。失敗の種類の長さ）、`systemSampleIntervalMinutes`（10 分。標本の止まりの注意も同じ）、`systemStatusReuseSeconds`（15 秒）、`healthWindowMinutes`（60 分。諦めた仕事・途中で落ちた仕事・取得の失敗の割合を数える長さ）、`feedFailureLowestCount`（10 件）、`feedFailureWarningRatio`（0.25）、`feedFailureCriticalRatio`（0.5）、`samplingStallMinutes`（20 分）。保存容量の指標の 80% と 90% は `searchIndexStorageRatio` と `storageReclaimStartRatio` と同じ |
+   | [裏の仕事の実行状況](system-status.md)の 1、3、6、12、13、15 | `errorKindChars`（64 文字。失敗の種類の長さ）、`systemSampleIntervalMinutes`（10 分。標本の止まりの注意も同じ）、`systemStatusReuseSeconds`（15 秒）、`jobQueueCountsReuseSeconds`（1 秒。今の状態のジョブの表の数の使い回し）、`adminStatusNotifyCoalesceSeconds`（1 秒）、`adminStatusConnectionsPerUserCount`（4）、`adminStatusConnectionsCount`（16）、`healthWindowMinutes`（60 分。諦めた仕事・途中で落ちた仕事・取得の失敗の割合を数える長さ）、`feedFailureLowestCount`（10 件）、`feedFailureWarningRatio`（0.25）、`feedFailureCriticalRatio`（0.5）、`samplingStallMinutes`（20 分）。保存容量の指標の 80% と 90% は `searchIndexStorageRatio` と `storageReclaimStartRatio` と同じ |
    | [差分同期](sync.md)の 4、9 | `initialSyncDays`（30 日）、`syncNotifyCoalesceSeconds`（1 秒） |
    | [クライアントの設定](settings.md)の 3、6 | `deletedSettingRetentionDays`（30 日）、`settingNameChars`（128 文字）、`settingClientChars`（32 文字）、`settingValueBytes`（8KB）、`settingValueDepthCount`（16 段）、`settingRequestItemsCount`（100 項目）、`settingRequestBytes`（1MB）、`settingItemsCount`（1,000）、`settingTotalBytes`（256KB） |
    | [あとで読むページ](saved.md)の 1、5 | `savedPageUrlChars`（2,048 文字）、`savedPageTitleChars`（300 文字）、`savedPageActiveCount`（2,000 件）、`savedPageTotalCount`（4,000 件）、`savedPageRemovalRetentionDays`（30 日） |
@@ -267,7 +267,7 @@
    - 固定の値は、決定に書いたとおりの数で持つ。係数と割合（`slotRatio`、`tagScoreThreshold` など）は小数のままで、名前に単位を付けない
    - 環境変数の範囲の両端として決定に書いた値（`FETCH_INTERVAL_MINUTES` の最小の 10 分、`JOB_RUN_RETENTION_DAYS` の 1〜30 日など）は、1 の表の範囲として持ち、この表には載せない
 
-4. **決定に出てこない値は、使う場所に残す。** たとえば、受ける大きさや長さの上限（OAuth の本文、OPML、タグの長さ）、外への取得の時間切れ（OpenID Connect、Discord）、1 つの文の変数の数、片付けで表ごとに流す文の数（`SWEEP_ROUNDS`）、秘密の長さ（セッション、OAuth のコード）、WebSocket の接続の数と間隔。決定に書き足すときは、3 の表にも足す。
+4. **決定に出てこない値は、使う場所に残す。** たとえば、受ける大きさや長さの上限（OAuth の本文、OPML、タグの長さ）、外への取得の時間切れ（OpenID Connect、Discord）、1 つの文の変数の数、片付けで表ごとに流す文の数（`SWEEP_ROUNDS`）、秘密の長さ（セッション、OAuth のコード）、同期の通知の WebSocket の接続の数と生存確認（ping）の間隔（管理者の知らせの接続の数とまとめる間隔は、決定に書いたので 3 の表に載せる）。決定に書き足すときは、3 の表にも足す。
 
 ## 理由
 
