@@ -238,6 +238,7 @@ sendo/
 ├── docs/
 │   ├── decisions/      # 今の決定
 │   ├── self-hosting.md # セルフホストの手引き
+│   ├── development-flow.md # 開発の流れ（Issue からマージまでの図）
 │   ├── inception-deck.md
 │   ├── tech-deck.md
 │   └── features.md
@@ -259,6 +260,7 @@ Node.js の組み込みモジュール（`node:*`）と `process` を使って�
 - [機能一覧](docs/features.md)：何を作るか
 - [技術構成](docs/tech-deck.md)：どう作るか
 - [決定の一覧](docs/decisions/README.md)：今の決定とその理由
+- [開発の流れ](docs/development-flow.md)：Issue を作ってからマージするまでの流れと、人間が判断する場所
 
 ## 貢献
 
