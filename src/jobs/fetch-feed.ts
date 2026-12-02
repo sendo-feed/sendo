@@ -425,7 +425,7 @@ async function runFetchPageFeed(
 }
 
 /**
- * サイトマップの方式のフィードを取得する（docs/decisions/page-feed-sitemaps.md の 4〜6、12）。サイトマップを読んで
+ * サイトマップの方式のフィードを取得する（docs/decisions/page-feed-sitemaps.md の 4〜7、12）。サイトマップを読んで
  * 待ちの行と見た記録を入れ（jobs/fetch-sitemap-feed.ts）、ふつうのフィードと同じく取得の記録を書く。基準を作った回は、
  * 取得の記録と同じ文で基準の印を書く。間隔は一覧のページのフィードと同じく決め、1 回に入れる数の上限で入れなかった
  * 候補が残った回は、次の取得を下限の間隔にする。条件付き GET は使わない。失敗は PageFeedFetchError で投げ、呼ぶ側が
@@ -457,7 +457,9 @@ async function runFetchSitemapFeed(
     now: startedAt,
     nextFetchAt: new Date(startedAt.getTime() + nextIntervalMs),
     fetchIntervalMs: nextIntervalMs,
-    ...(result.baseline && { sitemapBaseline: true }),
+    // 保留にならなかった成功の回なので、保留の回数を 0 に戻し、受け入れている途中の印を消す（決定の 7）。受け入れる
+    // 回は、新しい記事の候補をすべて見た記録に書けたときだけここに来る
+    sitemap: { baseline: result.baseline },
   });
   if (recorded) {
     await refreshIcon(
@@ -488,8 +490,11 @@ async function recordFailedAttempt(
     message: string;
     errorCode: FeedErrorCode;
     relocationCandidate: Feed["relocationCandidate"] | undefined;
-    /** 一覧のページの取り込みを保留した回の、保留中にする集まり（docs/decisions/page-feed-discovery.md の 9） */
-    pageHold: { pending: Uint8Array } | undefined;
+    /**
+     * 取り込みを保留した回。一覧のページは保留中にする集まりを持つ（docs/decisions/page-feed-discovery.md の 9）。
+     * サイトマップの方式は持たない（docs/decisions/page-feed-sitemaps.md の 7）
+     */
+    pageHold: { pending?: Uint8Array } | undefined;
   },
 ): Promise<boolean> {
   const { startedAt, minIntervalMs, retryAt, message, errorCode, relocationCandidate, pageHold } =

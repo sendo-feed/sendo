@@ -347,7 +347,11 @@ export const feeds = sqliteTable(
     pageBaseline: blob("page_baseline", { mode: "buffer" }).$type<Uint8Array>(),
     /** 保留中の集まり（形は基準の集まりと同じ）。受け入れた回に消す。null なら、保留していない */
     pagePending: blob("page_pending", { mode: "buffer" }).$type<Uint8Array>(),
-    /** 続けて保留した回数（page_layout_changed）。受け入れた回に 0 に戻す */
+    /**
+     * 続けて保留した回数（page_layout_changed）。受け入れた回に 0 に戻す。サイトマップの方式のフィードも、大きく増えた
+     * 回の保留の回数（docs/decisions/page-feed-sitemaps.md の 7）に使い、保留にならない成功の回に 0 に戻す。どちらの
+     * 方式かはフィードの行で決まって変わらないので、同じ列を使い回す
+     */
     pageHoldCount: integer("page_hold_count").notNull().default(0),
     /** 一覧を最後に受け入れた取得の開始時刻 */
     pageAcceptedAt: integer("page_accepted_at", { mode: "timestamp_ms" }),
@@ -362,6 +366,13 @@ export const feeds = sqliteTable(
      * 書けたあとで、取得の記録と同じ文で書く。null なら、まだ基準がない（購読して最初の取得）
      */
     sitemapBaselineAt: integer("sitemap_baseline_at", { mode: "timestamp_ms" }),
+    /**
+     * サイトマップの方式のフィードで、大きく増えた回を受け入れている途中の印（決定の 7）。受け入れる回が、見た記録を
+     * 書く前に、その回の開始時刻を書く。新しい記事の候補をすべて見た記録に書けた回の取得の記録と同じ文で消す。印が
+     * あれば、次の回は大きさによらず受け入れを続け、待ちの行を入れない（途中で落ちるか、保存容量で書ききれなかった
+     * 回の残りを、ふつうの回として入れないため）。null なら、受け入れている途中ではない
+     */
+    sitemapAcceptingAt: integer("sitemap_accepting_at", { mode: "timestamp_ms" }),
     createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
   },
   (t) => [
@@ -1532,7 +1543,8 @@ export const jobQueue = sqliteTable(
     /** Discord の取得だけが持つ、直列に動かす単位 */
     discordFeedId: text("discord_feed_id"),
     /**
-     * 同時に 1 本だけ動かす仕事の枠の名前（記事の解析の遡及。docs/decisions/article-analysis.md の 2）。
+     * 同時に 1 本だけ動かす仕事の枠の名前（記事の解析の遡及。docs/decisions/article-analysis.md の 2。サイトマップの
+     * 方式のフィードの取得など。名前は platform/node/job-queue.ts が決める）。
      * 枠ごとに未着手の仕事 1 つと、着手済みの仕事 1 つを持てる。着手済みがあれば、未着手を取り出さない
      */
     slot: text("slot"),

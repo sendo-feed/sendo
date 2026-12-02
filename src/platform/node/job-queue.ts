@@ -26,6 +26,7 @@ import {
   notExists,
   notInArray,
   or,
+  type SQL,
   sql,
 } from "drizzle-orm";
 import { alias } from "drizzle-orm/sqlite-core";
@@ -67,6 +68,31 @@ const POLL_INTERVAL_MS = FIXED_VALUES.jobPollIntervalSeconds.value * 1000;
 const ENQUEUE_CHUNK_SIZE = 100;
 
 export type JobRunner = (job: Job) => Promise<void>;
+
+/** サイトマップの方式のフィードの取得の仕事の枠の名前の頭（後ろにフィードの ID が付く） */
+const SITEMAP_FETCH_SLOT_PREFIX = "sitemap-fetch:";
+
+/**
+ * 積む行の枠の名前（同時に 1 本だけ動かす仕事）。枠のない仕事は null。フィードの取得の仕事は、積む側がフィードの
+ * 種類を知らないので、積む文の中でフィードの行から決める（fetchFeedSlot）
+ */
+function slotValue(job: Job): string | SQL | null {
+  if (job.type === "fetch-feed") return fetchFeedSlot(job.feedId);
+  return slotOf(job);
+}
+
+/**
+ * フィードの取得の仕事の枠（docs/decisions/page-feed-sitemaps.md の 4、docs/decisions/jobs.md の 12）。サイトマップの
+ * 方式のフィードはフィードごとの枠に置き、同時に 1 本だけ動かす（未着手の仕事があれば、一意索引で積まない）。ふつうの
+ * フィード、カードの方式のフィード、ないフィードは枠を持たない（null）。定期実行・購読・取り込みのどこから積んでも、
+ * 枠の名前はここだけで決める。フィードの種類（区切りの有無）は作ったあとで変わらない
+ */
+function fetchFeedSlot(feedId: string): SQL {
+  return sql`(
+    select ${SITEMAP_FETCH_SLOT_PREFIX} || ${feeds.id} from ${feeds}
+    where ${feeds.id} = ${feedId} and ${feeds.sitemapPrefixes} is not null
+  )`;
+}
 
 /** 同時に 1 本だけ動かす仕事の枠の名前。枠のない仕事は null */
 function slotOf(job: Job): string | null {
@@ -451,7 +477,7 @@ export function createSqliteJobQueue(
               id: crypto.randomUUID(),
               job: JSON.stringify(job),
               discordFeedId: job.type === "fetch-discord" ? job.feedId : null,
-              slot: slotOf(job),
+              slot: slotValue(job),
               attempts: 0,
               runAt: at,
             })),
