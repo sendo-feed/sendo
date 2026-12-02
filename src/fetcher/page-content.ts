@@ -18,6 +18,7 @@ import {
 } from "../db/page-contents";
 import { enqueueArticleAnalyses } from "../jobs/article-analyses";
 import { enqueueArticleLanguages } from "../jobs/article-languages";
+import { enqueueArticleSearch } from "../jobs/article-search";
 import { canStoreArticles } from "../jobs/storage";
 import { enqueueDecideTranslations } from "../jobs/translations";
 import { findImgurPosts, sanitizeHtml } from "../lib/sanitize-html";
@@ -136,6 +137,9 @@ async function extractAndRecord(
   await enqueueArticleLanguages(platform, [article.id]);
   // 抜いた本文で解析する（docs/decisions/article-analysis.md の 1）。積めなければ拾い直しが拾う
   await enqueueArticleAnalyses(platform, [article.id]);
+  // 抜いた本文の行を入れた文の中で、索引の待ちに入っている。索引の仕事を積む
+  // （docs/decisions/article-search.md の 3）。積めなければ定期実行が拾う
+  await enqueueArticleSearch(platform);
   return { status: "ok", html: stored };
 }
 

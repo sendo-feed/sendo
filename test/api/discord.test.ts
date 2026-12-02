@@ -771,9 +771,12 @@ describe("Discord の購読", () => {
   });
 });
 
-/** 積んだ仕事の呼び出しから、取り込んだ投稿の解析の仕事だけの呼び出しを除く */
+/** 積んだ呼び出しから、取り込んだ投稿の解析と検索の索引の仕事だけの呼び出しを除く */
 function withoutAnalysis<T extends [readonly Job[], ...unknown[]]>(calls: T[]) {
-  return calls.filter(([list]) => !list.every((job) => job.type === "analyze-articles"));
+  return calls.filter(
+    ([list]) =>
+      !list.every((job) => job.type === "analyze-articles" || job.type === "index-article-search"),
+  );
 }
 
 describe("Discord の取得ジョブ", () => {
@@ -792,11 +795,17 @@ describe("Discord の取得ジョブ", () => {
       db: database.db,
       discord: CONFIG,
       fetch: remote.fetch,
-      // 取得の仕事の数と順を確かめるので、取り込んだ投稿の解析の仕事は表に積まない（解析を積むことは
-      // test/jobs/article-analyses-chain.test.ts で確かめる）
+      // 取得の仕事の数と順を確かめるので、取り込んだ投稿の解析の仕事と検索の索引の仕事は表に積まない
+      // （積むことは test/jobs/article-analyses-chain.test.ts と test/jobs/article-search-chain.test.ts で
+      // 確かめる）
       jobs: {
         ...jobs,
-        enqueue: (list) => jobs.enqueue(list.filter((job) => job.type !== "analyze-articles")),
+        enqueue: (list, options) => {
+          const kept = list.filter(
+            (job) => job.type !== "analyze-articles" && job.type !== "index-article-search",
+          );
+          return kept.length > 0 ? jobs.enqueue(kept, options) : Promise.resolve();
+        },
       },
       now,
     });

@@ -82,8 +82,8 @@ const eventRows = async (metric?: string) =>
 
 const byTarget = async () => (await eventRows()).sort((a, b) => a.target.localeCompare(b.target));
 
-/** 検索の索引の待ちを count 件作る（いちばん古い待ちは、今の時刻） */
-async function searchBacklog(platform: Platform, count: number) {
+/** 取り込んだばかりの記事を count 件作る（検索の索引と解析の待ちになる。いちばん古い待ちは、今の時刻） */
+async function articleBacklog(platform: Platform, count: number) {
   await insertFeed(platform.db, {
     id: "feed",
     url: "https://example.com/feed",
@@ -148,14 +148,21 @@ afterEach(() => {
 
 describe("健全性の記録：積み残しの遅れ（docs/decisions/system-status.md の 8、9）", () => {
   it("delay_expected で始まり、delayed が続くと同じ行のまま critical になり、ok で終える。また delayed になれば新しい行", async () => {
-    const { platform, clock } = admin();
+    // 1 回に拾える数のある仕組み（記事の解析の拾い直し）で確かめる。検索の索引は連鎖で流し、1 回に拾える数が
+    // ないので delay_expected にならない
+    const { platform, clock } = admin({
+      configValues: defaultConfigValues({
+        analysisRepickPerScheduleCount: 10,
+        articleAnalysisBacklogDelayMinutes: 20,
+      }),
+    });
     const slot = slots();
-    // 1 回に拾える数（10）を超える待ち
-    await searchBacklog(platform, 11);
+    // 1 回に拾える数（10）を超える待ち（解析を待つ、取り込んだばかりの記事）
+    await articleBacklog(platform, 11);
 
     // 待ち始めて 20 分以内：delay_expected → warning
     await sample(platform, clock, slot(0));
-    let rows = (await eventRows()).filter((row) => row.target === "article-search");
+    let rows = (await eventRows()).filter((row) => row.target === "article-analysis");
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({
       metric: "backlog-delay",
@@ -169,14 +176,11 @@ describe("健全性の記録：積み残しの遅れ（docs/decisions/system-sta
 
     // 20 分を超える：delayed → critical。3 回続けて、行は 1 つのまま
     for (const i of [3, 4, 5]) await sample(platform, clock, slot(i));
-    rows = (await eventRows()).filter((row) => row.target === "article-search");
+    rows = (await eventRows()).filter((row) => row.target === "article-analysis");
     expect(rows).toHaveLength(1);
     const oldest = Number(
-      (
-        await testDb
-          .prepare("SELECT min(queued_at) * 1000 AS at FROM article_search_pending")
-          .first<{ at: number }>()
-      )?.at,
+      (await testDb.prepare("SELECT min(created_at) AS at FROM articles").first<{ at: number }>())
+        ?.at,
     );
     expect(rows[0]).toMatchObject({
       state: "critical",
@@ -188,18 +192,17 @@ describe("健全性の記録：積み残しの遅れ（docs/decisions/system-sta
       critical_streak: 3,
     });
 
-    // 索引に入れて待ちがなくなる（idle → ok）と、その標本の時刻で終える
-    await runJob(platform, { type: "index-article-search" });
-    await runJob(platform, { type: "index-article-search" });
+    // 待ちがなくなる（idle → ok）と、その標本の時刻で終える
+    await testDb.exec("DELETE FROM articles");
     await sample(platform, clock, slot(6));
-    rows = (await eventRows()).filter((row) => row.target === "article-search");
+    rows = (await eventRows()).filter((row) => row.target === "article-analysis");
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({ ended_at: slot(6).getTime(), last_bad_at: slot(5).getTime() });
 
     // また待ちが遅れれば、新しい行を作る
-    await searchBacklog(platform, 1);
+    await articleBacklog(platform, 1);
     await sample(platform, clock, slot(10));
-    rows = (await eventRows()).filter((row) => row.target === "article-search");
+    rows = (await eventRows()).filter((row) => row.target === "article-analysis");
     expect(rows).toHaveLength(2);
     expect(rows[1]).toMatchObject({
       state: "critical",

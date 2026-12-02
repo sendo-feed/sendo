@@ -792,6 +792,20 @@
       "when": 1796169865416,
       "tag": "0112_page-article-queue-triggers",
       "breakpoints": true
+    },
+    {
+      "idx": 113,
+      "version": "6",
+      "when": 1796174432637,
+      "tag": "0113_article-search-no-daily-writes",
+      "breakpoints": true
+    },
+    {
+      "idx": 114,
+      "version": "6",
+      "when": 1796174435889,
+      "tag": "0114_simple_exodus",
+      "breakpoints": true
     }
   ]
 }

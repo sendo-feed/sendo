@@ -855,9 +855,10 @@ describe("記事のページの仕事（docs/decisions/page-feeds.md の 2〜7�
       );
     }
     expect(world.ran).not.toContain("extract-page");
-    // ふつうの記事と同じく、言語の判定と解析を積む
+    // ふつうの記事と同じく、言語の判定と解析と検索の索引を積む
     expect(world.ran).toContain("detect-article-languages");
     expect(world.ran).toContain("analyze-articles");
+    expect(world.ran).toContain("index-article-search");
     expect(await queueRows(feedId)).toEqual([]);
     expect((await inbox(world, user.token)).map((item) => item.url).sort()).toEqual(
       [pageDated, listDated, futurePage, futureList, noBody].sort(),

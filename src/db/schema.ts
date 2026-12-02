@@ -811,11 +811,9 @@ export const articleSearchDocuments = sqliteTable("article_search_documents", {
   bytes: integer("bytes").notNull(),
 });
 
-/** 検索索引を作る順番と、UTC の日ごとの追加・更新件数。 */
+/** 検索索引の遡及の位置（docs/decisions/article-search.md の 3）。 */
 export const articleSearchState = sqliteTable("article_search_state", {
   id: integer("id").primaryKey(),
-  day: integer("day").notNull().default(-1),
-  writes: integer("writes").notNull().default(0),
   backfillAfter: text("backfill_after"),
   backfillDone: integer("backfill_done", { mode: "boolean" }).notNull().default(false),
 });
@@ -832,6 +830,9 @@ export const articleSearchPending = sqliteTable(
   },
   (t) => [
     index("article_search_pending_order_idx").on(t.retryAt, sql`${t.queuedAt} desc`, t.articleId),
+    // 拾う順（新しい記事の待ちは積んだ時刻の古い順、遡及の待ちは記事の ID の順）で読み、件数で止める
+    // （docs/decisions/article-search.md の 3）
+    index("article_search_pending_queue_idx").on(t.queuedAt, t.articleId, t.retryAt),
   ],
 );
 

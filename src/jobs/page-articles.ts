@@ -27,6 +27,7 @@ import type { ArticlePage, Platform } from "../platform";
 import { FIXED_VALUES } from "../platform/config-values";
 import { enqueueArticleAnalyses } from "./article-analyses";
 import { enqueueArticleLanguages } from "./article-languages";
+import { enqueueArticleSearch } from "./article-search";
 import { notifyBells } from "./bell-notifications";
 import { canStoreArticles, reportStorageFull } from "./storage";
 import { enqueueQueuedJudges } from "./tag-judging";
@@ -338,6 +339,9 @@ async function afterInsert(
       await enqueueDecideTranslations(platform, [articleId]);
     }
     if (content) await enqueueArticleAnalyses(platform, [articleId]);
+    // 記事の行を入れた文の中で、索引の待ちに入っている。索引の仕事を積む（docs/decisions/article-search.md の 3）。
+    // 積めなければ定期実行が拾う
+    await enqueueArticleSearch(platform);
   }
   await deletePageArticleCandidate(db, row.id);
   await recordBacklogProgress(db, "page-article");
