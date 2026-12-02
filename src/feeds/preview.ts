@@ -2,15 +2,18 @@ import { DiscoverError, discoverFeed } from "../fetcher/discover";
 import { FetchPageError } from "../fetcher/fetch-page";
 import { GateTicket } from "../fetcher/host-gate";
 import { politeFetchPage } from "../fetcher/polite-fetch";
+import { comparableHost } from "../fetcher/sitemap";
 import { toFetchableUrl } from "../fetcher/url-guard";
 import type { Platform } from "../platform";
 import { FIXED_VALUES } from "../platform/config-values";
 import { normalizeSourceUrl } from "../translation/source-url";
+import { previewSitemap, type SitemapGroup } from "./sitemap-preview";
 
 /*
  * 購読する前のプレビュー（docs/decisions/page-feed-discovery.md の 12）。REST API と MCP で同じものを使う。
  * URL からふつうのフィードが見つかればそれを返し、見つからなければ、そのページを記事の一覧のページとして
- * 読み、見つけた記事を返す。状態は変えず、結果をあとで使い回さない。
+ * 読み、見つけた記事を返す。同じホストのカードが 0 件なら、サイトマップの区切りの候補も返す
+ * （docs/decisions/page-feed-sitemaps.md の 13）。状態は変えず、結果をあとで使い回さない。
  */
 
 /** 一覧のページで見つけた記事 */
@@ -35,14 +38,21 @@ export type SubscriptionPreview =
         /** 一覧のページの名前（`<title>`、なければ `og:site_name`） */
         title: string | null;
         articles: PreviewArticle[];
+        /**
+         * サイトマップの区切りの候補（同じホストのカードが 0 件で、サイトマップから候補が見つかったときだけ）。
+         * partial は、ファイルの数か時間の上限で途中で止めたか
+         */
+        sitemap: { groups: SitemapGroup[]; partial: boolean } | null;
       };
     };
 
-/** プレビューの失敗の理由（決定の 11、12） */
+/** プレビューの失敗の理由（決定の 11、12。サイトマップの 2 つは docs/decisions/page-feed-sitemaps.md の 4、13） */
 export type PreviewErrorCode =
   | "fetch_failed"
   | "robots_disallowed"
   | "no_articles"
+  | "sitemap_too_large"
+  | "sitemap_unreadable"
   | "preview_busy";
 
 export class PreviewError extends Error {
@@ -58,7 +68,8 @@ export class PreviewError extends Error {
 /**
  * URL を購読したときに何が入るかを返す。
  * @throws UrlNotAllowedError 取得してはいけない URL（fetcher/url-guard.ts）
- * @throws PreviewError フィードも記事も見つからない、取れない、robots.txt で許されていない
+ * @throws PreviewError フィードも記事も見つからない、取れない、robots.txt で許されていない、サイトマップが大きすぎる
+ *   か一部しか読めない
  */
 export async function previewSubscription(
   platform: Pick<Platform, "fetch" | "now" | "pageFeed">,
@@ -73,20 +84,21 @@ export async function previewSubscription(
       if (!(error instanceof DiscoverError)) throw error;
       if (error.code !== "feed_not_found") throw new PreviewError("fetch_failed", error.message);
     }
-    return { kind: "page", page: await previewListPage(platform, url) };
+    return { kind: "page", page: await previewListPage(platform, url, { sitemap: true }) };
   });
 }
 
 /**
  * 購読の手続きで、ふつうのフィードが見つからなかった URL を、プレビューと同じく記事の一覧のページとして取り直して
- * 読む（docs/decisions/page-feed-discovery.md の 12）。同時に進めるプレビューの数に、この読み取りも数える
+ * 読む（docs/decisions/page-feed-discovery.md の 12）。同時に進めるプレビューの数に、この読み取りも数える。
+ * サイトマップは読まない（区切りを選んだ購読は、サイトマップの方式のフィードにする。page-feed-sitemaps.md の 1）
  * @throws PreviewError 記事が見つからない、取れない、robots.txt で許されていない
  */
 export function readListPage(
   platform: Pick<Platform, "fetch" | "now" | "pageFeed">,
   url: URL,
 ): Promise<ListPage> {
-  return withPreviewSlot(() => previewListPage(platform, url));
+  return withPreviewSlot(() => previewListPage(platform, url, { sitemap: false }));
 }
 
 /** 一覧のページとして読んだ結果 */
@@ -109,20 +121,68 @@ async function withPreviewSlot<T>(task: () => Promise<T>): Promise<T> {
 }
 
 /**
- * 同時に進めるプレビューの数。1 つのプレビューは、取ったページ（3MB まで）をカードを読み終えるまで
- * 持つので、手元に置くページの量をこの数の分までに抑える
+ * 同時に進めるプレビューの数。1 つのプレビューが手元に持つのは、次のとおり。手元に置く量を、この数の分までに抑える
+ * - 一覧のページ（3MB まで）。カードを読み終えるまで
+ * - サイトマップのファイル 1 つずつ：取ったバイト列と伸ばしたあと（10MB ずつまで）、Rust に渡す写し（10MB まで）、
+ *   読んだ結果（同じホストの URL 5 万件まで）。次のファイルを読む前に手放す
+ * - 数えた URL の正規化した鍵（3 ファイルで 15 万件まで）と、区切りごとの数と例 3 件。終わるまで
+ *
+ * ふつうのサイトマップ（ASCII の URL が 100 文字前後）なら、読んだ結果は 1 ファイルで数 MB、鍵は十数 MB で、1 本で
+ * 数十 MB、4 本で 200MB ほどまで。最悪の場合は、ASCII でないパスが %XX になって長くなる（UTF-8 の 3 バイトの文字が
+ * 9 文字になり、ファイルの中の大きさの 3 倍）。読んだ結果は Rust と JS の両方で 1 ファイル 30MB ずつ、鍵は
+ * 3 ファイルで 90MB までになり、取ったバイト列などと合わせて 1 本で 180MB ほど、4 本で 700MB ほどまでになりうる
  */
 const MAX_PREVIEWS_IN_FLIGHT = 4;
 let previewsInFlight = 0;
 
 /**
  * 記事の一覧のページとして読む。一覧のページの取得には、記事のページと同じ守り（大きさと時間の上限、
- * robots.txt、同じホストへの順番）を当てる（決定の 7、12）。利用者を待たせるので、抜く仕事より前に並べる
+ * robots.txt、同じホストへの順番）を当てる（決定の 7、12）。利用者を待たせるので、抜く仕事より前に並べる。
+ *
+ * options.sitemap なら、同じホストのカードが 0 件のときにサイトマップを読み、区切りの候補を返す
+ * （page-feed-sitemaps.md の 13）。同じホストのカードが 1 件以上なら、サイトマップは読まない
  */
 async function previewListPage(
   platform: Pick<Platform, "fetch" | "now" | "pageFeed">,
   url: URL,
+  options: { sitemap: boolean },
 ): Promise<ListPage> {
+  // 一覧のページのバイト列は、カードを読み終えたら手放す（サイトマップを読む間に持ち続けない）
+  const { pageUrl, found } = await readCards(platform, url);
+  const listHost = comparableHost(pageUrl);
+  const seen = new Set<string>();
+  const articles: PreviewArticle[] = [];
+  for (const card of found.cards) {
+    // 記事は正規化した URL で見分け、サイトの最初のページは記事にしない（決定の 2）
+    const key = normalizeSourceUrl(card.url);
+    if (key === null || seen.has(key)) continue;
+    seen.add(key);
+    articles.push({
+      url: card.url,
+      title: card.title === "" ? null : card.title,
+      publishedAt: card.publishedAt === null ? null : new Date(card.publishedAt),
+      otherHost: comparableHost(card.url) !== listHost,
+    });
+  }
+  const sitemap =
+    options.sitemap && articles.every((article) => article.otherHost)
+      ? await sitemapGroups(platform, pageUrl)
+      : null;
+  // サイトマップがなく、別のホストのカードもなければ、記事は見つからない（page-feed-sitemaps.md の 13）
+  if (articles.length === 0 && sitemap === null) {
+    throw new PreviewError("no_articles", "no article cards were found");
+  }
+  return { url: pageUrl, title: found.pageTitle, articles, sitemap };
+}
+
+/** 一覧のページを取り、カードを読む。返すのは、リダイレクトのあとの URL と、読んだカードだけ */
+async function readCards(
+  platform: Pick<Platform, "fetch" | "now" | "pageFeed">,
+  url: URL,
+): Promise<{
+  pageUrl: string;
+  found: Awaited<ReturnType<Platform["pageFeed"]["findCards"]>>;
+}> {
   let page: Awaited<ReturnType<typeof politeFetchPage>>;
   try {
     page = await politeFetchPage(platform, url.href, new GateTicket("interactive"));
@@ -146,29 +206,41 @@ async function previewListPage(
   if (found.tooDeep) {
     throw new PreviewError("fetch_failed", "the page is too deeply nested to read");
   }
-  const listHost = comparableHost(page.url);
-  const seen = new Set<string>();
-  const articles: PreviewArticle[] = [];
-  for (const card of found.cards) {
-    // 記事は正規化した URL で見分け、サイトの最初のページは記事にしない（決定の 2）
-    const key = normalizeSourceUrl(card.url);
-    if (key === null || seen.has(key)) continue;
-    seen.add(key);
-    articles.push({
-      url: card.url,
-      title: card.title === "" ? null : card.title,
-      publishedAt: card.publishedAt === null ? null : new Date(card.publishedAt),
-      otherHost: comparableHost(card.url) !== listHost,
-    });
-  }
-  if (articles.length === 0) throw new PreviewError("no_articles", "no article cards were found");
-  return { url: page.url, title: found.pageTitle, articles };
+  return { pageUrl: page.url, found };
 }
 
-/** ホストを比べる形（小文字にし、先頭の `www.` を除く） */
-function comparableHost(url: string): string {
-  const host = new URL(url).hostname.toLowerCase();
-  return host.startsWith("www.") ? host.slice(4) : host;
+/**
+ * サイトマップの区切りの候補。サイトマップがない（読めるファイルがない）か、区切りに合う URL がなければ null。
+ * 別のホストのカードがあっても、目次の子が多すぎるか大きすぎるサイトと、一部のファイルしか読めないサイトは
+ * 失敗にする（購読しても、サイトマップを最後まで読めない。page-feed-sitemaps.md の 4、13）
+ */
+async function sitemapGroups(
+  platform: Pick<Platform, "fetch" | "now" | "pageFeed">,
+  listUrl: string,
+): Promise<Extract<SubscriptionPreview, { kind: "page" }>["page"]["sitemap"]> {
+  const found = await previewSitemap(
+    {
+      ...platform,
+      pageFeed: {
+        ...platform.pageFeed,
+        readSitemap: (input) => oneAtATime(() => platform.pageFeed.readSitemap(input)),
+      },
+    },
+    listUrl,
+  );
+  switch (found.status) {
+    case "too_large":
+      throw new PreviewError("sitemap_too_large", "the sitemap has too many files or is too large");
+    case "unreadable":
+      throw new PreviewError("sitemap_unreadable", "some files of the sitemap could not be read");
+    case "failed":
+      // 一時的に取れなかった。サイトマップがないとはみなさない（page-feed-discovery.md の 11、12）
+      throw new PreviewError("fetch_failed", "could not fetch the sitemap; try again later");
+    case "none":
+      return null;
+    case "groups":
+      return found.groups.length === 0 ? null : { groups: found.groups, partial: found.partial };
+  }
 }
 
 /** タイトルを返す長さ（ふつうのフィードの記事のタイトルと同じ。docs/decisions/page-feeds.md の 2） */
@@ -187,6 +259,10 @@ export type PreviewResponse = {
       publishedAt: string | null;
       otherHost: boolean;
     }[];
+    sitemap: {
+      partial: boolean;
+      groups: { prefix: string; count: number; examples: string[] }[];
+    } | null;
   } | null;
 };
 
@@ -211,6 +287,17 @@ export function toPreviewResponse(preview: SubscriptionPreview): PreviewResponse
         publishedAt: article.publishedAt?.toISOString() ?? null,
         otherHost: article.otherHost,
       })),
+      sitemap:
+        page.sitemap === null
+          ? null
+          : {
+              partial: page.sitemap.partial,
+              groups: page.sitemap.groups.map((group) => ({
+                prefix: group.prefix,
+                count: group.count,
+                examples: [...group.examples],
+              })),
+            },
     },
   };
 }
@@ -220,7 +307,7 @@ function cut(text: string | null): string | null {
 }
 
 /**
- * プレビューのカードの読み取りは、プロセスの中で同時に 1 本だけにする。利用者が何度でも頼めるので、
+ * プレビューのカードとサイトマップの読み取りは、プロセスの中で同時に 1 本だけにする。利用者が何度でも頼めるので、
  * 並べて頼まれても、Rust の処理が使うスレッドプール（ほかのネイティブの処理と外への取得が分け合う）を
  * 1 本より多く使わない
  */

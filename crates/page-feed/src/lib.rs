@@ -1,4 +1,5 @@
 //! 記事の一覧のページから、記事のカードを見つける（docs/decisions/page-feed-discovery.md の 3、4、13）。
+//! サイトマップの XML も読む（`sitemap`。docs/decisions/page-feed-sitemaps.md の 14）。
 //!
 //! 外への取得と DB には触らない（docs/decisions/tech-stack.md の 5）。TypeScript の側が取ってきた
 //! 一覧のページのバイト列と、相対のリンクを絶対にする基準の URL を受け取り、カードごとの URL・見出し・
@@ -6,6 +7,7 @@
 #![forbid(unsafe_code)]
 
 mod dates;
+pub mod sitemap;
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};

@@ -9,6 +9,12 @@ pub fn parse_card_date(text: &str) -> Option<i64> {
     iso(text).or_else(|| find_in_text(text))
 }
 
+/// ISO 8601 の日付か日時だけを読む（サイトマップの `<lastmod>`。docs/decisions/page-feed-sitemaps.md の 14）。
+/// 時差のない時刻はカードと同じく日付だけとして扱い、年だけ・年と月だけの形は読まない
+pub(crate) fn parse_iso(text: &str) -> Option<i64> {
+    iso(text.trim())
+}
+
 /// ISO 8601 の日付（`2026-11-30`）か日時（`2026-11-30T09:00:00+09:00`）。文字列の全体が日付のときだけ読む
 fn iso(text: &str) -> Option<i64> {
     let bytes = text.as_bytes();

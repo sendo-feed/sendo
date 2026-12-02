@@ -43,6 +43,8 @@ const RUST_CONSTANTS = [
   ["pageFeedHeadingCardsCount", "page-feed/src/lib.rs", "MIN_HEADING_CARDS"],
   ["pageFeedLinkTextChars", "page-feed/src/lib.rs", "MIN_LINK_TEXT_CHARS"],
   ["pageFeedCategoryCardsCount", "page-feed/src/lib.rs", "CATEGORY_CARDS"],
+  // サイトマップから記事を見つける（docs/decisions/page-feed-sitemaps.md の 4）
+  ["sitemapLocsPerFileCount", "page-feed/src/sitemap.rs", "MAX_LOCS"],
 ] as const satisfies ReadonlyArray<readonly [FixedName, string, string]>;
 
 function rustConstant(file: string, constant: string): number {

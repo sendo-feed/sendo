@@ -6,7 +6,7 @@ import { RobotsCache } from "./robots";
 
 /*
  * 記事のページと記事の一覧のページを取るときの行儀（docs/decisions/content.md の 17、18、
- * docs/decisions/page-feed-discovery.md の 7、8、12）。同じホストへの取得を 1 本ずつにする順番と、
+ * docs/decisions/page-feed-discovery.md の 7、8、12、docs/decisions/page-feed-sitemaps.md の 2）。同じホストへの取得を 1 本ずつにする順番と、
  * robots.txt の結果は、どちらのページの取得でも同じものを使う。どちらもプロセスのメモリに持つ。
  */
 
@@ -19,6 +19,18 @@ export const hostGate = new HostGate({ intervalMs: SAME_HOST_INTERVAL_MS });
 /** robots.txt の結果 */
 export const robots = new RobotsCache();
 
+/** 行儀よく取るときに、fetchPage に渡せるもの */
+export type PoliteFetchOptions = Pick<
+  FetchPageOptions,
+  "conditional" | "maxBytes" | "accept" | "anyMediaType" | "allowUrl"
+> & {
+  /**
+   * 時間の上限。関数なら、順番が来たときに呼んで決める（順番を待つ間に減った残りの時間を、上限にするため。
+   * サイトマップのプレビュー）。省くと記事のページと同じ
+   */
+  timeoutMs?: number | (() => number);
+};
+
 /**
  * ページを取りにいく。URL のホストの順番を待ち、robots.txt の取得とリダイレクトを含めて、そのホストへの
  * 取得を 1 本にする。取りにいく URL ごとに robots.txt を確かめる
@@ -27,11 +39,15 @@ export function politeFetchPage(
   platform: Pick<Platform, "fetch" | "now">,
   url: string,
   ticket: GateTicket,
-  options: Pick<FetchPageOptions, "conditional"> = {},
+  options: PoliteFetchOptions = {},
 ): Promise<FetchedPage> {
+  const { timeoutMs, ...rest } = options;
   const fetchIt = () =>
     fetchPage(url, {
-      ...options,
+      ...rest,
+      ...(timeoutMs !== undefined && {
+        timeoutMs: typeof timeoutMs === "function" ? timeoutMs() : timeoutMs,
+      }),
       fetch: platform.fetch,
       now: platform.now(),
       isAllowed: async (target) =>

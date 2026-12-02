@@ -1597,6 +1597,122 @@ export const FIXED_VALUES = {
     unit: "times",
     decision: { file: "page-feed-discovery.md", item: "9" },
   },
+  // サイトマップから記事を見つける（docs/decisions/page-feed-sitemaps.md）。Rust（crates/page-feed）が持つ値は、
+  // 同じかをテストで確かめる（test/platform/fixed-values-rust.test.ts）。URL の長さは pageArticleUrlChars を使う
+  /** robots.txt から覚える `Sitemap:` の行の数（content.md の 18 も同じ） */
+  sitemapRobotsLinesCount: {
+    value: 5,
+    unit: "count",
+    decision: { file: "page-feed-sitemaps.md", item: "2" },
+  },
+  /** 目次（sitemapindex）をたどる段の数 */
+  sitemapIndexDepthCount: {
+    value: 1,
+    unit: "count",
+    decision: { file: "page-feed-sitemaps.md", item: "2" },
+  },
+  /** 1 回の取得で読むファイルの数。プレビューでは、目次の子がこれを超えるサイトを候補にしない（13） */
+  sitemapFilesCount: {
+    value: 20,
+    unit: "count",
+    decision: { file: "page-feed-sitemaps.md", item: "4、13" },
+  },
+  /** 1 つのファイルの、取る量（gzip のまま）と伸ばしたあとの大きさの上限 */
+  sitemapFileBytes: {
+    value: 10485760,
+    unit: "bytes",
+    decision: { file: "page-feed-sitemaps.md", item: "4" },
+  },
+  /** 1 つのファイルで読む `<loc>` の数 */
+  sitemapLocsPerFileCount: {
+    value: 50000,
+    unit: "count",
+    decision: { file: "page-feed-sitemaps.md", item: "4" },
+  },
+  /** 1 回の取得で取りにいく時間の合計（順番待ちを含めない）。1 つのファイルは pageFetchSeconds */
+  sitemapFetchMinutes: {
+    value: 2,
+    unit: "minutes",
+    decision: { file: "page-feed-sitemaps.md", item: "4" },
+  },
+  /** 順番待ちを含めた 1 回の取得の打ち切り */
+  sitemapFetchCutoffMinutes: {
+    value: 10,
+    unit: "minutes",
+    decision: { file: "page-feed-sitemaps.md", item: "4" },
+  },
+  /** 区切りに合う URL の数（重なりを除く）。1 つのフィードの見た記録の上限も同じ */
+  sitemapMatchedUrlsCount: {
+    value: 5000,
+    unit: "count",
+    decision: { file: "page-feed-sitemaps.md", item: "4、5" },
+  },
+  /** 購読するときに選べる区切りの数 */
+  sitemapPrefixesCount: {
+    value: 5,
+    unit: "count",
+    decision: { file: "page-feed-sitemaps.md", item: "3" },
+  },
+  /** 区切り 1 つの長さ */
+  sitemapPrefixChars: {
+    value: 200,
+    unit: "chars",
+    decision: { file: "page-feed-sitemaps.md", item: "3" },
+  },
+  /** 見た記録の 1 行の見積もり（URL のバイト数に足す。retention.md の 2） */
+  sitemapSeenRowBytes: {
+    value: 128,
+    unit: "bytes",
+    decision: { file: "page-feed-sitemaps.md", item: "5" },
+  },
+  /** 新しい記事の候補が区切りに合う URL のこの割合以上を占めたら、取り込みを保留する */
+  sitemapChangeRatio: {
+    value: 0.5,
+    unit: "ratio",
+    decision: { file: "page-feed-sitemaps.md", item: "7" },
+  },
+  /** この回数続けて保留したら、次の回は受け入れる */
+  sitemapHoldsBeforeAcceptCount: {
+    value: 2,
+    unit: "times",
+    decision: { file: "page-feed-sitemaps.md", item: "7" },
+  },
+  /** 誰も購読していないフィードの記録を消すまでの日数 */
+  sitemapSeenRetentionDays: {
+    value: 30,
+    unit: "days",
+    decision: { file: "page-feed-sitemaps.md", item: "9" },
+  },
+  /** プレビューで読むファイルの数 */
+  sitemapPreviewFilesCount: {
+    value: 3,
+    unit: "count",
+    decision: { file: "page-feed-sitemaps.md", item: "13" },
+  },
+  /** プレビューでサイトマップを読む時間の合計 */
+  sitemapPreviewSeconds: {
+    value: 30,
+    unit: "seconds",
+    decision: { file: "page-feed-sitemaps.md", item: "13" },
+  },
+  /** プレビューで返す区切りの候補の数 */
+  sitemapPreviewGroupsCount: {
+    value: 20,
+    unit: "count",
+    decision: { file: "page-feed-sitemaps.md", item: "13" },
+  },
+  /** プレビューで URL をまとめる区切りの段の数（パスの先頭から） */
+  sitemapPreviewGroupDepthCount: {
+    value: 1,
+    unit: "count",
+    decision: { file: "page-feed-sitemaps.md", item: "13" },
+  },
+  /** プレビューで区切りの候補ごとに返す例の数 */
+  sitemapPreviewExamplesCount: {
+    value: 3,
+    unit: "count",
+    decision: { file: "page-feed-sitemaps.md", item: "13" },
+  },
   /** 帯を除くと縦か横がこれ未満になる画像は一致としない */
   letterboxLowestRatio: { value: 0.5, unit: "ratio", decision: { file: "content.md", item: "21" } },
   /** 幅か高さが 1〜2 と書かれた画像はサムネイルにしない */

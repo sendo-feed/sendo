@@ -1,3 +1,4 @@
+import { gzipSync } from "node:zlib";
 import { describe, expect, it, vi } from "vitest";
 import { GateTicket } from "../../src/fetcher/host-gate";
 import { hostGate } from "../../src/fetcher/polite-fetch";
@@ -112,6 +113,7 @@ describe("GET /api/v1/feeds/preview", () => {
             otherHost: false,
           },
         ],
+        sitemap: null,
       },
     });
     expect(await rowCounts()).toEqual(before);
@@ -295,6 +297,7 @@ describe("GET /api/v1/feeds/preview", () => {
     let running = 0;
     let most = 0;
     const counting: typeof pageFeed = {
+      ...pageFeed,
       findCards: async (input) => {
         running += 1;
         most = Math.max(most, running);
@@ -394,4 +397,807 @@ describe("GET /api/v1/feeds/preview", () => {
     // 1 回目はフィードを探す取得（順番を待たない）、2 回目が一覧のページとしての取得
     expect(order).toEqual(["preview", "preview", "background"]);
   });
+});
+
+/*
+ * サイトマップの区切りの候補（docs/decisions/page-feed-sitemaps.md の 2、4、13）。サイトマップの読み方の細かい
+ * 規則（`<loc>` の数え方、実体、lastmod）は、crates/page-feed のテストで確かめる。同じホストへの取得は 1 秒ずつ
+ * 空けるので、ファイルを何個か読むテストは時間の上限を延ばす
+ */
+
+const SLOW = 20_000;
+
+const xmlResponse = (body: string | Uint8Array, type = "application/xml") =>
+  new Response(body, { headers: { "content-type": type } });
+
+const urlset = (urls: readonly string[]) =>
+  `<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${urls
+    .map((url) => `<url><loc>${url}</loc><lastmod>2026-11-30</lastmod></url>`)
+    .join("")}</urlset>`;
+
+const sitemapIndex = (children: readonly string[]) =>
+  `<?xml version="1.0" encoding="UTF-8"?><sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${children
+    .map((url) => `<sitemap><loc>${url}</loc></sitemap>`)
+    .join("")}</sitemapindex>`;
+
+/** JavaScript で記事を描く一覧のページ（同じホストのカードは 0 件） */
+const scriptPage = (cards = "") =>
+  htmlResponse(html(`<div id="root"></div><script>render()</script>${cards}`));
+
+/** origin の下の、パスの先頭が prefix の URL を count 件 */
+const pages = (origin: string, prefix: string, count: number) =>
+  Array.from({ length: count }, (_, i) => `${origin}${prefix}post-${i + 1}`);
+
+const paths = (calls: readonly { url: string }[]) =>
+  calls.map((call) => new URL(call.url).pathname);
+
+describe("GET /api/v1/feeds/preview（サイトマップ）", () => {
+  it(
+    "同じホストのカードが 0 件なら、サイトマップの同じホストの URL を区切りでまとめ、件数の多い順に返し、状態を変えない",
+    async () => {
+      const s = site((host) => {
+        const origin = `https://${host}`;
+        return {
+          "/news": scriptPage(),
+          "/sitemap.xml": xmlResponse(
+            urlset([
+              ...pages(origin, "/careers/", 2),
+              ...pages(origin, "/inside/", 30),
+              ...pages(origin, "/news/", 5),
+              // 正規化すると同じ URL、区切りそのもの、最初のページ、パスの部分が 1 つの URL
+              `${origin}/inside/post-1/?utm_source=x`,
+              `${origin}/inside/`,
+              `${origin}/`,
+              `${origin}/about`,
+              // 別のホストの URL はまとめに入れない
+              ...pages("https://other.example.org", "/inside/", 40),
+            ]),
+          ),
+        };
+      });
+      const { platform } = createTestPlatform({ fetch: s.fetch, pageFeed });
+      const before = await rowCounts();
+
+      const res = await preview(platform, `${s.origin}/news`);
+
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({
+        kind: "page",
+        feed: null,
+        page: {
+          url: `${s.origin}/news`,
+          title: "ブログ | Example",
+          articles: [],
+          sitemap: {
+            partial: false,
+            groups: [
+              {
+                prefix: "/inside/",
+                count: 30,
+                examples: pages(s.origin, "/inside/", 3),
+              },
+              { prefix: "/news/", count: 5, examples: pages(s.origin, "/news/", 3) },
+              { prefix: "/careers/", count: 2, examples: pages(s.origin, "/careers/", 2) },
+            ],
+          },
+        },
+      });
+      expect(await rowCounts()).toEqual(before);
+      // robots.txt に Sitemap: の行がなければ /sitemap.xml を読む
+      expect(paths(s.calls)).toEqual(["/news", "/robots.txt", "/news", "/sitemap.xml"]);
+    },
+    SLOW,
+  );
+
+  it(
+    "robots.txt の Sitemap: の行のうち、同じホストのものだけを読む",
+    async () => {
+      const s = site(
+        (host) => ({
+          "/news": scriptPage(),
+          "/sitemap.xml": xmlResponse(urlset(pages(`https://${host}`, "/default/", 3))),
+          "/sitemaps/posts.xml": xmlResponse(urlset(pages(`https://${host}`, "/inside/", 4))),
+        }),
+        "",
+      );
+      const other = `${crypto.randomUUID()}.example.org`;
+      const robots = `User-agent: *\nAllow: /\nSitemap: https://${other}/sitemap.xml\nSitemap: ${s.origin}/sitemaps/posts.xml\n`;
+      const fetched = fakeFetch((url) =>
+        url.pathname === "/robots.txt" ? new Response(robots) : s.fetch(url.href),
+      );
+      const { platform } = createTestPlatform({ fetch: fetched.fetch, pageFeed });
+
+      const res = await preview(platform, `${s.origin}/news`);
+
+      expect(res.status).toBe(200);
+      expect(await res.json()).toMatchObject({
+        page: { sitemap: { groups: [{ prefix: "/inside/", count: 4 }], partial: false } },
+      });
+      const urls = fetched.calls.map((call) => call.url);
+      expect(urls).toContain(`${s.origin}/sitemaps/posts.xml`);
+      expect(urls).not.toContain(`${s.origin}/sitemap.xml`);
+      expect(urls.some((url) => new URL(url).hostname === other)).toBe(false);
+    },
+    SLOW,
+  );
+
+  it(
+    "目次は 1 段たどり、目次の中の目次は読まない",
+    async () => {
+      const s = site((host) => {
+        const origin = `https://${host}`;
+        return {
+          "/news": scriptPage(),
+          "/sitemap.xml": xmlResponse(
+            sitemapIndex([`${origin}/sitemap-posts.xml`, `${origin}/sitemap-nested.xml`]),
+          ),
+          "/sitemap-posts.xml": xmlResponse(urlset(pages(origin, "/inside/", 3))),
+          "/sitemap-nested.xml": xmlResponse(sitemapIndex([`${origin}/sitemap-deep.xml`])),
+          "/sitemap-deep.xml": xmlResponse(urlset(pages(origin, "/deep/", 10))),
+        };
+      });
+      const { platform } = createTestPlatform({ fetch: s.fetch, pageFeed });
+
+      const res = await preview(platform, `${s.origin}/news`);
+
+      expect(res.status).toBe(200);
+      expect(await res.json()).toMatchObject({
+        page: { sitemap: { groups: [{ prefix: "/inside/", count: 3 }], partial: false } },
+      });
+      expect(paths(s.calls)).not.toContain("/sitemap-deep.xml");
+    },
+    SLOW,
+  );
+
+  it(
+    "目次の子が 20 個なら、3 個のファイルを読んだところで止めて、途中までの数と途中であることを返す",
+    async () => {
+      const s = site((host) => {
+        const origin = `https://${host}`;
+        const table: Record<string, Page> = {
+          "/news": scriptPage(),
+          "/sitemap.xml": xmlResponse(
+            sitemapIndex(Array.from({ length: 20 }, (_, i) => `${origin}/sitemap-${i + 1}.xml`)),
+          ),
+        };
+        for (let i = 1; i <= 20; i++) {
+          // 子は gzip のまま返す（.xml.gz）
+          table[`/sitemap-${i}.xml`] = xmlResponse(
+            gzipSync(urlset(pages(origin, `/part-${i}/`, i + 1))),
+            "application/x-gzip",
+          );
+        }
+        return table;
+      });
+      const { platform } = createTestPlatform({ fetch: s.fetch, pageFeed });
+
+      const res = await preview(platform, `${s.origin}/news`);
+
+      expect(res.status).toBe(200);
+      expect(await res.json()).toMatchObject({
+        page: {
+          sitemap: {
+            partial: true,
+            groups: [
+              { prefix: "/part-2/", count: 3 },
+              { prefix: "/part-1/", count: 2 },
+            ],
+          },
+        },
+      });
+      expect(paths(s.calls).filter((path) => path.startsWith("/sitemap"))).toEqual([
+        "/sitemap.xml",
+        "/sitemap-1.xml",
+        "/sitemap-2.xml",
+      ]);
+    },
+    SLOW,
+  );
+
+  it(
+    "目次の子が 21 個なら、子を読まずに 422（sitemap_too_large）を返す",
+    async () => {
+      const s = site((host) => ({
+        "/news": scriptPage(card(`https://other.example.org/a`, "別のホストの記事")),
+        "/sitemap.xml": xmlResponse(
+          sitemapIndex(Array.from({ length: 21 }, (_, i) => `https://${host}/sitemap-${i}.xml`)),
+        ),
+      }));
+      const { platform } = createTestPlatform({ fetch: s.fetch, pageFeed });
+
+      const res = await preview(platform, `${s.origin}/news`);
+
+      expect(res.status).toBe(422);
+      expect(await res.json()).toMatchObject({ error: { code: "sitemap_too_large" } });
+      expect(paths(s.calls).filter((path) => path.startsWith("/sitemap"))).toEqual([
+        "/sitemap.xml",
+      ]);
+    },
+    SLOW,
+  );
+
+  it(
+    "伸ばしたあとに 10MB ちょうどの gzip は読む",
+    async () => {
+      const s = site((host) => {
+        const xml = urlset(pages(`https://${host}`, "/inside/", 3));
+        const padded = xml.replace(
+          "</urlset>",
+          `${" ".repeat(10 * 1024 * 1024 - xml.length)}</urlset>`,
+        );
+        return {
+          "/news": scriptPage(),
+          "/sitemap.xml": xmlResponse(gzipSync(padded), "application/gzip"),
+        };
+      });
+      const { platform } = createTestPlatform({ fetch: s.fetch, pageFeed });
+
+      const res = await preview(platform, `${s.origin}/news`);
+
+      expect(res.status).toBe(200);
+      expect(await res.json()).toMatchObject({
+        page: { sitemap: { groups: [{ prefix: "/inside/", count: 3 }] } },
+      });
+    },
+    SLOW,
+  );
+
+  it.each([
+    [
+      "伸ばしたあとに 10MB を超える gzip",
+      // 0 の並びはよく縮むので、64MB 分の gzip でも 64KB ほど。伸ばしきる前に止める
+      () => xmlResponse(gzipSync(Buffer.alloc(64 * 1024 * 1024)), "application/gzip"),
+    ],
+    [
+      "取る量が 10MB を超えるファイル",
+      () => xmlResponse(`<urlset>${" ".repeat(10 * 1024 * 1024)}</urlset>`),
+    ],
+  ])(
+    "%sは、422（sitemap_too_large）を返す",
+    async (_, respond) => {
+      const s = site(() => ({ "/news": scriptPage(), "/sitemap.xml": respond }));
+      const { platform } = createTestPlatform({ fetch: s.fetch, pageFeed });
+
+      const started = performance.now();
+      const res = await preview(platform, `${s.origin}/news`);
+
+      expect(res.status).toBe(422);
+      expect(await res.json()).toMatchObject({ error: { code: "sitemap_too_large" } });
+      expect(performance.now() - started).toBeLessThan(SLOW);
+    },
+    SLOW,
+  );
+
+  it(
+    "DTD で定義した実体は展開せず、実体を使った URL は数えない",
+    async () => {
+      const s = site((host) => {
+        const origin = `https://${host}`;
+        // 実体を重ねて大きくする定義（billion laughs）も読まない
+        const laughs = Array.from(
+          { length: 20 },
+          (_, i) => `<!ENTITY l${i + 1} "${`&l${i};`.repeat(10)}">`,
+        ).join("");
+        const xml = urlset([
+          ...pages(origin, "/inside/", 2),
+          `${origin}&secret;`,
+          `&site;/hidden/a`,
+          `${origin}/laughs/&l20;`,
+        ]).replace(
+          "<urlset",
+          `<!DOCTYPE urlset [<!ENTITY secret "/hidden/b"><!ENTITY site "${origin}"><!ENTITY l0 "lol">${laughs}]><urlset`,
+        );
+        return { "/news": scriptPage(), "/sitemap.xml": xmlResponse(xml) };
+      });
+      const { platform } = createTestPlatform({ fetch: s.fetch, pageFeed });
+
+      const res = await preview(platform, `${s.origin}/news`);
+
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as { page: { sitemap: { groups: { prefix: string }[] } } };
+      expect(body.page.sitemap.groups).toEqual([
+        { prefix: "/inside/", count: 2, examples: pages(s.origin, "/inside/", 2) },
+      ]);
+    },
+    SLOW,
+  );
+
+  it(
+    "サイトマップがなければ（404）、別のホストのカードをカードの方式で返す",
+    async () => {
+      const s = site(() => ({
+        "/news": scriptPage(card("https://other.example.org/news/1", "別のホストの記事")),
+      }));
+      const { platform } = createTestPlatform({ fetch: s.fetch, pageFeed });
+
+      const res = await preview(platform, `${s.origin}/news`);
+
+      expect(res.status).toBe(200);
+      expect(await res.json()).toMatchObject({
+        kind: "page",
+        page: {
+          articles: [{ url: "https://other.example.org/news/1", otherHost: true }],
+          sitemap: null,
+        },
+      });
+      expect(paths(s.calls)).toContain("/sitemap.xml");
+    },
+    SLOW,
+  );
+
+  it(
+    "サイトマップが robots.txt で許されていなければ取りにいかず、別のホストのカードもなければ 422（no_articles）",
+    async () => {
+      const s = site(
+        (host) => ({
+          "/news": scriptPage(),
+          "/sitemap.xml": xmlResponse(urlset(pages(`https://${host}`, "/inside/", 3))),
+        }),
+        "User-agent: Sendo\nDisallow: /sitemap",
+      );
+      const { platform } = createTestPlatform({ fetch: s.fetch, pageFeed });
+
+      const res = await preview(platform, `${s.origin}/news`);
+
+      expect(res.status).toBe(422);
+      expect(await res.json()).toMatchObject({ error: { code: "no_articles" } });
+      expect(paths(s.calls)).not.toContain("/sitemap.xml");
+    },
+    SLOW,
+  );
+
+  it(
+    "別のホストへリダイレクトするサイトマップは、行き先を取りにいかず、読めなかったものとする",
+    async () => {
+      const other = `${crypto.randomUUID()}.example.org`;
+      const s = site(() => ({
+        "/news": scriptPage(),
+        "/sitemap.xml": () =>
+          new Response(null, {
+            status: 301,
+            headers: { location: `https://${other}/sitemap.xml` },
+          }),
+      }));
+      const { platform } = createTestPlatform({ fetch: s.fetch, pageFeed });
+
+      const res = await preview(platform, `${s.origin}/news`);
+
+      expect(res.status).toBe(422);
+      expect(await res.json()).toMatchObject({ error: { code: "no_articles" } });
+      expect(s.calls.some((call) => new URL(call.url).hostname === other)).toBe(false);
+    },
+    SLOW,
+  );
+
+  it(
+    "目次の子の一部が読めない（ない、別のホストを指す）サイトは、422（sitemap_unreadable）を返す",
+    async () => {
+      for (const missing of [
+        (origin: string) => `${origin}/sitemap-missing.xml`,
+        () => "https://cdn.example.net/sitemap.xml",
+      ]) {
+        const s = site((host) => {
+          const origin = `https://${host}`;
+          return {
+            "/news": scriptPage(),
+            "/sitemap.xml": xmlResponse(sitemapIndex([`${origin}/sitemap-1.xml`, missing(origin)])),
+            "/sitemap-1.xml": xmlResponse(urlset(pages(origin, "/inside/", 3))),
+          };
+        });
+        const { platform } = createTestPlatform({ fetch: s.fetch, pageFeed });
+
+        const res = await preview(platform, `${s.origin}/news`);
+
+        expect(res.status).toBe(422);
+        expect(await res.json()).toMatchObject({ error: { code: "sitemap_unreadable" } });
+        expect(s.calls.some((call) => new URL(call.url).hostname === "cdn.example.net")).toBe(
+          false,
+        );
+      }
+    },
+    SLOW,
+  );
+
+  it(
+    "別のホストのカードがあれば、サイトマップの区切りの候補と並べて返す",
+    async () => {
+      const s = site((host) => ({
+        "/news": scriptPage(card("https://other.example.org/news/1", "別のホストの記事")),
+        // www. の有無は同じホストとみなす
+        "/sitemap.xml": xmlResponse(
+          urlset([...pages(`https://${host}`, "/inside/", 3), `https://www.${host}/inside/www`]),
+        ),
+      }));
+      const { platform } = createTestPlatform({ fetch: s.fetch, pageFeed });
+
+      const res = await preview(platform, `${s.origin}/news`);
+
+      expect(res.status).toBe(200);
+      expect(await res.json()).toMatchObject({
+        page: {
+          articles: [{ url: "https://other.example.org/news/1", otherHost: true }],
+          sitemap: { groups: [{ prefix: "/inside/", count: 4 }], partial: false },
+        },
+      });
+    },
+    SLOW,
+  );
+
+  it("同じホストのカードが 1 件以上あれば、サイトマップを読まない", async () => {
+    const s = site((host) => ({
+      "/blog": htmlResponse(html(card("/blog/a", "記事"))),
+      "/sitemap.xml": xmlResponse(urlset(pages(`https://${host}`, "/inside/", 3))),
+    }));
+    const { platform } = createTestPlatform({ fetch: s.fetch, pageFeed });
+
+    const res = await preview(platform, `${s.origin}/blog`);
+
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ page: { sitemap: null } });
+    expect(paths(s.calls)).toEqual(["/blog", "/robots.txt", "/blog"]);
+  });
+
+  it.each([
+    ["別のホストのカードがなくても", ""],
+    ["別のホストのカードがあっても", card("https://other.example.org/news/1", "別のホストの記事")],
+  ])(
+    "最初に読むサイトマップが一時的に取れなければ（503）、%s 422（fetch_failed）を返す",
+    async (_, cards) => {
+      const s = site(() => ({
+        "/news": scriptPage(cards),
+        "/sitemap.xml": () => new Response("unavailable", { status: 503 }),
+      }));
+      const { platform } = createTestPlatform({ fetch: s.fetch, pageFeed });
+
+      const res = await preview(platform, `${s.origin}/news`);
+
+      expect(res.status).toBe(422);
+      expect(await res.json()).toMatchObject({ error: { code: "fetch_failed" } });
+    },
+    SLOW,
+  );
+
+  it(
+    "目次の子が一時的に取れなければ（503）、422（fetch_failed）を返す",
+    async () => {
+      const s = site((host) => {
+        const origin = `https://${host}`;
+        return {
+          "/news": scriptPage(),
+          "/sitemap.xml": xmlResponse(
+            sitemapIndex([`${origin}/sitemap-1.xml`, `${origin}/sitemap-2.xml`]),
+          ),
+          "/sitemap-1.xml": () => new Response("unavailable", { status: 503 }),
+          "/sitemap-2.xml": xmlResponse(urlset(pages(origin, "/inside/", 3))),
+        };
+      });
+      const { platform } = createTestPlatform({ fetch: s.fetch, pageFeed });
+
+      const res = await preview(platform, `${s.origin}/news`);
+
+      expect(res.status).toBe(422);
+      expect(await res.json()).toMatchObject({ error: { code: "fetch_failed" } });
+      // 一時的な失敗で止め、残りのファイルは読まない
+      expect(paths(s.calls)).not.toContain("/sitemap-2.xml");
+    },
+    SLOW,
+  );
+
+  it(
+    "30 秒を過ぎたら、次のファイルを読まずに、途中までの数と途中であることを返す",
+    async () => {
+      let offsetMs = 0;
+      const s = site((host) => {
+        const origin = `https://${host}`;
+        return {
+          "/news": scriptPage(),
+          "/sitemap-1.xml": () => {
+            // 1 つ目のファイルを取っている間に 30 秒を過ぎる
+            offsetMs = 30_000;
+            return xmlResponse(urlset(pages(origin, "/inside/", 3)));
+          },
+          "/sitemap-2.xml": xmlResponse(urlset(pages(origin, "/news/", 5))),
+        };
+      }, "");
+      const robots = `User-agent: *\nAllow: /\nSitemap: ${s.origin}/sitemap-1.xml\nSitemap: ${s.origin}/sitemap-2.xml\n`;
+      const fetched = fakeFetch((url) =>
+        url.pathname === "/robots.txt" ? new Response(robots) : s.fetch(url.href),
+      );
+      const { platform } = createTestPlatform({
+        fetch: fetched.fetch,
+        pageFeed,
+        now: () => new Date(Date.now() + offsetMs),
+      });
+
+      const res = await preview(platform, `${s.origin}/news`);
+
+      expect(res.status).toBe(200);
+      expect(await res.json()).toMatchObject({
+        page: {
+          sitemap: { partial: true, groups: [{ prefix: "/inside/", count: 3 }] },
+        },
+      });
+      expect(paths(fetched.calls)).not.toContain("/sitemap-2.xml");
+    },
+    SLOW,
+  );
+
+  it(
+    "区切りが 21 個あれば、件数の多い順（同じ数ならサイトマップで先に出た順）に 20 個で切る",
+    async () => {
+      const s = site((host) => {
+        const origin = `https://${host}`;
+        const sections = Array.from(
+          { length: 21 },
+          (_, i) => `/s${String(i + 1).padStart(2, "0")}/`,
+        );
+        return {
+          "/news": scriptPage(),
+          "/sitemap.xml": xmlResponse(
+            urlset([
+              ...sections.map((section) => `${origin}${section}a`),
+              // いちばん後ろの区切りだけが 2 件
+              `${origin}/s21/b`,
+            ]),
+          ),
+        };
+      });
+      const { platform } = createTestPlatform({ fetch: s.fetch, pageFeed });
+
+      const res = await preview(platform, `${s.origin}/news`);
+
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as {
+        page: { sitemap: { groups: { prefix: string; count: number }[] } };
+      };
+      expect(body.page.sitemap.groups.map((group) => [group.prefix, group.count])).toEqual([
+        ["/s21/", 2],
+        ...Array.from({ length: 19 }, (_, i) => [`/s${String(i + 1).padStart(2, "0")}/`, 1]),
+      ]);
+    },
+    SLOW,
+  );
+
+  it(
+    "URL がちょうど 2,048 文字なら数え、2,049 文字なら数えない",
+    async () => {
+      const s = site((host) => {
+        const base = `https://${host}/inside/`;
+        const ofLength = (length: number) => `${base}${"a".repeat(length - base.length)}`;
+        return {
+          "/news": scriptPage(),
+          "/sitemap.xml": xmlResponse(urlset([ofLength(2048), ofLength(2049)])),
+        };
+      });
+      const { platform } = createTestPlatform({ fetch: s.fetch, pageFeed });
+
+      const res = await preview(platform, `${s.origin}/news`);
+
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as {
+        page: { sitemap: { groups: { count: number; examples: string[] }[] } };
+      };
+      expect(body.page.sitemap.groups).toHaveLength(1);
+      expect(body.page.sitemap.groups[0]?.count).toBe(1);
+      expect(body.page.sitemap.groups[0]?.examples.map((url) => url.length)).toEqual([2048]);
+    },
+    SLOW,
+  );
+
+  it(
+    "空の <urlset> だけで、別のホストのカードもなければ 422（no_articles）",
+    async () => {
+      const s = site(() => ({
+        "/news": scriptPage(),
+        "/sitemap.xml": xmlResponse('<?xml version="1.0"?><urlset></urlset>'),
+      }));
+      const { platform } = createTestPlatform({ fetch: s.fetch, pageFeed });
+
+      const res = await preview(platform, `${s.origin}/news`);
+
+      expect(res.status).toBe(422);
+      expect(await res.json()).toMatchObject({ error: { code: "no_articles" } });
+    },
+    SLOW,
+  );
+
+  it(
+    "一覧のページのホストが www. で始まっても、www. を 2 回外さずに比べる",
+    async () => {
+      const host = `www.www.${crypto.randomUUID()}.example.com`;
+      const origin = `https://${host}`;
+      const fetched = fakeFetch((url) => {
+        if (url.pathname === "/robots.txt") return new Response("");
+        if (url.hostname !== host) return new Response("not found", { status: 404 });
+        if (url.pathname === "/news") return scriptPage();
+        if (url.pathname === "/sitemap.xml") {
+          return xmlResponse(urlset(pages(origin, "/inside/", 3)));
+        }
+        return new Response("not found", { status: 404 });
+      });
+      const { platform } = createTestPlatform({ fetch: fetched.fetch, pageFeed });
+
+      const res = await preview(platform, `${origin}/news`);
+
+      expect(res.status).toBe(200);
+      expect(await res.json()).toMatchObject({
+        page: { sitemap: { groups: [{ prefix: "/inside/", count: 3 }] } },
+      });
+    },
+    SLOW,
+  );
+
+  it(
+    "並べて頼まれても、サイトマップを読むのは同時に 1 本だけ",
+    async () => {
+      let running = 0;
+      let most = 0;
+      const counting: typeof pageFeed = {
+        ...pageFeed,
+        readSitemap: async (input) => {
+          running += 1;
+          most = Math.max(most, running);
+          await new Promise((resolve) => setTimeout(resolve, 20));
+          running -= 1;
+          return pageFeed.readSitemap(input);
+        },
+      };
+      const sites = [0, 1, 2].map(() =>
+        site((host) => ({
+          "/news": () => scriptPage(),
+          "/sitemap.xml": () => xmlResponse(urlset(pages(`https://${host}`, "/inside/", 3))),
+        })),
+      );
+      const fetch: typeof globalThis.fetch = (input, init) => {
+        const url = new URL(input instanceof Request ? input.url : String(input));
+        const owner = sites.find((s) => s.host === url.hostname);
+        return owner
+          ? owner.fetch(input, init)
+          : Promise.resolve(new Response("", { status: 404 }));
+      };
+      const { platform } = createTestPlatform({ fetch, pageFeed: counting });
+
+      const responses = await Promise.all(sites.map((s) => preview(platform, `${s.origin}/news`)));
+
+      expect(responses.map((res) => res.status)).toEqual([200, 200, 200]);
+      expect(most).toBe(1);
+    },
+    SLOW,
+  );
+
+  /** 取得を中断される（時間切れ）まで応答を返さない */
+  const untilAborted = (init: RequestInit | undefined) =>
+    new Promise<Response>((_, reject) => {
+      const signal = init?.signal;
+      if (!signal) return;
+      signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+    });
+
+  /** 時刻をテストの中だけで進める（実際の時間では進まない） */
+  function virtualClock() {
+    let ms = Date.now();
+    return {
+      now: () => new Date(ms),
+      advance: (by: number) => {
+        ms += by;
+      },
+    };
+  }
+
+  /** robots.txt の Sitemap: の行で、sitemap-1.xml と sitemap-2.xml を最初に読むファイルにするサイト */
+  function twoRootSite(
+    respond: (
+      path: string,
+      origin: string,
+      init: RequestInit | undefined,
+    ) => Response | Promise<Response> | undefined,
+  ) {
+    const host = `${crypto.randomUUID()}.example.com`;
+    const origin = `https://${host}`;
+    const robots = `User-agent: *\nAllow: /\nSitemap: ${origin}/sitemap-1.xml\nSitemap: ${origin}/sitemap-2.xml\n`;
+    const fetched = fakeFetch((url, init) => {
+      if (url.pathname === "/robots.txt") return new Response(robots);
+      if (url.hostname !== host) return new Response("not found", { status: 404 });
+      if (url.pathname === "/news") return scriptPage();
+      return respond(url.pathname, origin, init) ?? new Response("not found", { status: 404 });
+    });
+    return { origin, ...fetched };
+  }
+
+  it(
+    "1 つも読めないうちに 30 秒を過ぎたら（1 つ目が 404）、ないとはみなさず 422（fetch_failed）を返す",
+    async () => {
+      const clock = virtualClock();
+      const s = twoRootSite((path, origin) => {
+        if (path === "/sitemap-1.xml") {
+          clock.advance(30_000);
+          return new Response("not found", { status: 404 });
+        }
+        if (path === "/sitemap-2.xml") return xmlResponse(urlset(pages(origin, "/inside/", 3)));
+        return undefined;
+      });
+      const { platform } = createTestPlatform({ fetch: s.fetch, pageFeed, now: clock.now });
+
+      const res = await preview(platform, `${s.origin}/news`);
+
+      expect(res.status).toBe(422);
+      expect(await res.json()).toMatchObject({ error: { code: "fetch_failed" } });
+      expect(paths(s.calls)).not.toContain("/sitemap-2.xml");
+    },
+    SLOW,
+  );
+
+  it(
+    "ファイルを取っている途中で、30 秒の残りに届いたら、途中までの数と途中であることを返す",
+    async () => {
+      const clock = virtualClock();
+      const s = twoRootSite((path, origin, init) => {
+        if (path === "/sitemap-1.xml") {
+          // 残りを 100ms にする（1 つのファイルの上限の 10 秒より短い）
+          clock.advance(30_000 - 100);
+          return xmlResponse(urlset(pages(origin, "/inside/", 3)));
+        }
+        if (path === "/sitemap-2.xml") return untilAborted(init);
+        return undefined;
+      });
+      const { platform } = createTestPlatform({ fetch: s.fetch, pageFeed, now: clock.now });
+
+      const res = await preview(platform, `${s.origin}/news`);
+
+      expect(res.status).toBe(200);
+      expect(await res.json()).toMatchObject({
+        page: { sitemap: { partial: true, groups: [{ prefix: "/inside/", count: 3 }] } },
+      });
+      expect(paths(s.calls)).toContain("/sitemap-2.xml");
+    },
+    SLOW,
+  );
+
+  it(
+    "1 つのファイルの上限（10 秒）で時間切れになったら、422（fetch_failed）を返す",
+    async () => {
+      // 1 つのファイルの上限（10 秒）を、このテストの中だけ 50ms にする
+      const timeout = AbortSignal.timeout.bind(AbortSignal);
+      const spy = vi
+        .spyOn(AbortSignal, "timeout")
+        .mockImplementation((ms) => timeout(ms === 10_000 ? 50 : ms));
+      try {
+        const s = twoRootSite((path, _, init) =>
+          path === "/sitemap-1.xml" ? untilAborted(init) : undefined,
+        );
+        const { platform } = createTestPlatform({ fetch: s.fetch, pageFeed });
+
+        const res = await preview(platform, `${s.origin}/news`);
+
+        expect(res.status).toBe(422);
+        expect(await res.json()).toMatchObject({ error: { code: "fetch_failed" } });
+        expect(paths(s.calls)).not.toContain("/sitemap-2.xml");
+      } finally {
+        spy.mockRestore();
+      }
+    },
+    SLOW,
+  );
+
+  it.each([
+    ["429 が返った", () => new Response("slow down", { status: 429 })],
+    [
+      "接続できない",
+      () => {
+        throw new TypeError("fetch failed", { cause: new Error("connect ECONNREFUSED") });
+      },
+    ],
+  ])(
+    "サイトマップに %sときは、422（fetch_failed）を返す",
+    async (_, respond) => {
+      const s = site(() => ({ "/news": scriptPage(), "/sitemap.xml": respond }));
+      const { platform } = createTestPlatform({ fetch: s.fetch, pageFeed });
+
+      const res = await preview(platform, `${s.origin}/news`);
+
+      expect(res.status).toBe(422);
+      expect(await res.json()).toMatchObject({ error: { code: "fetch_failed" } });
+    },
+    SLOW,
+  );
 });

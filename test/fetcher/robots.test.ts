@@ -5,6 +5,7 @@ import {
   isAllowedByRules,
   normalizePath,
   parseRobotsTxt,
+  parseSitemapLines,
   ROBOTS_TTL_MS,
   ROBOTS_UNREACHABLE_TTL_MS,
   RobotsCache,
@@ -293,7 +294,11 @@ describe("fetchRobotsTxt", () => {
   it("2xx なら読む。User-Agent を付け、決めたヘッダーだけを送る", async () => {
     const { fetch, calls } = robotsFetch(() => new Response("User-agent: *\nDisallow: /x\n"));
     const result = await fetchRobotsTxt("https://example.com", { fetch });
-    expect(result).toEqual({ status: "fetched", rules: [{ allow: false, pattern: "/x" }] });
+    expect(result).toEqual({
+      status: "fetched",
+      rules: [{ allow: false, pattern: "/x" }],
+      sitemaps: [],
+    });
     expect(calls.map((call) => call.url)).toEqual(["https://example.com/robots.txt"]);
     expect(calls[0]?.headers.get("user-agent")).toBe(USER_AGENT);
     expect(calls[0]?.headers.get("cookie")).toBeNull();
@@ -418,7 +423,11 @@ describe("fetchRobotsTxt", () => {
       fetch,
       maxBytes: head.length + "Disallow: /".length,
     });
-    expect(result).toEqual({ status: "fetched", rules: [{ allow: false, pattern: "/a" }] });
+    expect(result).toEqual({
+      status: "fetched",
+      rules: [{ allow: false, pattern: "/a" }],
+      sitemaps: [],
+    });
   });
 
   it.each([
@@ -432,7 +441,11 @@ describe("fetchRobotsTxt", () => {
       fetch,
       maxBytes: head.length + 100,
     });
-    expect(result).toEqual({ status: "fetched", rules: [{ allow: false, pattern: "/private" }] });
+    expect(result).toEqual({
+      status: "fetched",
+      rules: [{ allow: false, pattern: "/private" }],
+      sitemaps: [],
+    });
   });
 
   it("既定では 500KiB まで読む", async () => {
@@ -442,6 +455,7 @@ describe("fetchRobotsTxt", () => {
     expect(await fetchRobotsTxt("https://example.com", { fetch })).toEqual({
       status: "fetched",
       rules: [],
+      sitemaps: [],
     });
   });
 });
@@ -464,6 +478,65 @@ describe("readPrefix", () => {
     expect(await read(stream("abc", "def"), 6)).toEqual({ text: "abcdef", truncated: false });
     expect(await read(stream("abc", "def"), 3)).toEqual({ text: "abc", truncated: true });
     expect(await read(null, 3)).toEqual({ text: "", truncated: false });
+  });
+});
+
+describe("Sitemap: の行（docs/decisions/page-feed-sitemaps.md の 2）", () => {
+  it("グループによらず、書かれた順に 5 件まで覚える。規則の読み方は変えない", () => {
+    const txt = [
+      "Sitemap: https://example.com/sitemap-1.xml",
+      "User-agent: *",
+      "sitemap:https://example.com/sitemap-2.xml # コメント",
+      "Disallow: /private",
+      "SITEMAP: https://cdn.example.net/sitemap-3.xml",
+      "Sitemap: /relative.xml",
+      "Sitemap: ftp://example.com/sitemap.xml",
+      "Sitemap: ",
+      `Sitemap: https://example.com/${"a".repeat(2048)}.xml`,
+      "Sitemap: https://example.com/sitemap-1.xml",
+      "Sitemap: https://example.com/sitemap-4.xml",
+      "Sitemap: http://example.com/sitemap-5.xml",
+      "Sitemap: https://example.com/sitemap-6.xml",
+    ].join("\n");
+    expect(parseSitemapLines(txt)).toEqual([
+      "https://example.com/sitemap-1.xml",
+      "https://example.com/sitemap-2.xml",
+      "https://cdn.example.net/sitemap-3.xml",
+      "https://example.com/sitemap-4.xml",
+      "http://example.com/sitemap-5.xml",
+    ]);
+    expect(parseRobotsTxt(txt)).toEqual([{ allow: false, pattern: "/private" }]);
+  });
+
+  it("取った robots.txt の結果に、規則と一緒に覚え、置いた結果から返す", async () => {
+    const { fetch, calls } = robotsFetch(
+      () => new Response("User-agent: *\nDisallow: /x\nSitemap: https://example.com/s.xml\n"),
+    );
+    const cache = new RobotsCache();
+    const now = new Date();
+    expect(await fetchRobotsTxt("https://example.com", { fetch })).toEqual({
+      status: "fetched",
+      rules: [{ allow: false, pattern: "/x" }],
+      sitemaps: ["https://example.com/s.xml"],
+    });
+    expect(await cache.isAllowed(new URL("https://example.com/x"), { fetch, now })).toBe(false);
+    expect(await cache.sitemaps(new URL("https://example.com/news"), { fetch, now })).toEqual([
+      "https://example.com/s.xml",
+    ]);
+    // 2 回目からは置いた結果を使う
+    expect(calls).toHaveLength(2);
+  });
+
+  it("robots.txt がない、届かないときは空", async () => {
+    const now = new Date();
+    for (const status of [404, 503]) {
+      const { fetch } = robotsFetch(
+        () => new Response("Sitemap: https://example.com/s.xml", { status }),
+      );
+      expect(
+        await new RobotsCache().sitemaps(new URL("https://example.com/"), { fetch, now }),
+      ).toEqual([]);
+    }
   });
 });
 

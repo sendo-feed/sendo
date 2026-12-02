@@ -136,9 +136,39 @@ const PreviewSchema = z
             }),
           )
           .openapi({ description: "ページの上から順の記事" }),
+        sitemap: z
+          .object({
+            partial: z.boolean().openapi({
+              description:
+                "ファイルの数か時間の上限で、サイトマップを途中まで読んで止めたか。止めたら、count はそこまでの数",
+            }),
+            groups: z
+              .array(
+                z.object({
+                  prefix: z.string().openapi({
+                    description: "パスの先頭の区切り（例：/inside/）。購読するときに選ぶ",
+                  }),
+                  count: z.number().int().openapi({
+                    description: "区切りに合う URL の数（正規化した URL の重なりを除く）",
+                  }),
+                  examples: z.array(z.string()).openapi({
+                    description: "区切りに合う URL の例（サイトマップの順に 3 件まで）",
+                  }),
+                }),
+              )
+              .openapi({ description: "区切りの候補。数の多い順に 20 個まで" }),
+          })
+          .nullable()
+          .openapi({
+            description:
+              "同じホストのカードが 0 件で、サイトマップ（robots.txt の Sitemap: の行のうち同じホストのもの、なければ /sitemap.xml）から区切りの候補が見つかったときの候補。それ以外は null",
+          }),
       })
       .nullable()
-      .openapi({ description: "kind が page のとき、一覧のページで見つかる記事" }),
+      .openapi({
+        description:
+          "kind が page のとき、一覧のページで見つかる記事と、サイトマップの区切りの候補。同じホストのカードが 0 件なら、articles には別のホストのカードだけが並ぶ（空のこともある）",
+      }),
   })
   .openapi("SubscriptionPreview");
 
@@ -150,7 +180,9 @@ const previewRoute = createRoute({
     "購読はしない。URL からふつうのフィードが見つかればそれを返す（kind: feed）。",
     "見つからなければ、そのページを記事の一覧のページとして読み、見つけた記事を返す（kind: page）。",
     "一覧のページの取得は、robots.txt と同じホストへの順番を守る。",
-    "記事が見つからなければ 422（no_articles）、robots.txt で許されていなければ 422（robots_disallowed）、",
+    "同じホストの記事のカードが 0 件なら、同じホストのサイトマップを 3 ファイル・30 秒まで読み、URL をパスの先頭の区切りでまとめた候補を返す（page.sitemap）。",
+    "サイトマップの目次の子が 20 個を超えるか、ファイルが大きすぎれば 422（sitemap_too_large）、一部のファイルしか読めなければ 422（sitemap_unreadable）、一時的に取れなければ（5xx、429、時間切れなど）422（fetch_failed）を返す。",
+    "記事のカードもサイトマップの候補もなければ 422（no_articles）、robots.txt で許されていなければ 422（robots_disallowed）、",
     "取れなければ 422（fetch_failed）を返す。同時に進めるプレビューが多いときは、取りにいかずに 503（preview_busy）を返す。",
   ].join("\n"),
   request: { query: z.object({ url: z.string().max(2048) }) },
@@ -161,7 +193,7 @@ const previewRoute = createRoute({
     },
     400: error("URL が正しくない、または取得が許されていない"),
     422: error(
-      "記事が見つからない（no_articles）、robots.txt で許されていない（robots_disallowed）、取れない（fetch_failed）",
+      "記事が見つからない（no_articles）、robots.txt で許されていない（robots_disallowed）、取れない（fetch_failed）、サイトマップが大きすぎる（sitemap_too_large）、サイトマップの一部が読めない（sitemap_unreadable）",
     ),
     503: error("同時に進めるプレビューが多い（preview_busy）。あとで試せる"),
   },
