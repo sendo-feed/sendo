@@ -237,6 +237,27 @@ export async function findPageArticleFeedsToRepick(
   return rows.map((row) => row.feedId);
 }
 
+/**
+ * そのフィードの、まだ記事にしていない待ちの行（諦めた行を除く）の見つけた時刻のうち、since より後のものを、
+ * 新しい順に limit 件まで返す。取得の間隔を決める記事のペースに、記事と合わせて数える
+ * （docs/decisions/page-feed-discovery.md の 8、jobs.md の 7）。記事を入れたあとで消す前の行は、記事と
+ * 重ねて数えないよう除く。行はフィードごとに上限があり、フィードの索引で引く
+ */
+export async function recentPageArticleFoundAt(
+  db: Database,
+  input: { feedId: string; since: Date; limit: number },
+): Promise<Date[]> {
+  const rows = await db.all<{ foundAt: number }>(sql`
+    select q.found_at as foundAt from page_article_queue q
+    where q.feed_id = ${input.feedId} and q.given_up_at is null
+      and q.found_at > ${input.since.getTime()}
+      and not ${articleExists("q")}
+    order by q.found_at desc
+    limit ${input.limit}
+  `);
+  return rows.map((row) => new Date(row.foundAt));
+}
+
 /** 諦めた行を残す長さ（決定の 1） */
 export const GIVEN_UP_RETENTION_MS =
   FIXED_VALUES.pageArticleGiveUpRetentionDays.value * 24 * 60 * 60 * 1000;

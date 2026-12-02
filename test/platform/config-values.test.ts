@@ -41,6 +41,7 @@ const DEFAULTS = {
   analysisBackfillScanPerJobCount: 1000,
   analysisRepickPerScheduleCount: 1000,
   pageArticleRepickPerScheduleCount: 200,
+  pageFeedFetchIntervalMinutes: 60,
   pageFeedNewPerFetchCount: 50,
   searchIndexPerJobCount: 50,
   searchIndexBackfillPerScheduleCount: 100,

@@ -122,3 +122,13 @@ export function storageLimitBytes(values: Pick<ConfigValues, "storageLimitMib">)
 export function fetchIntervalMs(values: Pick<ConfigValues, "fetchIntervalMinutes">): number {
   return values.fetchIntervalMinutes * 60 * 1000;
 }
+
+/**
+ * 記事の一覧のページから作るフィードの取得の間隔の下限（ミリ秒）。設定の間隔と PAGE_FEED_FETCH_INTERVAL_MINUTES の
+ * 長いほう（docs/decisions/page-feed-discovery.md の 8、jobs.md の 7）
+ */
+export function pageFeedFetchIntervalMs(
+  values: Pick<ConfigValues, "fetchIntervalMinutes" | "pageFeedFetchIntervalMinutes">,
+): number {
+  return Math.max(values.fetchIntervalMinutes, values.pageFeedFetchIntervalMinutes) * 60 * 1000;
+}

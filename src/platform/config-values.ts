@@ -253,6 +253,20 @@ export const CONFIG_VALUES = {
       "見つけたときに仕事を積むので、拾い直すのは積めなかった仕事とやり直しだけ。数人で使う規模なら、1 回の区切りで拾い終わる",
     whenToChange: "一覧のページのフィードを数百購読し、拾い直しが区切りを越えて残るときは増やす",
   },
+  pageFeedFetchIntervalMinutes: {
+    env: "PAGE_FEED_FETCH_INTERVAL_MINUTES",
+    default: 60,
+    min: 30,
+    max: 10080,
+    unit: "minutes",
+    decision: { file: "page-feed-discovery.md", item: "8" },
+    summary:
+      "記事の一覧のページから作るフィードを取りにいく間隔の下限。FETCH_INTERVAL_MINUTES より短ければ、そちらを使う",
+    reason:
+      "一覧のページはフィードより重く、サイトが機械に読ませるために出したものではない。1 時間おきなら、新しい記事に気づくまで平均 30 分で済み、相手への取得は 1 日 24 回まで",
+    whenToChange:
+      "相手への取得を減らしたいときは延ばす。新しい記事に早く気づきたいときは縮める（30 分より短くはしない）",
+  },
   pageFeedNewPerFetchCount: {
     env: "PAGE_FEED_NEW_PER_FETCH_COUNT",
     default: 50,

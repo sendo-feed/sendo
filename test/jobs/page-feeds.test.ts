@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { insertArticles } from "../../src/db/articles";
 import { insertPageArticleCandidates } from "../../src/db/page-article-queue";
 import { readStorageUsage } from "../../src/db/storage";
 import { runJob } from "../../src/jobs";
@@ -1879,5 +1880,461 @@ describe("ページの作りの判定の途中で失敗する・ほかの操作�
     expect((await layoutOf(feedId))?.baseline).toBe(
       await urlSet([...fresh, ...original].map((card) => card.url)),
     );
+  });
+});
+
+/** フィードの記事の「フィードに載っている」印（URL ごと。1 か 0） */
+async function marksOf(feedId: string) {
+  const { results } = await testDb
+    .prepare("SELECT url, in_current_feed AS mark FROM articles WHERE feed_id = ?")
+    .bind(feedId)
+    .all<{ url: string; mark: number }>();
+  return Object.fromEntries(results.map((row) => [row.url, row.mark]));
+}
+
+/** 記事の行に入っているか */
+async function hasArticle(feedId: string, url: string) {
+  return (await articleByUrl(feedId, url)) !== undefined;
+}
+
+/** 決めた取得の間隔と、次の取得の時刻（今からの長さ） */
+async function scheduleOf(world: World, feedId: string) {
+  const row = await testDb
+    .prepare("SELECT fetch_interval_ms AS interval, next_fetch_at AS next FROM feeds WHERE id = ?")
+    .bind(feedId)
+    .first<{ interval: number | null; next: number }>();
+  return { interval: row?.interval ?? null, wait: (row?.next ?? 0) - world.now().getTime() };
+}
+
+/** 記事のページを置かない URL のカードを n 枚作る（一覧の取得だけを動かすテストのため） */
+function plainCards(n: number, title: string): Card[] {
+  const host = `${crypto.randomUUID()}.example.com`;
+  return Array.from({ length: n }, (_, i) => ({
+    url: `https://${host}/posts/${i + 1}`,
+    title: `${title} ${i + 1}`,
+  }));
+}
+
+/** フィードの記事を直接入れる（何日も前からの記事を、取得と記事のページの仕事を繰り返さずに用意する） */
+async function addArticles(
+  world: World,
+  feedId: string,
+  rows: readonly { url: string; publishedAt: Date; timeKnown?: boolean }[],
+) {
+  await insertArticles(
+    world.platform.db,
+    rows.map((row) => ({
+      id: crypto.randomUUID(),
+      feedId,
+      guid: normalizeSourceUrl(row.url) ?? row.url,
+      url: row.url,
+      title: "記事",
+      summary: null,
+      author: null,
+      thumbnailUrl: null,
+      publishedAt: row.publishedAt,
+      publishedTimeKnown: row.timeKnown ?? false,
+    })),
+  );
+}
+
+describe("フィードに載っている印（docs/decisions/page-feed-discovery.md の 6、retention.md の 3）", () => {
+  it("一覧を最後まで読めた取得で、一覧から消えた記事の印を外す。一覧に戻れば印を付け、外れた記事は片付けの対象になる", async () => {
+    const world = createWorld();
+    const cards = makeCards(world, 3, "記事");
+    const [a, b, c] = cards.map((card) => card.url) as [string, string, string];
+    world.list.cards = cards;
+    const user = await createUser();
+    const feedId = await subscribed(world, user.token);
+    await world.drain();
+    expect(await marksOf(feedId)).toEqual({ [a]: 1, [b]: 1, [c]: 1 });
+
+    // c が一覧から消える
+    world.advance(HOUR);
+    world.list.cards = cards.slice(0, 2);
+    await fetchList(world, feedId);
+    expect(await marksOf(feedId)).toEqual({ [a]: 1, [b]: 1, [c]: 0 });
+
+    // 一覧に戻ると、印が付く
+    world.advance(HOUR);
+    world.list.cards = cards;
+    await fetchList(world, feedId);
+    expect(await marksOf(feedId)).toEqual({ [a]: 1, [b]: 1, [c]: 1 });
+
+    // また消えたあとで、容量が圧迫すると、印の外れた c だけを片付ける（スターはどれにも付けていない）
+    world.advance(HOUR);
+    world.list.cards = cards.slice(0, 2);
+    await fetchList(world, feedId);
+    await testDb
+      .prepare(
+        "UPDATE storage_usage SET reclaiming = 0, eviction_batches = 0, eviction_day = -1, reclaim_token = NULL, reclaim_until = 0 WHERE id = 1",
+      )
+      .run();
+    setStorageLimitBytes(world.platform, Math.floor((await usedBytes()) / 2));
+    await runJob(world.platform, { type: "clean-up" });
+
+    expect(await hasArticle(feedId, c)).toBe(false);
+    expect(await hasArticle(feedId, a)).toBe(true);
+    expect(await hasArticle(feedId, b)).toBe(true);
+  });
+
+  it("カードがちょうど 200 枚の回は、見えなくなった記事の印を外さない（199 枚の回は外す）", async () => {
+    const world = createWorld();
+    const cards = makeCards(world, 2, "記事");
+    const [a, b] = cards.map((card) => card.url) as [string, string];
+    world.list.cards = cards;
+    const user = await createUser();
+    const feedId = await subscribed(world, user.token);
+    await world.drain();
+    expect(await marksOf(feedId)).toEqual({ [a]: 1, [b]: 1 });
+
+    // a が消え、b と新しいカードで 200 枚に届く。上限に届いた回は、最後まで読めたとみなさない
+    const fresh = plainCards(199, "新しい記事");
+    world.list.cards = [cards[1] as Card, ...fresh];
+    await fetchListOnce(world, feedId);
+    expect(await queueRows(feedId)).toHaveLength(50);
+    expect(await marksOf(feedId)).toEqual({ [a]: 1, [b]: 1 });
+
+    // 199 枚なら最後まで読めたので、a の印を外す
+    world.list.cards = [cards[1] as Card, ...fresh.slice(0, 198)];
+    await fetchListOnce(world, feedId);
+    expect(await marksOf(feedId)).toEqual({ [a]: 0, [b]: 1 });
+  });
+
+  it("カードが 0 件の回と、page_layout_changed で保留した回は、印を外さない", async () => {
+    const world = createWorld();
+    const cards = makeCards(world, 5, "元の記事");
+    world.list.cards = cards;
+    const user = await createUser();
+    const feedId = await subscribed(world, user.token);
+    await world.drain();
+    const all = Object.fromEntries(cards.map((card) => [card.url, 1]));
+    expect(await marksOf(feedId)).toEqual(all);
+
+    world.list.cards = [];
+    await fetchListOnce(world, feedId);
+    expect((await layoutOf(feedId))?.code).toBe("no_articles");
+    expect(await marksOf(feedId)).toEqual(all);
+
+    world.list.cards = makeCards(world, 5, "工事中");
+    await fetchListOnce(world, feedId);
+    expect((await layoutOf(feedId))?.code).toBe("page_layout_changed");
+    expect(await marksOf(feedId)).toEqual(all);
+
+    // 元の一覧から 1 件消えた回は、ふつうに受け入れて、消えた記事の印を外す
+    world.list.cards = cards.slice(1);
+    await fetchListOnce(world, feedId);
+    expect((await layoutOf(feedId))?.code).toBeNull();
+    expect(await marksOf(feedId)).toEqual({ ...all, [cards[0]?.url ?? ""]: 0 });
+  });
+
+  it("待ちの行から作った記事は、記事にしたときに一覧に見えていれば印が付いている。見えなくなってから記事にした行は、次に最後まで読めた取得で外れる", async () => {
+    const world = createWorld();
+    const [a, c] = makeCards(world, 2, "記事") as [Card, Card];
+    world.list.cards = [a, c];
+    const user = await createUser();
+    const feedId = await subscribed(world, user.token);
+    await dropJobs();
+    // 最初の取得では待ちの行だけを入れ、記事のページの仕事は動かさない
+    await fetchListOnce(world, feedId, 0);
+    expect(await queueRows(feedId)).toHaveLength(2);
+
+    // a は見えたまま、c は消え、b が出る。最後まで読めた回でも、まだ記事のない a と c には印を付け替える記事がない
+    const [b] = makeCards(world, 1, "新しい記事") as [Card];
+    world.list.cards = [b, a];
+    await fetchListOnce(world, feedId);
+    expect(await marksOf(feedId)).toEqual({});
+
+    await runPageArticles(world, feedId);
+    expect(await marksOf(feedId)).toEqual({ [a.url]: 1, [b.url]: 1, [c.url]: 1 });
+
+    world.advance(HOUR);
+    await fetchList(world, feedId);
+    expect(await marksOf(feedId)).toEqual({ [a.url]: 1, [b.url]: 1, [c.url]: 0 });
+  });
+});
+
+describe("フィードに載っている印を一度に多く外す（docs/decisions/page-feed-discovery.md の 6）", () => {
+  it("長く載っていた記事が一度に 501 件見えなくなっても、すべての印を外す（1 つの文で外すのは 500 行まで）", async () => {
+    const world = createWorld();
+    const [kept] = makeCards(world, 1, "残る記事") as [Card];
+    world.list.cards = [kept];
+    const user = await createUser();
+    const feedId = await subscribed(world, user.token);
+    await dropJobs();
+    const gone = plainCards(501, "消えた記事");
+    await addArticles(
+      world,
+      feedId,
+      [kept, ...gone].map((card) => ({ url: card.url, publishedAt: world.now() })),
+    );
+    let unmarkStatements = 0;
+    const counted = () =>
+      world.before(/^update articles set in_current_feed = 0/, async () => {
+        unmarkStatements += 1;
+        counted();
+      });
+    counted();
+
+    await fetchListOnce(world, feedId, 0);
+
+    const marks = await marksOf(feedId);
+    expect(marks[kept.url]).toBe(1);
+    expect(gone.filter((card) => marks[card.url] !== 0)).toEqual([]);
+    expect(unmarkStatements).toBe(2);
+  });
+});
+
+describe("フィードに載っている印の途中で失敗する・ほかの操作と重なる（docs/decisions/page-feed-discovery.md の 6、10）", () => {
+  it("印を付けたあと、外す前に落ちても、次の取得が同じ一覧を読み直して、見えなくなった記事の印を外す", async () => {
+    const world = createWorld();
+    const cards = makeCards(world, 3, "記事");
+    world.list.cards = cards;
+    world.list.etag = '"v1"';
+    const user = await createUser();
+    const feedId = await subscribed(world, user.token);
+    await world.drain();
+    const [a, b, c] = cards.map((card) => card.url) as [string, string, string];
+
+    world.list.cards = cards.slice(0, 2);
+    world.list.etag = '"v2"';
+    world.before(/^update articles set in_current_feed = 0/, async () => {
+      throw new Error("落ちた");
+    });
+    world.advance(HOUR);
+    passHostInterval();
+    await expect(runJob(world.platform, { type: "fetch-feed", feedId })).rejects.toThrow();
+    // 外し損ねた印は、片付けから守られる側に残る。条件付き GET の記録も進まない
+    expect(await marksOf(feedId)).toEqual({ [a]: 1, [b]: 1, [c]: 1 });
+    expect((await layoutOf(feedId))?.etag).toBe('"v1"');
+
+    await fetchListOnce(world, feedId);
+    expect(world.fetched.filter((call) => call.url === world.listUrl).at(-1)?.ifNoneMatch).toBe(
+      '"v1"',
+    );
+    expect(await marksOf(feedId)).toEqual({ [a]: 1, [b]: 1, [c]: 0 });
+    expect((await layoutOf(feedId))?.etag).toBe('"v2"');
+  });
+
+  it("印を付け替える直前に、記事のページの仕事が待ちの行を記事にしても、見えている記事には印が付き、見えなくなった記事の印は外れる", async () => {
+    const world = createWorld();
+    const [a, c] = makeCards(world, 2, "記事") as [Card, Card];
+    world.list.cards = [a, c];
+    const user = await createUser();
+    const feedId = await subscribed(world, user.token);
+    await dropJobs();
+    await fetchListOnce(world, feedId, 0);
+    expect(await queueRows(feedId)).toHaveLength(2);
+
+    // c が消えた一覧を読む取得の、印を付ける文の直前に、記事のページの仕事が a と c を記事にする
+    world.list.cards = [a];
+    world.before(/^update articles set in_current_feed = 1/, async () => {
+      passHostInterval();
+      await runJob(world.platform, { type: "fetch-page-articles", feedId });
+    });
+    await fetchListOnce(world, feedId);
+
+    expect(await queueRows(feedId)).toEqual([]);
+    expect(await marksOf(feedId)).toEqual({ [a.url]: 1, [c.url]: 0 });
+  });
+});
+
+describe("一覧のページのフィードの取得の間隔（docs/decisions/page-feed-discovery.md の 8、jobs.md の 7、11）", () => {
+  it.each([
+    { fetch: 120, page: 60, expected: 120, label: "FETCH_INTERVAL_MINUTES のほうが長い" },
+    { fetch: 60, page: 60, expected: 60, label: "2 つがちょうど等しい" },
+  ])(
+    "$label（FETCH_INTERVAL_MINUTES=$fetch、PAGE_FEED_FETCH_INTERVAL_MINUTES=$page）なら、一覧のページのフィードの次の取得は $expected 分より早くならない。失敗して延ばす間隔も $expected 分から延ばす",
+    async ({ fetch, page, expected }) => {
+      const configValues = { fetchIntervalMinutes: fetch, pageFeedFetchIntervalMinutes: page };
+      const world = createWorld({ configValues });
+      world.list.cards = makeCards(world, 3, "記事");
+      const user = await createUser();
+      const feedId = await subscribed(world, user.token);
+      await dropJobs();
+      // 見つけたばかりの 3 件で、ペースは下限より速い
+      await fetchListOnce(world, feedId, 0);
+      expect(await scheduleOf(world, feedId)).toEqual({
+        interval: expected * MINUTE,
+        wait: expected * MINUTE,
+      });
+
+      // まだ間隔を決めていない一覧のページのフィードが失敗すると、下限の倍で延ばす
+      const other = createWorld({ configValues });
+      other.list.cards = makeCards(other, 1, "記事");
+      const otherFeedId = await subscribed(other, user.token);
+      await dropJobs();
+      other.list.cards = [];
+      await fetchListOnce(other, otherFeedId, 0);
+      expect((await layoutOf(otherFeedId))?.code).toBe("no_articles");
+      expect((await scheduleOf(other, otherFeedId)).wait).toBe(2 * expected * MINUTE);
+    },
+  );
+
+  it("FETCH_INTERVAL_MINUTES=15 でも、一覧のページのフィードの次の取得は 60 分より早くならない。失敗して延ばす間隔も 60 分から延ばす。ふつうのフィードは 15 分のまま", async () => {
+    const world = createWorld({ configValues: { fetchIntervalMinutes: 15 } });
+    world.list.cards = makeCards(world, 3, "記事");
+    const user = await createUser();
+    const feedId = await subscribed(world, user.token);
+    await dropJobs();
+    // 見つけたばかりの 3 件で、ペースは下限より速い
+    await fetchListOnce(world, feedId, 0);
+    expect(await scheduleOf(world, feedId)).toEqual({ interval: HOUR, wait: HOUR });
+
+    // ふつうのフィード：数分おきに記事が出るので、下限の 15 分
+    const rssUrl = `https://${crypto.randomUUID()}.example.com/feed.xml`;
+    const items = [1, 2, 3]
+      .map(
+        (minutes) =>
+          `<item><title>記事 ${minutes}</title><link>https://rss.example/${minutes}</link><pubDate>${new Date(
+            world.now().getTime() - minutes * MINUTE,
+          ).toUTCString()}</pubDate></item>`,
+      )
+      .join("");
+    world.pages.set(
+      rssUrl,
+      () =>
+        new Response(
+          `<?xml version="1.0"?><rss version="2.0"><channel><title>RSS</title>${items}</channel></rss>`,
+          {
+            headers: { "content-type": "application/rss+xml" },
+          },
+        ),
+    );
+    const res = await world.subscribe(user.token, rssUrl);
+    expect(res.status).toBe(201);
+    const rssFeedId = ((await res.json()) as { feed: { id: string } }).feed.id;
+    passHostInterval();
+    await runJob(world.platform, { type: "fetch-feed", feedId: rssFeedId });
+    expect(await scheduleOf(world, rssFeedId)).toEqual({
+      interval: 15 * MINUTE,
+      wait: 15 * MINUTE,
+    });
+
+    // まだ間隔を決めていない一覧のページのフィードが失敗すると、60 分の倍で延ばす（15 分なら 30 分）
+    const other = createWorld({ configValues: { fetchIntervalMinutes: 15 } });
+    other.list.cards = makeCards(other, 1, "記事");
+    const otherFeedId = await subscribed(other, user.token);
+    await dropJobs();
+    other.list.cards = [];
+    await fetchListOnce(other, otherFeedId, 0);
+    expect((await layoutOf(otherFeedId))?.code).toBe("no_articles");
+    expect((await scheduleOf(other, otherFeedId)).wait).toBe(2 * HOUR);
+  });
+
+  it("FETCH_INTERVAL_MINUTES=15 でも、枠で決める時刻は 60 分より早くならない", async () => {
+    const world = createWorld({ configValues: { fetchIntervalMinutes: 15 } });
+    // UTC の 06:30。28 日前まで毎日 07:00 に記事が出ていて、次の枠は 30 分あと
+    world.clock.ms = Math.ceil(world.clock.ms / DAY) * DAY + 6 * HOUR + 30 * MINUTE;
+    const daily = Array.from({ length: 28 }, (_, i) => ({
+      url: `https://${world.host}/posts/daily-${i + 1}`,
+      publishedAt: new Date(world.clock.ms - (i + 1) * DAY + 30 * MINUTE),
+      timeKnown: true,
+    }));
+    world.list.cards = [{ url: daily[0]?.url ?? "", title: "毎朝の記事" }];
+    const user = await createUser();
+    const feedId = await subscribed(world, user.token);
+    await dropJobs();
+    await testDb
+      .prepare("UPDATE feeds SET created_at = ? WHERE id = ?")
+      .bind(world.clock.ms - 40 * DAY, feedId)
+      .run();
+    await addArticles(world, feedId, daily);
+
+    await fetchListOnce(world, feedId, 0);
+    // 枠がなければ、直近 7 日の記事がすべて枠の中なので、枠の外のペースは上限（1 日）になる。枠の 07:00 は
+    // 30 分あとだが、下限の 60 分にする
+    expect(await queueRows(feedId)).toEqual([]);
+    expect(await scheduleOf(world, feedId)).toEqual({ interval: HOUR, wait: HOUR });
+  });
+
+  it("PAGE_FEED_FETCH_INTERVAL_MINUTES=2000（1 日を超える）なら、間隔の上限も 2000 分になる", async () => {
+    const world = createWorld({ configValues: { pageFeedFetchIntervalMinutes: 2000 } });
+    world.list.cards = makeCards(world, 2, "記事");
+    world.list.etag = '"v1"';
+    const user = await createUser();
+    const feedId = await subscribed(world, user.token);
+    await dropJobs();
+    await fetchListOnce(world, feedId, 0);
+    expect(await scheduleOf(world, feedId)).toEqual({
+      interval: 2000 * MINUTE,
+      wait: 2000 * MINUTE,
+    });
+
+    // 8 日あとの 304。直近 7 日に記事も待ちの行もないので上限になり、上限は 1 日ではなく 2000 分
+    await fetchListOnce(world, feedId, 8 * DAY);
+    expect((await layoutOf(feedId))?.code).toBeNull();
+    expect(await scheduleOf(world, feedId)).toEqual({
+      interval: 2000 * MINUTE,
+      wait: 2000 * MINUTE,
+    });
+  });
+
+  it("毎日 1 件の新しい URL が見つかる一覧では、まだ記事にしていない待ちの行の見つけた時刻もペースに数え、記事の数だけのときより短く決める（諦めた行は数えない）", async () => {
+    const world = createWorld();
+    const now = world.now().getTime();
+    const posted = plainCards(3, "記事");
+    const waiting = plainCards(3, "待ちの記事");
+    const [givenUp] = plainCards(1, "諦めた記事") as [Card];
+    const [fresh] = plainCards(1, "今日の記事") as [Card];
+    world.list.cards = [fresh, ...waiting, ...posted];
+    const user = await createUser();
+    const feedId = await subscribed(world, user.token);
+    await dropJobs();
+    // 6・5・4 日前に見つけて記事にしたもの、3・2・1 日前に見つけてまだ記事にしていないもの、6 日半前に見つけて
+    // 諦めたもの
+    await addArticles(
+      world,
+      feedId,
+      posted.map((card, i) => ({ url: card.url, publishedAt: new Date(now - (6 - i) * DAY) })),
+    );
+    for (const [i, card] of waiting.entries()) {
+      await addCandidates(world, feedId, [card], new Date(now - (3 - i) * DAY));
+    }
+    await addCandidates(world, feedId, [givenUp], new Date(now - 6.5 * DAY));
+    await testDb
+      .prepare("UPDATE page_article_queue SET given_up_at = ? WHERE url = ?")
+      .bind(now - DAY, givenUp.url)
+      .run();
+
+    // 今日の取得で 1 件見つける
+    await fetchListOnce(world, feedId, 0);
+    expect((await queueRows(feedId)).map((row) => row.url)).toContain(fresh.url);
+
+    // 記事 3 件と待ちの行 4 件：いちばん古い 6 日前 ÷ 7 件の 3 分の 1（記事 3 件だけなら 6 日 ÷ 3 件の 3 分の 1 で 16 時間）
+    const expected = Math.round((6 * DAY) / 7 / 3);
+    expect(expected).toBeLessThan(16 * HOUR);
+    expect(await scheduleOf(world, feedId)).toEqual({ interval: expected, wait: expected });
+  });
+
+  it("1 回に入れる数の上限で入れなかった URL が残った回は、次の取得を下限の間隔にする（上限ちょうどで残らなければペースで決める）", async () => {
+    const world = createWorld({ configValues: { pageFeedNewPerFetchCount: 2 } });
+    const now = world.now().getTime();
+    const [old] = plainCards(1, "古い記事") as [Card];
+    const first = plainCards(2, "記事");
+    world.list.cards = [...first, old];
+    const user = await createUser();
+    const feedId = await subscribed(world, user.token);
+    await dropJobs();
+    await addArticles(world, feedId, [{ url: old.url, publishedAt: new Date(now - 6 * DAY) }]);
+
+    // 新しい 2 件をちょうど入れ、残りはない：記事 1 件と待ちの行 2 件のペース（6 日 ÷ 3 件の 3 分の 1）
+    await fetchListOnce(world, feedId, 0);
+    expect(await queueRows(feedId)).toHaveLength(2);
+    expect(await scheduleOf(world, feedId)).toEqual({ interval: 16 * HOUR, wait: 16 * HOUR });
+
+    // 新しい 3 件のうち 2 件だけを入れ、1 件が残る：ペースによらず下限の 60 分
+    const second = plainCards(3, "続きの記事");
+    world.list.cards = [...second, ...first, old];
+    await fetchListOnce(world, feedId);
+    expect(await queueRows(feedId)).toHaveLength(4);
+    expect(await scheduleOf(world, feedId)).toEqual({ interval: HOUR, wait: HOUR });
+
+    // 次の回に残りを入れれば、ペースに戻る
+    await fetchListOnce(world, feedId);
+    expect(await queueRows(feedId)).toHaveLength(5);
+    const paced = await scheduleOf(world, feedId);
+    expect(paced.interval).toBeGreaterThan(HOUR);
+    expect(paced.wait).toBe(paced.interval);
   });
 });

@@ -11,7 +11,6 @@ import {
   readEvictionCandidates,
   readStorageUsage,
 } from "../../src/db/storage";
-import { MAX_ITEMS } from "../../src/fetcher/parse-feed";
 import { runCleanUp } from "../../src/jobs/clean-up";
 import { runFetchFeed } from "../../src/jobs/fetch-feed";
 import { canStoreArticles, measureExistingContents, reclaimStorage } from "../../src/jobs/storage";
@@ -96,7 +95,7 @@ describe("容量による記事の保管", () => {
       starred: true,
       now: NOW,
     });
-    await recordCurrentFeed(platform.db, feed.id, ["listed"], 1);
+    await recordCurrentFeed(platform.db, feed.id, ["listed"], true);
     expect(await readEvictionCandidates(platform.db, 100)).toEqual(["old", "young"]);
     await evictArticles(platform.db, ["old", "star", "listed"]);
     expect(await articleIds(platform)).toEqual(["star", "listed", "young"]);
@@ -198,9 +197,9 @@ describe("容量による記事の保管", () => {
     const { platform } = createTestPlatform();
     const feed = await seed(platform, ["old", "listed"]);
     await platform.db.update(articles).set({ inCurrentFeed: true });
-    await recordCurrentFeed(platform.db, feed.id, ["listed"], MAX_ITEMS);
+    await recordCurrentFeed(platform.db, feed.id, ["listed"], false);
     expect(await readEvictionCandidates(platform.db, 10)).toEqual([]);
-    await recordCurrentFeed(platform.db, feed.id, ["listed"], 1);
+    await recordCurrentFeed(platform.db, feed.id, ["listed"], true);
     expect(await readEvictionCandidates(platform.db, 10)).toEqual(["old"]);
   });
 });
