@@ -303,6 +303,7 @@ type FeedRow = {
   last_error_code: string | null;
   last_successful_fetch_at: number | null;
   next_fetch_at: number;
+  page_hold_count: number;
 };
 
 async function feedRow(feedId: string) {
@@ -647,30 +648,26 @@ describe("新しい URL を取り込む（docs/decisions/page-feed-sitemaps.md �
 
   it("新しい候補が 60 件の回は lastmod の新しい順に 50 件を入れ、残りの 10 件は見た記録に足さず、次の回で入れる", async () => {
     const world = createWorld();
-    world.urlset("/sitemap.xml", entries(urls(world.origin, "/inside/", 1)));
+    // 新しい候補が区切りに合う URL の半分に届かないよう、基準は 100 件にする（決定の 7）
+    const known = urls(world.origin, "/inside/", 100);
+    world.urlset("/sitemap.xml", entries(known));
     const user = await createUser();
     const feedId = await subscribed(world, user.token);
     await fetchOnce(world, feedId);
-    expect(await seenCount(feedId)).toBe(1);
+    expect(await seenCount(feedId)).toBe(100);
 
     // サイトマップの順は lastmod の古い順。lastmod のない URL は、ある URL のあとに回す
     const base = world.now().getTime() - DAY;
-    const fresh = urls(world.origin, "/inside/", 60, 100);
+    const fresh = urls(world.origin, "/inside/", 60, 1000);
     const dated = fresh.slice(0, 55).map((url, i) => ({ url, lastmod: base + i * MINUTE }));
     const undated = fresh.slice(55).map((url) => ({ url }));
-    world.urlset("/sitemap.xml", [
-      ...undated,
-      ...dated,
-      ...entries(urls(world.origin, "/inside/", 1)),
-    ]);
+    world.urlset("/sitemap.xml", [...undated, ...dated, ...entries(known)]);
     await fetchOnce(world, feedId);
 
     const newest = [...dated].reverse().map((entry) => entry.url);
     const first = newest.slice(0, 50);
     expect((await queueRows(feedId)).map((row) => row.url)).toEqual(first);
-    expect(await seenGuids(feedId)).toEqual(
-      guidsOf([...first, ...urls(world.origin, "/inside/", 1)]),
-    );
+    expect(await seenGuids(feedId)).toEqual(guidsOf([...first, ...known]));
     // 残した候補があるので、次の取得は下限の間隔（60 分）にする
     expect((await feedRow(feedId)).next_fetch_at).toBe(world.now().getTime() + 60 * MINUTE);
 
@@ -678,7 +675,7 @@ describe("新しい URL を取り込む（docs/decisions/page-feed-sitemaps.md �
 
     const rest = [...newest.slice(50), ...undated.map((entry) => entry.url)];
     expect((await queueRows(feedId)).map((row) => row.url)).toEqual([...first, ...rest]);
-    expect(await seenCount(feedId)).toBe(61);
+    expect(await seenCount(feedId)).toBe(160);
   });
 
   it("記事か待ちの行がすでにある URL は、待ちの行を入れずに見た記録にだけ足す", async () => {
@@ -761,6 +758,377 @@ describe("新しい URL を取り込む（docs/decisions/page-feed-sitemaps.md �
 
     expect(await queueRows(feedId)).toHaveLength(1);
     expect(await seenCount(feedId)).toBe(2);
+  });
+});
+
+/** 区切りに合う URL のうち、基準を作った回に載っていた URL（post-1 から） */
+const knownUrls = (world: World, count: number) => urls(world.origin, "/inside/", count);
+
+/** 基準を作ったあとに新しく載った URL（post-10001 から） */
+const freshUrls = (world: World, count: number) => urls(world.origin, "/inside/", count, 10001);
+
+/**
+ * REST API で区切りを付けて購読し、count 件の URL のサイトマップで最初の取得を動かして基準を作る。サイトマップを
+ * 書き換えるのはテスト
+ */
+async function establishedFeed(world: World, count: number) {
+  world.urlset("/sitemap.xml", entries(knownUrls(world, count)));
+  const user = await createUser();
+  const feedId = await subscribed(world, user.token);
+  await fetchOnce(world, feedId);
+  expect(await seenCount(feedId)).toBe(count);
+  expect((await feedRow(feedId)).sitemap_baseline_at).not.toBeNull();
+  return { user, feedId };
+}
+
+/** 基準の known 件に、新しい URL を fresh 件足したサイトマップにする（新しい URL を先に並べる） */
+function grown(world: World, known: number, fresh: number) {
+  world.urlset("/sitemap.xml", entries([...freshUrls(world, fresh), ...knownUrls(world, known)]));
+}
+
+describe("新しい URL が大きく増えた回（docs/decisions/page-feed-sitemaps.md の 7）", () => {
+  it("見た記録が 100 件で、新しい URL が 60 件（上限 50 を超え、合う URL 160 件の半分未満）なら、保留せずに 50 件を入れる", async () => {
+    const world = createWorld();
+    const { feedId } = await establishedFeed(world, 100);
+    grown(world, 100, 60);
+
+    await fetchOnce(world, feedId);
+
+    expect(await queueRows(feedId)).toHaveLength(50);
+    expect(await seenCount(feedId)).toBe(150);
+    expect(await feedRow(feedId)).toMatchObject({ last_error_code: null, page_hold_count: 0 });
+  });
+
+  it("新しい URL が 200 件（合う URL 300 件の半分以上）なら 2 回保留して回数を 1、2 にし、3 回目で 200 件をすべて見た記録にして待ちの行は入れず、回数を 0 に戻す。受け入れた URL ではベルを鳴らさず、そのあとの新しい URL では鳴らす", async () => {
+    const world = createWorld({ push: true });
+    const { user, feedId } = await establishedFeed(world, 100);
+    const endpoint = await ringOn(world, user.token, user.id, feedId, "Rust");
+    for (const url of freshUrls(world, 200)) world.article(url, articleHtml("Rust の移転した記事"));
+    grown(world, 100, 200);
+    const before = await usedBytes();
+
+    for (const count of [1, 2]) {
+      await fetchAndDrain(world, feedId);
+      expect(await feedRow(feedId)).toMatchObject({
+        last_error_code: "page_layout_changed",
+        page_hold_count: count,
+      });
+      expect(await queueRows(feedId)).toEqual([]);
+      expect(await seenCount(feedId)).toBe(100);
+      expect(await usedBytes()).toBe(before);
+    }
+
+    await fetchAndDrain(world, feedId);
+
+    expect(await feedRow(feedId)).toMatchObject({ last_error_code: null, page_hold_count: 0 });
+    expect(await seenGuids(feedId)).toEqual(
+      guidsOf([...freshUrls(world, 200), ...knownUrls(world, 100)]),
+    );
+    expect(await queueRows(feedId)).toEqual([]);
+    expect(await articleRows(feedId)).toEqual([]);
+    expect(world.service.delivered(endpoint)).toEqual([]);
+
+    // 受け入れたあとの回は、基準のある回と同じく新しい URL だけを入れ、ベルで判定する
+    const [next] = urls(world.origin, "/inside/", 1, 20001);
+    if (next === undefined) throw new Error("no url");
+    world.article(next, articleHtml("Rust の新しい記事"));
+    world.urlset(
+      "/sitemap.xml",
+      entries([next, ...freshUrls(world, 200), ...knownUrls(world, 100)]),
+    );
+    await fetchAndDrain(world, feedId);
+
+    expect(await articleRows(feedId)).toEqual([
+      expect.objectContaining({ url: next, title: "Rust の新しい記事" }),
+    ]);
+    expect(world.service.delivered(endpoint)).toHaveLength(1);
+  });
+
+  it("新しい URL が 40 件で、合う URL の半分以上（記事の少ないサイト）なら、保留せずに 40 件を入れる", async () => {
+    const world = createWorld();
+    const { feedId } = await establishedFeed(world, 30);
+    grown(world, 30, 40);
+
+    await fetchOnce(world, feedId);
+
+    expect(await queueRows(feedId)).toHaveLength(40);
+    expect(await seenCount(feedId)).toBe(70);
+    expect(await feedRow(feedId)).toMatchObject({ last_error_code: null, page_hold_count: 0 });
+  });
+
+  it.each([
+    {
+      known: 10,
+      fresh: 50,
+      held: false,
+      label: "新しい URL がちょうど 50 件（合う URL 60 件の半分以上）なら保留しない",
+    },
+    {
+      known: 60,
+      fresh: 60,
+      held: true,
+      label: "新しい URL がちょうど半分（合う URL 120 件の 60 件）なら保留する",
+    },
+    {
+      known: 61,
+      fresh: 60,
+      held: false,
+      label: "新しい URL が半分に 1 件足りない（合う URL 121 件の 60 件）なら保留しない",
+    },
+    { known: 10, fresh: 51, held: true, label: "新しい URL が 51 件で半分以上なら保留する" },
+  ])("境界：$label", async ({ known, fresh, held }) => {
+    const world = createWorld();
+    const { feedId } = await establishedFeed(world, known);
+    grown(world, known, fresh);
+
+    await fetchOnce(world, feedId);
+
+    if (held) {
+      expect(await feedRow(feedId)).toMatchObject({
+        last_error_code: "page_layout_changed",
+        page_hold_count: 1,
+      });
+      expect(await queueRows(feedId)).toEqual([]);
+      expect(await seenCount(feedId)).toBe(known);
+    } else {
+      expect(await feedRow(feedId)).toMatchObject({ last_error_code: null, page_hold_count: 0 });
+      expect(await queueRows(feedId)).toHaveLength(Math.min(fresh, 50));
+      expect(await seenCount(feedId)).toBe(known + Math.min(fresh, 50));
+    }
+  });
+
+  it("保留のあとにふつうの回が来れば、回数を 0 に戻す。2 回保留したあとの回がふつうの回でも、ふつうに入れて 0 に戻す", async () => {
+    const world = createWorld();
+    const { feedId } = await establishedFeed(world, 100);
+    grown(world, 100, 200);
+    await fetchOnce(world, feedId);
+    expect((await feedRow(feedId)).page_hold_count).toBe(1);
+
+    // 誤ったサイトマップが戻り、新しい URL が 3 件だけ載った
+    grown(world, 100, 3);
+    await fetchOnce(world, feedId);
+
+    expect(await feedRow(feedId)).toMatchObject({ last_error_code: null, page_hold_count: 0 });
+    expect(await queueRows(feedId)).toHaveLength(3);
+
+    // ふたたび 2 回保留したあと、3 回目はふつうの回
+    grown(world, 100, 200);
+    await fetchOnce(world, feedId);
+    await fetchOnce(world, feedId);
+    expect((await feedRow(feedId)).page_hold_count).toBe(2);
+    grown(world, 100, 5);
+    await fetchOnce(world, feedId);
+
+    expect(await feedRow(feedId)).toMatchObject({ last_error_code: null, page_hold_count: 0 });
+    expect(await queueRows(feedId)).toHaveLength(5);
+    expect(await seenCount(feedId)).toBe(105);
+  });
+
+  it("保留の間にサイトマップが読めない回は、保留の回数を変えない", async () => {
+    const world = createWorld();
+    const { feedId } = await establishedFeed(world, 100);
+    grown(world, 100, 200);
+    await fetchOnce(world, feedId);
+    const ok = world.files.get("/sitemap.xml");
+    world.files.set("/sitemap.xml", () => new Response("busy", { status: 503 }));
+
+    await fetchOnce(world, feedId);
+
+    expect(await feedRow(feedId)).toMatchObject({
+      last_error_code: "http_status",
+      page_hold_count: 1,
+    });
+    if (ok) world.files.set("/sitemap.xml", ok);
+    await fetchOnce(world, feedId);
+    expect((await feedRow(feedId)).page_hold_count).toBe(2);
+  });
+
+  it(
+    "受け入れる回が見た記録を書く途中で落ちても、次の回は残りの数によらず残りをすべて見た記録にし、待ちの行を入れずに回数を 0 に戻す",
+    async () => {
+      const world = createWorld();
+      const { feedId } = await establishedFeed(world, 100);
+      grown(world, 100, 1200);
+      await fetchOnce(world, feedId);
+      await fetchOnce(world, feedId);
+      expect((await feedRow(feedId)).page_hold_count).toBe(2);
+      // 1 つの文で足すのは 1,000 行まで。2 つめの文の直前で落とす
+      world.before(/insert into sitemap_seen/, async () => {
+        world.before(/insert into sitemap_seen/, async () => {
+          throw new Error("落ちた");
+        });
+      });
+
+      await expect(fetchOnce(world, feedId)).rejects.toThrow();
+      expect(await seenCount(feedId)).toBe(1100);
+      expect(await queueRows(feedId)).toEqual([]);
+      // 受け入れている途中の印（上限の 2 回を超えた値）が残る
+      expect((await feedRow(feedId)).page_hold_count).toBe(3);
+
+      // 残りの 200 件は、合う URL 1,300 件の半分に届かないが、受け入れを続ける
+      await fetchOnce(world, feedId);
+
+      expect(await seenCount(feedId)).toBe(1300);
+      expect(await queueRows(feedId)).toEqual([]);
+      expect(await feedRow(feedId)).toMatchObject({ last_error_code: null, page_hold_count: 0 });
+    },
+    SLOW,
+  );
+
+  it("受け入れる回が見た記録を書く間に、後から始めた取得が失敗を先に記録しても、すべてを書けたら回数を 0 に戻す", async () => {
+    const world = createWorld();
+    const { feedId } = await establishedFeed(world, 100);
+    grown(world, 100, 200);
+    await fetchOnce(world, feedId);
+    await fetchOnce(world, feedId);
+    const ok = world.files.get("/sitemap.xml");
+    // 見た記録を書く直前に、後から始めた取得が失敗を記録する
+    world.before(/insert into sitemap_seen/, async () => {
+      expect((await feedRow(feedId)).page_hold_count).toBe(3);
+      world.files.set("/sitemap.xml", () => new Response("busy", { status: 503 }));
+      world.advance(MINUTE);
+      await runJob(world.platform, { type: "fetch-feed", feedId });
+      if (ok) world.files.set("/sitemap.xml", ok);
+    });
+
+    await fetchOnce(world, feedId);
+
+    expect(await feedRow(feedId)).toMatchObject({
+      last_error_code: "http_status",
+      page_hold_count: 0,
+    });
+    expect(await seenCount(feedId)).toBe(300);
+    expect(await queueRows(feedId)).toEqual([]);
+  });
+
+  it("保留する回が重なっても、記録できた 1 回の分だけ回数を足す", async () => {
+    const world = createWorld();
+    const { feedId } = await establishedFeed(world, 100);
+    grown(world, 100, 200);
+    // 失敗を記録する直前に、後から始めた取得が保留して先に記録する
+    world.before(/update "feeds" set/, async () => {
+      world.advance(MINUTE);
+      await runJob(world.platform, { type: "fetch-feed", feedId });
+    });
+
+    await fetchOnce(world, feedId);
+
+    expect(await feedRow(feedId)).toMatchObject({
+      last_error_code: "page_layout_changed",
+      page_hold_count: 1,
+    });
+    expect(await queueRows(feedId)).toEqual([]);
+  });
+  it("保留の回数 1 のフィードで、同じ回数を読んだ 2 本の保留が先に始めた回から順に記録しても、回数は 2 で止まり、受け入れている途中の印を付けない。次の回が大きく増えていなければ、ふつうに待ちの行を入れる", async () => {
+    const world = createWorld();
+    const { feedId } = await establishedFeed(world, 100);
+    grown(world, 100, 200);
+    await fetchOnce(world, feedId);
+    expect((await feedRow(feedId)).page_hold_count).toBe(1);
+    let releaseLater!: () => void;
+    const laterMayRecord = new Promise<void>((resolve) => {
+      releaseLater = resolve;
+    });
+    let later: Promise<unknown> | undefined;
+    // 先に始めた回が失敗を記録する直前に、あとで始めた回を動かし、その回は失敗を記録する直前で待たせる。どちらも
+    // 回数 1 を読んでいる
+    world.before(/update "feeds" set/, async () => {
+      let reached!: () => void;
+      const laterReached = new Promise<void>((resolve) => {
+        reached = resolve;
+      });
+      world.before(/update "feeds" set/, async () => {
+        reached();
+        await laterMayRecord;
+      });
+      world.advance(MINUTE);
+      later = runJob(world.platform, { type: "fetch-feed", feedId });
+      await laterReached;
+    });
+
+    world.advance(HOUR);
+    await runJob(world.platform, { type: "fetch-feed", feedId });
+    expect((await feedRow(feedId)).page_hold_count).toBe(2);
+    // あとで始めた回は、先の回の記録を読み直してから記録する
+    releaseLater();
+    await later;
+
+    expect(await feedRow(feedId)).toMatchObject({
+      last_error_code: "page_layout_changed",
+      page_hold_count: 2,
+    });
+
+    grown(world, 100, 3);
+    await fetchOnce(world, feedId);
+
+    expect(await queueRows(feedId)).toHaveLength(3);
+    expect(await seenCount(feedId)).toBe(103);
+    expect(await feedRow(feedId)).toMatchObject({ last_error_code: null, page_hold_count: 0 });
+  });
+
+  it("受け入れる回が保存容量で書ききれなかったら、取得の記録を書かずに受け入れている途中の印を残し、容量が空いた次の回が残りの数によらず受け入れを続けて 0 に戻す", async () => {
+    const world = createWorld();
+    const { feedId } = await establishedFeed(world, 100);
+    grown(world, 100, 200);
+    await fetchOnce(world, feedId);
+    await fetchOnce(world, feedId);
+    const [first] = freshUrls(world, 1);
+    if (first === undefined) throw new Error("no url");
+    // 新しい URL はどれも同じ長さ。150 行分だけ入る上限にする
+    const rowBytes = 128 + new TextEncoder().encode(guidOf(first)).length;
+    setStorageLimitBytes(
+      world.platform,
+      (await usedBytes()) + rowBytes * 150 + Math.floor(rowBytes / 2),
+    );
+
+    await fetchOnce(world, feedId);
+
+    expect(await seenCount(feedId)).toBe(250);
+    expect(await queueRows(feedId)).toEqual([]);
+    // 取得の記録を書かないので、前の保留の記録のまま
+    expect(await feedRow(feedId)).toMatchObject({
+      last_error_code: "page_layout_changed",
+      page_hold_count: 3,
+    });
+
+    // 残りの 50 件は 1 回の上限を超えないが、受け入れを続ける
+    world.platform.configValues = {
+      ...world.platform.configValues,
+      storageLimitMib: defaultConfigValues().storageLimitMib,
+    };
+    await fetchOnce(world, feedId);
+
+    expect(await seenCount(feedId)).toBe(300);
+    expect(await queueRows(feedId)).toEqual([]);
+    expect(await feedRow(feedId)).toMatchObject({ last_error_code: null, page_hold_count: 0 });
+  });
+
+  it("受け入れる回が印を付ける前に、別の回が保留せずに回数を 0 に戻していたら、見た記録を書かず、取得の記録も書かずに終える", async () => {
+    const world = createWorld();
+    const { feedId } = await establishedFeed(world, 100);
+    grown(world, 100, 200);
+    await fetchOnce(world, feedId);
+    await fetchOnce(world, feedId);
+    let laterStartedAt = 0;
+    // 受け入れている途中の印を付ける直前に、サイトマップが元に戻り、あとで始めた回が 3 件を入れて 0 に戻す
+    world.before(/update "feeds" set "page_hold_count"/, async () => {
+      grown(world, 100, 3);
+      world.advance(MINUTE);
+      laterStartedAt = world.now().getTime();
+      await runJob(world.platform, { type: "fetch-feed", feedId });
+      expect((await feedRow(feedId)).page_hold_count).toBe(0);
+    });
+
+    await fetchOnce(world, feedId);
+
+    expect(laterStartedAt).not.toBe(0);
+    expect(await seenCount(feedId)).toBe(103);
+    expect(await queueRows(feedId)).toHaveLength(3);
+    expect(await feedRow(feedId)).toMatchObject({
+      last_error_code: null,
+      last_successful_fetch_at: laterStartedAt,
+      page_hold_count: 0,
+    });
   });
 });
 
@@ -1617,6 +1985,52 @@ describe("誰も購読していないフィードの片付け（docs/decisions/p
     },
     SLOW,
   );
+
+  it("保留の回数も、基準の印と同じ文で 0 に戻す。購読し直したあとの最初の取得は、基準を作り直す", async () => {
+    const world = createWorld();
+    const { user, feedId } = await establishedFeed(world, 100);
+    grown(world, 100, 200);
+    await fetchOnce(world, feedId);
+    await fetchOnce(world, feedId);
+    await unsubscribed(world, user.token, feedId);
+    world.advance(30 * DAY);
+    let cleared: FeedRow | undefined;
+    world.before(/delete from sitemap_seen/, async () => {
+      cleared = await feedRow(feedId);
+    });
+
+    await cleanUp(world);
+
+    // 見た記録を消す前に、印と回数がそろって消えている
+    expect(cleared).toMatchObject({ sitemap_baseline_at: null, page_hold_count: 0 });
+    expect(await seenCount(feedId)).toBe(0);
+
+    expect(await subscribed(world, user.token)).toBe(feedId);
+    await fetchOnce(world, feedId);
+    expect(await feedRow(feedId)).toMatchObject({ last_error_code: null, page_hold_count: 0 });
+    expect(await seenCount(feedId)).toBe(300);
+    expect(await queueRows(feedId)).toEqual([]);
+  });
+
+  it("基準の印を消したあとで、その前に始めた取得が保留の回数を足しても、次の片付けが 0 に戻す", async () => {
+    const world = createWorld();
+    const { user, feedId } = await establishedFeed(world, 100);
+    await unsubscribed(world, user.token, feedId);
+    world.advance(30 * DAY);
+    grown(world, 100, 200);
+    // 保留した取得が失敗を記録する直前に、片付けが印を消す
+    world.before(/update "feeds" set/, () => cleanUp(world));
+
+    await fetchOnce(world, feedId, 0);
+
+    expect(await feedRow(feedId)).toMatchObject({
+      sitemap_baseline_at: null,
+      page_hold_count: 1,
+    });
+
+    await cleanUp(world);
+    expect((await feedRow(feedId)).page_hold_count).toBe(0);
+  });
 
   it("ほかの人が購読を続けているフィードは、購読をやめた人がいても 30 日たっても消さない", async () => {
     const world = createWorld();

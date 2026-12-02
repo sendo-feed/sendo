@@ -1,3 +1,4 @@
+import { SITEMAP_HOLDS_BEFORE_ACCEPT, startSitemapAcceptance } from "../db/feeds";
 import { insertPageArticleCandidates, MAX_CANDIDATE_URL_CHARS } from "../db/page-article-queue";
 import type { Feed } from "../db/schema";
 import {
@@ -24,7 +25,7 @@ import { PageFeedFetchError, toPageFeedError } from "./fetch-page-feed";
 import { enqueuePageArticles } from "./page-articles";
 
 /*
- * サイトマップの方式のフィードの取得（docs/decisions/page-feed-sitemaps.md の 2、4〜6、10〜12）。ふつうのフィードと
+ * サイトマップの方式のフィードの取得（docs/decisions/page-feed-sitemaps.md の 2、4〜7、10〜12）。ふつうのフィードと
  * 同じ取得の仕事（fetch-feed.ts）が、サイトマップの方式のフィードのときに呼ぶ。サイトマップを上限の中で最後まで
  * 読み、区切りに合う URL のうち見た記録にないものを、新しい記事の候補にする。基準がなければ、記事を取り込まずに
  * 基準を作る。取得の記録（成功と失敗）は、呼ぶ側がふつうのフィードと同じく書く。
@@ -42,6 +43,9 @@ const CUTOFF_MS = FIXED_VALUES.sitemapFetchCutoffMinutes.value * 60_000;
 /** 区切りに合う URL の数の上限（重なりを除く。決定の 4） */
 const MAX_MATCHED = FIXED_VALUES.sitemapMatchedUrlsCount.value;
 
+/** 新しい記事の候補が区切りに合う URL のこの割合以上を占めたら、大きく増えた回とみなす（決定の 7） */
+const CHANGE_RATIO = FIXED_VALUES.sitemapChangeRatio.value;
+
 export type SitemapFeedReadResult =
   | {
       status: "fetched";
@@ -54,9 +58,23 @@ export type SitemapFeedReadResult =
       leftover: boolean;
       /** この回に基準を作った（区切りに合う URL をすべて見た記録に書けた）。取得の記録と同じ文で印を書く */
       baseline: boolean;
+      /**
+       * この回に、大きく増えた新しい URL を、待ちの行を入れずにすべて見た記録に書いて受け入れた（決定の 7）。
+       * 後から始めた回が先に取得の記録を書いていても、受け入れている途中の印を消す
+       */
+      accepted: boolean;
     }
-  /** 保存容量で、基準を作る回の見た記録を書ききれなかった。印を付けず、次の取得で残りを入れる */
-  | { status: "storage-full" };
+  /**
+   * 保存容量で、基準を作る回か大きな変化を受け入れる回の見た記録を書ききれなかった。印を付けず（受け入れる回は
+   * 受け入れている途中の印を残し）、次の取得で残りを入れる
+   */
+  | { status: "storage-full" }
+  /**
+   * 大きな変化を受け入れようとしたが、読んだあとで別の回が保留の回数を 0 に戻していた（受け入れている途中の印を
+   * 付けられなかった）。この回は何も書かずに終える。0 に戻したのは、保留しなかったほかの回の取得の記録か、記録できなかった
+   * 受け入れの回（より新しい回が記録を書いている）か、片付けで、どれも取得の予定は止まらないので、この回の記録（失敗も成功も）は書かない
+   */
+  | { status: "superseded" };
 
 /** 区切りに合った URL */
 type MatchedUrl = {
@@ -80,15 +98,27 @@ type MatchedUrl = {
  *   入れる。入れた文と同じ文で、トリガーが見た記録に足す。記事か待ちの行がすでにあるものは、見た記録にだけ足す。
  *   残りは見た記録に足さず、次の回に入れる（決定の 5）。待ちの行には、この取得が始めに読んだ前回の成功時刻を
  *   書き、記事にしたときにベルで判定する（決定の 10）
+ * - 基準があり、新しい記事の候補が 1 回の上限を超え、かつ区切りに合う URL の半分以上を占める回（大きく増えた回）は、
+ *   何も変えずに保留する（page_layout_changed。呼ぶ側が、取得の失敗の記録と同じ文で保留の回数を 1 足す。並んだ回が重なっても 2 で止める）。
+ *   2 回続けて保留したあとの回で、まだ大きく増えていれば、基準を作る回と同じく、新しい記事の候補をすべて見た記録に
+ *   し、待ちの行は入れない（決定の 7。待ちの行がないのでベルの判定もしない。決定の 10）。書く前に受け入れている
+ *   途中の印を付け（startSitemapAcceptance）、印がある回は、残りの数によらず受け入れを続ける。保留の回数は、
+ *   最後まで読めて保留しなかった回の取得の記録が 0 に戻す
  *
  * @throws PageFeedFetchError サイトマップが読めない（sitemap_unreadable）、上限を超えた（sitemap_too_large。見た
- *   記録が上限を超えるときも）、区切りに合う URL がない（no_articles）、一時的に取れない（今の理由のコード）
+ *   記録が上限を超えるときも）、区切りに合う URL がない（no_articles）、一時的に取れない（今の理由のコード）、
+ *   大きく増えた回を保留した（page_layout_changed。pageHold を持つ）
  */
 export async function readSitemapFeed(
   platform: Pick<Platform, "db" | "fetch" | "now" | "jobs" | "configValues" | "pageFeed">,
   feed: Pick<
     Feed,
-    "id" | "url" | "sitemapPrefixes" | "sitemapBaselineAt" | "lastSuccessfulFetchAt"
+    | "id"
+    | "url"
+    | "sitemapPrefixes"
+    | "sitemapBaselineAt"
+    | "lastSuccessfulFetchAt"
+    | "pageHoldCount"
   >,
   startedAt: Date,
 ): Promise<SitemapFeedReadResult> {
@@ -96,26 +126,42 @@ export async function readSitemapFeed(
   const prefixes = feed.sitemapPrefixes;
   if (prefixes === null) throw new Error(`not a sitemap feed: ${feed.id}`);
   const matched = await readMatchedUrls(platform, feed.url, prefixes);
-  // 区切りに合う URL が 0 件なら失敗にし、印を付けない（決定の 6）
+  // 区切りに合う URL が 0 件なら失敗にし、印を付けない（決定の 6）。読めなかった回と同じく、保留の回数も変えない
+  // （0 に戻さない。決定の 4、7。失敗の記録は保留を渡さないので回数に触れない）
   if (matched.size === 0) {
     throw new PageFeedFetchError("no_articles", "no URL in the sitemap matches the prefixes");
   }
   const guids = [...matched.keys()];
   const { unseen, seenCount } = await findUnseenSitemapUrls(db, { feedId: feed.id, guids });
-  // 見た記録が上限を超える回は、何も変えない（決定の 5。足す文の中でも確かめる）
+  // 見た記録が上限を超える回は、何も変えない（決定の 5。足す文の中でも確かめる）。保留の回数も 0 に戻さない
+  // （決定の 4、7。sitemap_too_large の回は、ほかの上限を超えた回と同じく読めなかった回として扱う）
   if (seenCount + unseen.size > MAX_SITEMAP_SEEN) {
     throw seenTooLarge();
   }
 
   if (feed.sitemapBaselineAt === null) {
-    await insertSitemapSeen(db, { feedId: feed.id, guids: [...unseen] });
-    const left = await findUnseenSitemapUrls(db, { feedId: feed.id, guids });
-    if (left.unseen.size === 0)
-      return { status: "fetched", inserted: 0, leftover: false, baseline: true };
-    // 間に別の取得が見た記録を足して上限に届き、書く文が断った。前の文（1,000 行ずつ）が書いた分は残るが、印は
-    // 付けないので、次の回が基準を作り直すときに数えて落ち着く
-    if (left.seenCount + left.unseen.size > MAX_SITEMAP_SEEN) throw seenTooLarge();
-    return { status: "storage-full" };
+    return rememberAll(db, feed.id, unseen, guids, { baseline: true, accepted: false });
+  }
+
+  const limit = platform.configValues.pageFeedNewPerFetchCount;
+  // 大きく増えた回（決定の 7）。ちょうど 1 回の上限なら大きくない。ちょうど半分なら大きい
+  const large = unseen.size > limit && unseen.size >= matched.size * CHANGE_RATIO;
+  // 前の回が受け入れ始めて、書ききれずに終わった（受け入れている途中の印）
+  const accepting = feed.pageHoldCount > SITEMAP_HOLDS_BEFORE_ACCEPT;
+  if (large || accepting) {
+    // 続けて保留した回数が上限に届くまでは保留する（受け入れている途中の印がある回は、上限を超えている）
+    if (feed.pageHoldCount < SITEMAP_HOLDS_BEFORE_ACCEPT) {
+      throw new PageFeedFetchError(
+        "page_layout_changed",
+        `${unseen.size} of ${matched.size} URLs in the sitemap are new`,
+        undefined,
+        { sitemap: true },
+      );
+    }
+    // 読んだときの回数が、まだ上限に届いたままのときだけ受け入れる。間に保留しなかった回（か片付け）が 0 に戻して
+    // いたら、この回が読んだ回数は古いので、見た記録を書かずに終える（次の回が今の回数で決め直す）
+    if (!(await startSitemapAcceptance(db, feed.id))) return { status: "superseded" };
+    return rememberAll(db, feed.id, unseen, guids, { baseline: false, accepted: true });
   }
 
   const candidates = [...unseen]
@@ -125,7 +171,6 @@ export async function readSitemapFeed(
         (b.lastmod ?? Number.NEGATIVE_INFINITY) - (a.lastmod ?? Number.NEGATIVE_INFINITY) ||
         a.position - b.position,
     );
-  const limit = platform.configValues.pageFeedNewPerFetchCount;
   const batch = candidates.slice(0, limit);
   const inserted = await insertPageArticleCandidates(db, {
     feedId: feed.id,
@@ -156,7 +201,29 @@ export async function readSitemapFeed(
     inserted,
     leftover: candidates.length > batch.length,
     baseline: false,
+    accepted: false,
   };
+}
+
+/**
+ * 区切りに合う URL のうち見た記録にないもの（unseen）を、待ちの行を入れずにすべて見た記録にする（基準を作る回と、
+ * 大きく増えた新しい URL を受け入れる回。決定の 6、7）。全件を書けたかは、書いたあとに読み直して確かめる。
+ * 途中で落ちても、書いた分は残り、次の回が残りを入れる
+ */
+async function rememberAll(
+  db: Platform["db"],
+  feedId: string,
+  unseen: ReadonlySet<string>,
+  guids: readonly string[],
+  kind: { baseline: boolean; accepted: boolean },
+): Promise<SitemapFeedReadResult> {
+  await insertSitemapSeen(db, { feedId, guids: [...unseen] });
+  const left = await findUnseenSitemapUrls(db, { feedId, guids });
+  if (left.unseen.size === 0) return { status: "fetched", inserted: 0, leftover: false, ...kind };
+  // 間に別の取得が見た記録を足して上限に届き、書く文が断った。前の文（1,000 行ずつ）が書いた分は残るが、印は
+  // 付けない（受け入れる回は、受け入れている途中の印を残す）ので、次の回が数え直して落ち着く
+  if (left.seenCount + left.unseen.size > MAX_SITEMAP_SEEN) throw seenTooLarge();
+  return { status: "storage-full" };
 }
 
 function seenTooLarge(): PageFeedFetchError {

@@ -1,4 +1,5 @@
 import { and, asc, eq, exists, inArray, isNotNull, isNull, lt, lte, or, sql } from "drizzle-orm";
+import { FIXED_VALUES } from "../platform/config-values";
 import type { Database } from ".";
 import { chunked } from "./chunk";
 import { type Feed, type FeedErrorCode, feeds, type NewFeed, subscriptions } from "./schema";
@@ -6,6 +7,12 @@ import { type Feed, type FeedErrorCode, feeds, type NewFeed, subscriptions } fro
 /*
  * フィードは全員で共有する。誰がどのフォルダで購読しているかは subscriptions.ts。
  */
+
+/**
+ * サイトマップの方式のフィードで、この回数続けて保留したら、次の回は受け入れる（docs/decisions/page-feed-sitemaps.md
+ * の 7）。続けて保留した回数（page_hold_count）がこれを超えた値は、受け入れている途中の印（startSitemapAcceptance）
+ */
+export const SITEMAP_HOLDS_BEFORE_ACCEPT = FIXED_VALUES.sitemapHoldsBeforeAcceptCount.value;
 
 /** ふつうのフィード（Discord のフィードと、記事の一覧のページから作るフィードを除く）を URL で引く */
 export async function findFeedByUrl(db: Database, url: string): Promise<Feed | undefined> {
@@ -271,10 +278,11 @@ export async function recordFetchSuccess(
      */
     pageLayout?: { baseline?: Uint8Array };
     /**
-     * サイトマップの方式のフィードで、区切りに合う URL をすべて見た記録に書けた（docs/decisions/page-feed-sitemaps.md
-     * の 6）。基準ができた印がなければ、now を書く
+     * サイトマップの方式のフィードの、最後まで読めた回（docs/decisions/page-feed-sitemaps.md の 6、7）。保留しなかった
+     * 回なので、続けて保留した回数を 0 に戻す。baseline：区切りに合う URL をすべて見た記録に書けた。基準ができた
+     * 印がなければ、now を書く。accepted：大きく増えた新しい URL を、すべて見た記録に書いて受け入れた
      */
-    sitemapBaseline?: boolean;
+    sitemap?: { baseline: boolean; accepted: boolean };
   },
 ): Promise<Pick<Feed, "id" | "siteUrl" | "iconUrl" | "iconCheckedAt"> | undefined> {
   const sameConnection = input.discord && eq(feeds.discordConnectionId, input.discord.connectionId);
@@ -317,8 +325,11 @@ export async function recordFetchSuccess(
         pageHoldCount: 0,
         pageAcceptedAt: input.now,
       }),
-      ...(input.sitemapBaseline && {
-        sitemapBaselineAt: sql`coalesce(${feeds.sitemapBaselineAt}, ${input.now.getTime()})`,
+      ...(input.sitemap && {
+        pageHoldCount: 0,
+        ...(input.sitemap.baseline && {
+          sitemapBaselineAt: sql`coalesce(${feeds.sitemapBaselineAt}, ${input.now.getTime()})`,
+        }),
       }),
     })
     .where(and(eq(feeds.id, id), current))
@@ -331,13 +342,27 @@ export async function recordFetchSuccess(
     .get();
   if (!recorded) {
     // 後から始めた試行が先に記録されていても、全件を書けた基準の印は残す（docs/decisions/page-feed-sitemaps.md の 6）
-    if (input.sitemapBaseline) {
+    if (input.sitemap?.baseline) {
       await db
         .update(feeds)
         .set({
           sitemapBaselineAt: sql`coalesce(${feeds.sitemapBaselineAt}, ${input.now.getTime()})`,
         })
         .where(and(eq(feeds.id, id), isNotNull(feeds.sitemapPrefixes)));
+    }
+    // 同じく、すべてを見た記録に書けた受け入れの回は、受け入れている途中の印（続けて保留した回数の上限を超えた
+    // 値。startSitemapAcceptance）を消す。後から始めた回が保留しなかった回なら、回数はすでに 0
+    if (input.sitemap?.accepted) {
+      await db
+        .update(feeds)
+        .set({ pageHoldCount: 0 })
+        .where(
+          and(
+            eq(feeds.id, id),
+            isNotNull(feeds.sitemapPrefixes),
+            sql`${feeds.pageHoldCount} > ${SITEMAP_HOLDS_BEFORE_ACCEPT}`,
+          ),
+        );
     }
     // 後から始めた試行が先に記録されていても、この成功の時刻は残す。
     await db
@@ -418,11 +443,15 @@ export async function recordFetchFailure(
     fetchStalled: boolean;
     relocationCandidate?: Feed["relocationCandidate"] | undefined;
     /**
-     * 記事の一覧のページから作るフィードで、取り込みを保留した（docs/decisions/page-feed-discovery.md の 9）。
-     * 今回の集まりを保留中の集まりにし、続けて保留した回数を 1 増やす。基準の集まり、受け入れた時刻、条件付き
-     * GET の記録は変えない
+     * 取り込みを保留した。基準の集まり、受け入れた時刻、基準の印、条件付き GET の記録は変えない
+     * - pending：記事の一覧のページから作るフィード（docs/decisions/page-feed-discovery.md の 9）。今回の集まりを
+     *   保留中の集まりにし、続けて保留した回数を 1 増やす
+     * - sitemap：サイトマップの方式のフィード（docs/decisions/page-feed-sitemaps.md の 7）。続けて保留した回数を
+     *   1 増やすが、上限（SITEMAP_HOLDS_BEFORE_ACCEPT）で止め、上限以上の値は変えない。同じ値を読んで並んだ
+     *   2 本の保留が、読み直したあとで重ねて足し、受け入れている途中の印（上限を超えた値）を付けないため。印を
+     *   付けるのは startSitemapAcceptance だけ
      */
-    pageHold?: { pending: Uint8Array } | undefined;
+    pageHold?: { pending: Uint8Array } | { sitemap: true } | undefined;
   },
 ): Promise<boolean> {
   const previous = feed.lastFetchedAt?.getTime() ?? null;
@@ -440,10 +469,13 @@ export async function recordFetchFailure(
       ...(input.relocationCandidate !== undefined && {
         relocationCandidate: input.relocationCandidate,
       }),
-      ...(input.pageHold && {
-        pagePending: input.pageHold.pending,
-        pageHoldCount: sql`${feeds.pageHoldCount} + 1`,
-      }),
+      ...(input.pageHold &&
+        ("pending" in input.pageHold
+          ? { pagePending: input.pageHold.pending, pageHoldCount: sql`${feeds.pageHoldCount} + 1` }
+          : {
+              pageHoldCount: sql`case when ${feeds.pageHoldCount} >= ${SITEMAP_HOLDS_BEFORE_ACCEPT}
+                then ${feeds.pageHoldCount} else ${feeds.pageHoldCount} + 1 end`,
+            })),
     })
     // 失敗回数と次の間隔は、呼び出し元が読んだ結果がまだ最新のときだけ書く
     .where(
@@ -459,4 +491,29 @@ export async function recordFetchFailure(
     .returning({ id: feeds.id })
     .get();
   return updated !== undefined;
+}
+
+/**
+ * サイトマップの方式のフィードで、続けて保留した回数の上限に届いたあとの回が、大きく増えた新しい URL を受け入れ
+ * 始める（docs/decisions/page-feed-sitemaps.md の 7）。見た記録を書く前に、回数を上限を超えた値（受け入れている
+ * 途中の印）にする。見た記録を書く途中で落ちるか、保存容量で書ききれなかったときも、次の回は残りの数によらず
+ * 受け入れを続ける（残りが少なく見えても、古い記事を待ちの行に入れない）。すべてを書けた回の取得の記録が 0 に戻す。
+ * 印は対象の行の ID で付け、回数が上限に届いていることを同じ文で確かめる（間に保留しなかった回が 0 に戻していたら
+ * 付けない）
+ * @returns 印を付けたか（すでに印があった行にも付け直す）
+ */
+export async function startSitemapAcceptance(db: Database, feedId: string): Promise<boolean> {
+  const marked = await db
+    .update(feeds)
+    .set({ pageHoldCount: SITEMAP_HOLDS_BEFORE_ACCEPT + 1 })
+    .where(
+      and(
+        eq(feeds.id, feedId),
+        isNotNull(feeds.sitemapPrefixes),
+        sql`${feeds.pageHoldCount} >= ${SITEMAP_HOLDS_BEFORE_ACCEPT}`,
+      ),
+    )
+    .returning({ id: feeds.id })
+    .get();
+  return marked !== undefined;
 }

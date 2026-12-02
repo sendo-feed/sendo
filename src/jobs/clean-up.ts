@@ -93,7 +93,7 @@ export type CleanUpOutcome = {
   healthEvents: number;
   /** 諦めてから 30 日たった、記事の一覧のページで見つけた URL の待ちの行 */
   pageArticles: number;
-  /** 購読がなくなってから 30 日たった、サイトマップの方式のフィードの基準の印（フィードの数） */
+  /** 購読がなくなってから 30 日たった、サイトマップの方式のフィードの基準の印と保留の回数（フィードの数） */
   sitemapBaselines: number;
   /** 購読がなくなってから 30 日たった、サイトマップの方式のフィードの見た記録 */
   sitemapSeen: number;
@@ -290,9 +290,9 @@ export async function runCleanUp(
     collectGivenUpPageArticles(db, { before: new Date(now - GIVEN_UP_RETENTION_MS), limit: batch }),
   );
 
-  // 購読がなくなってから 30 日たったサイトマップの方式のフィードは、基準の印を先に消し、そのあとで見た記録を消す
-  // （docs/decisions/page-feed-sitemaps.md の 9）。印を消したあとで落ちても、次の回が見た記録を消す。購読し直した
-  // フィードは、最初の取得が基準を作り直す。消しきれない見た記録は、次の回に回す
+  // 購読がなくなってから 30 日たったサイトマップの方式のフィードは、基準の印と保留の回数を 1 つの文で先に消し、
+  // そのあとで見た記録を消す（docs/decisions/page-feed-sitemaps.md の 9）。印を消したあとで落ちても、次の回が見た
+  // 記録を消す。購読し直したフィードは、最初の取得が基準を作り直す。消しきれない見た記録は、次の回に回す
   const abandonedBefore = new Date(now - ABANDONED_SITEMAP_RETENTION_MS);
   const sitemapBaselines = await repeat(SWEEP_ROUNDS.sitemapBaselines, batch, () =>
     clearAbandonedSitemapBaselines(db, { before: abandonedBefore, limit: batch }),

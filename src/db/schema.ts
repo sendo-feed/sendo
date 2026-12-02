@@ -254,8 +254,9 @@ export const workspaces = sqliteTable(
  * 取得の失敗の理由（docs/decisions/jobs.md の 10）。記事の一覧のページから作るフィードには、robots.txt で
  * 許されていない（robots_disallowed）、カードが 0 件（no_articles）、ページの作りが変わったとみて取り込みを
  * 保留した（page_layout_changed）も使う（docs/decisions/page-feed-discovery.md の 9、11）。サイトマップの方式の
- * フィードには、サイトマップが上限を超えた（sitemap_too_large）、読めない（sitemap_unreadable）も使う
- * （docs/decisions/page-feed-sitemaps.md の 4）
+ * フィードには、サイトマップが上限を超えた（sitemap_too_large）、読めない（sitemap_unreadable）、区切りに合う URL が
+ * 0 件（no_articles）、新しい URL が大きく増えたとみて取り込みを保留した（page_layout_changed）も使う
+ * （docs/decisions/page-feed-sitemaps.md の 4、6、7）
  */
 export type FeedErrorCode =
   | FetchFeedErrorCode
@@ -347,7 +348,13 @@ export const feeds = sqliteTable(
     pageBaseline: blob("page_baseline", { mode: "buffer" }).$type<Uint8Array>(),
     /** 保留中の集まり（形は基準の集まりと同じ）。受け入れた回に消す。null なら、保留していない */
     pagePending: blob("page_pending", { mode: "buffer" }).$type<Uint8Array>(),
-    /** 続けて保留した回数（page_layout_changed）。受け入れた回に 0 に戻す */
+    /**
+     * 続けて保留した回数（page_layout_changed）。一覧のページのフィード（docs/decisions/page-feed-discovery.md の 9）
+     * は受け入れた回に、サイトマップの方式のフィード（page-feed-sitemaps.md の 7）は最後まで読めて保留しなかった回に
+     * 0 に戻す。どちらの方式かはフィードの行で決まる（sitemap_prefixes）ので、意味は行ごとに 1 つ。サイトマップの
+     * 方式で、保留の上限（2 回）を超えた値は、大きく増えた URL を受け入れている途中の印（db/feeds.ts の
+     * startSitemapAcceptance）。誰も購読していないサイトマップの方式のフィードは、片付けが基準の印と同じ文で 0 に戻す
+     */
     pageHoldCount: integer("page_hold_count").notNull().default(0),
     /** 一覧を最後に受け入れた取得の開始時刻 */
     pageAcceptedAt: integer("page_accepted_at", { mode: "timestamp_ms" }),

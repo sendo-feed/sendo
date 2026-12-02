@@ -31,8 +31,12 @@ export class PageFeedFetchError extends Error {
     message: string,
     /** 429 ／ 503 の Retry-After が伝えた、待ってほしい長さ（ミリ秒） */
     readonly retryAfterMs?: number,
-    /** 取り込みを保留した回（page_layout_changed）の、保留中にする今回の集まり（jobs/page-layout.ts） */
-    readonly pageHold?: { pending: Uint8Array },
+    /**
+     * 取り込みを保留した回（page_layout_changed）。一覧のページのフィードは、保留中にする今回の集まり
+     * （jobs/page-layout.ts）を持つ。サイトマップの方式のフィードは集まりを持たず、保留の回数だけを足す
+     * （docs/decisions/page-feed-sitemaps.md の 7）
+     */
+    readonly pageHold?: { pending: Uint8Array } | { sitemap: true },
   ) {
     super(message);
   }
