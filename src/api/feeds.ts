@@ -184,6 +184,7 @@ const previewRoute = createRoute({
     "サイトマップの目次の子が 20 個を超えるか、ファイルが大きすぎれば 422（sitemap_too_large）、一部のファイルしか読めなければ 422（sitemap_unreadable）、一時的に取れなければ（5xx、429、時間切れなど）422（fetch_failed）を返す。",
     "記事のカードもサイトマップの候補もなければ 422（no_articles）、robots.txt で許されていなければ 422（robots_disallowed）、",
     "取れなければ 422（fetch_failed）を返す。同時に進めるプレビューが多いときは、取りにいかずに 503（preview_busy）を返す。",
+    "サイトマップを読むのはプロセスの中で同時に 1 本だけで、ほかのプレビューがサイトマップを読んでいるときに、サイトマップを読む必要が出たら 503（preview_busy）を返す。",
   ].join("\n"),
   request: { query: z.object({ url: z.string().max(2048) }) },
   responses: {
@@ -195,7 +196,9 @@ const previewRoute = createRoute({
     422: error(
       "記事が見つからない（no_articles）、robots.txt で許されていない（robots_disallowed）、取れない（fetch_failed）、サイトマップが大きすぎる（sitemap_too_large）、サイトマップの一部が読めない（sitemap_unreadable）",
     ),
-    503: error("同時に進めるプレビューが多い（preview_busy）。あとで試せる"),
+    503: error(
+      "同時に進めるプレビューが多いか、ほかのプレビューがサイトマップを読んでいる（preview_busy）。あとで試せる",
+    ),
   },
 });
 

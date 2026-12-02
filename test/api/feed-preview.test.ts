@@ -1028,26 +1028,26 @@ describe("GET /api/v1/feeds/preview（サイトマップ）", () => {
   );
 
   it(
-    "並べて頼まれても、サイトマップを読むのは同時に 1 本だけ",
+    "サイトマップを読んでいるプレビューがあれば、サイトマップを読むプレビューは 503（preview_busy）で断り、カードだけのプレビューは通す",
     async () => {
-      let running = 0;
-      let most = 0;
-      const counting: typeof pageFeed = {
-        ...pageFeed,
-        readSitemap: async (input) => {
-          running += 1;
-          most = Math.max(most, running);
-          await new Promise((resolve) => setTimeout(resolve, 20));
-          running -= 1;
-          return pageFeed.readSitemap(input);
+      let release!: () => void;
+      const holding = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const first = site((host) => ({
+        "/news": () => scriptPage(),
+        // 1 本目は、サイトマップを取っているところで止めておく
+        "/sitemap.xml": async () => {
+          await holding;
+          return xmlResponse(urlset(pages(`https://${host}`, "/inside/", 3)));
         },
-      };
-      const sites = [0, 1, 2].map(() =>
-        site((host) => ({
-          "/news": () => scriptPage(),
-          "/sitemap.xml": () => xmlResponse(urlset(pages(`https://${host}`, "/inside/", 3))),
-        })),
-      );
+      }));
+      const second = site((host) => ({
+        "/news": () => scriptPage(),
+        "/sitemap.xml": () => xmlResponse(urlset(pages(`https://${host}`, "/news/", 2))),
+      }));
+      const cards = site(() => ({ "/blog": () => htmlResponse(html(card("/blog/a", "記事"))) }));
+      const sites = [first, second, cards];
       const fetch: typeof globalThis.fetch = (input, init) => {
         const url = new URL(input instanceof Request ? input.url : String(input));
         const owner = sites.find((s) => s.host === url.hostname);
@@ -1055,12 +1055,60 @@ describe("GET /api/v1/feeds/preview（サイトマップ）", () => {
           ? owner.fetch(input, init)
           : Promise.resolve(new Response("", { status: 404 }));
       };
-      const { platform } = createTestPlatform({ fetch, pageFeed: counting });
+      const { platform } = createTestPlatform({ fetch, pageFeed });
 
-      const responses = await Promise.all(sites.map((s) => preview(platform, `${s.origin}/news`)));
+      const reading = preview(platform, `${first.origin}/news`);
+      await vi.waitFor(() => expect(paths(first.calls)).toContain("/sitemap.xml"), {
+        timeout: SLOW,
+      });
+      const busy = await preview(platform, `${second.origin}/news`);
+      const cardsOnly = await preview(platform, `${cards.origin}/blog`);
+      release();
+      const done = await reading;
 
-      expect(responses.map((res) => res.status)).toEqual([200, 200, 200]);
-      expect(most).toBe(1);
+      expect(busy.status).toBe(503);
+      expect(await busy.json()).toMatchObject({ error: { code: "preview_busy" } });
+      // 断ったプレビューは、サイトマップを取りにいかない
+      expect(paths(second.calls)).not.toContain("/sitemap.xml");
+      expect(cardsOnly.status).toBe(200);
+      expect(done.status).toBe(200);
+      expect(await done.json()).toMatchObject({
+        page: { sitemap: { groups: [{ prefix: "/inside/", count: 3 }] } },
+      });
+      // 1 本目が終われば、次のサイトマップのプレビューは通る
+      const again = await preview(platform, `${second.origin}/news`);
+      expect(again.status).toBe(200);
+      expect(await again.json()).toMatchObject({
+        page: { sitemap: { groups: [{ prefix: "/news/", count: 2 }] } },
+      });
+    },
+    SLOW,
+  );
+
+  it(
+    "数えて持つ区切りが 1,000 個を超えたら、超えた区切りは数えず、途中までの数として返す",
+    async () => {
+      const s = site((host) => ({
+        "/news": scriptPage(),
+        "/sitemap.xml": xmlResponse(
+          urlset([
+            ...Array.from({ length: 1_000 }, (_, i) => `https://${host}/s${i}/a`),
+            // 1,001 個目の区切りは、何件あっても数えない
+            ...pages(`https://${host}`, "/late/", 5),
+          ]),
+        ),
+      }));
+      const { platform } = createTestPlatform({ fetch: s.fetch, pageFeed });
+
+      const res = await preview(platform, `${s.origin}/news`);
+
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as {
+        page: { sitemap: { partial: boolean; groups: { prefix: string }[] } };
+      };
+      expect(body.page.sitemap.partial).toBe(true);
+      expect(body.page.sitemap.groups).toHaveLength(20);
+      expect(body.page.sitemap.groups.map((group) => group.prefix)).not.toContain("/late/");
     },
     SLOW,
   );

@@ -121,16 +121,15 @@ async function withPreviewSlot<T>(task: () => Promise<T>): Promise<T> {
 }
 
 /**
- * 同時に進めるプレビューの数。1 つのプレビューが手元に持つのは、次のとおり。手元に置く量を、この数の分までに抑える
- * - 一覧のページ（3MB まで）。カードを読み終えるまで
- * - サイトマップのファイル 1 つずつ：取ったバイト列と伸ばしたあと（10MB ずつまで）、Rust に渡す写し（10MB まで）、
- *   読んだ結果（同じホストの URL 5 万件まで）。次のファイルを読む前に手放す
- * - 数えた URL の正規化した鍵（3 ファイルで 15 万件まで）と、区切りごとの数と例 3 件。終わるまで
+ * 同時に進めるプレビューの数。1 つのプレビューは、一覧のページ（3MB まで）をカードを読み終えるまで持つ。
  *
- * ふつうのサイトマップ（ASCII の URL が 100 文字前後）なら、読んだ結果は 1 ファイルで数 MB、鍵は十数 MB で、1 本で
- * 数十 MB、4 本で 200MB ほどまで。最悪の場合は、ASCII でないパスが %XX になって長くなる（UTF-8 の 3 バイトの文字が
- * 9 文字になり、ファイルの中の大きさの 3 倍）。読んだ結果は Rust と JS の両方で 1 ファイル 30MB ずつ、鍵は
- * 3 ファイルで 90MB までになり、取ったバイト列などと合わせて 1 本で 180MB ほど、4 本で 700MB ほどまでになりうる
+ * サイトマップを読む段は、プロセスの中で同時に 1 本だけ（sitemapGroups）なので、その分は 1 本分までになる。
+ * 1 本が持つのは、ファイル 1 つずつの取ったバイト列と伸ばしたあと（10MB ずつまで）、Rust に渡す写し（10MB まで）、
+ * 読んだ結果（同じホストの URL 5 万件まで。次のファイルを読む前に手放す）と、数えた URL の 53 ビットのハッシュ
+ * （15 万件まで。数 MB）、区切りごとの数と例 3 件（1,000 個まで。例は 2,048 文字までなので十数 MB まで）。
+ * 読んだ結果は、ふつう（ASCII の URL が 100 文字前後）なら数 MB、最悪の場合（ASCII でないパスが %XX になり、
+ * ファイルの中の大きさの 3 倍の長さになる）で Rust と JS の両方に 30MB ずつ。合わせて、ふつうは数十 MB、
+ * 最悪の場合で 100MB ほどまで
  */
 const MAX_PREVIEWS_IN_FLIGHT = 4;
 let previewsInFlight = 0;
@@ -215,6 +214,26 @@ async function readCards(
  * 失敗にする（購読しても、サイトマップを最後まで読めない。page-feed-sitemaps.md の 4、13）
  */
 async function sitemapGroups(
+  platform: Pick<Platform, "fetch" | "now" | "pageFeed">,
+  listUrl: string,
+): Promise<Extract<SubscriptionPreview, { kind: "page" }>["page"]["sitemap"]> {
+  // サイトマップを読む段（取得、伸張、Rust で読む、数える）は、プロセスの中で同時に 1 本だけ。持つ量を 1 本分まで
+  // にするため、読んでいる 1 本があれば待たずに断る（あとで試せる）。カードの段はこの外
+  if (readingSitemap) {
+    throw new PreviewError("preview_busy", "another preview is reading a sitemap; try again later");
+  }
+  readingSitemap = true;
+  try {
+    return await readSitemapGroups(platform, listUrl);
+  } finally {
+    readingSitemap = false;
+  }
+}
+
+/** サイトマップを読んでいるプレビューがあるか（sitemapGroups） */
+let readingSitemap = false;
+
+async function readSitemapGroups(
   platform: Pick<Platform, "fetch" | "now" | "pageFeed">,
   listUrl: string,
 ): Promise<Extract<SubscriptionPreview, { kind: "page" }>["page"]["sitemap"]> {

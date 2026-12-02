@@ -38,6 +38,15 @@ const EXAMPLES = FIXED_VALUES.sitemapPreviewExamplesCount.value;
 /** 区切り 1 つの長さ。これを超える区切りは購読で選べないので、候補にしない（決定の 3） */
 const PREFIX_CHARS = FIXED_VALUES.sitemapPrefixChars.value;
 
+/** 1 本のプレビューで数える URL の数の上限（1 つのファイルの `<loc>` の上限 × 読むファイルの数） */
+const MAX_KEYS = FIXED_VALUES.sitemapLocsPerFileCount.value * PREVIEW_FILES;
+
+/**
+ * 数えて持つ区切りの数。区切りごとに例の URL（2,048 文字まで）を持つので、相手が区切りを並べても持つ量を抑える。
+ * 超えた区切りは数えず、途中までの数として返す（ふつうのサイトの先頭の区切りは、数十まで）
+ */
+const MAX_TRACKED_GROUPS = 1_000;
+
 /** 記事にする URL の長さ。超える URL は記事にしないので、数えない（決定の 4） */
 const URL_CHARS = FIXED_VALUES.pageArticleUrlChars.value;
 
@@ -169,7 +178,7 @@ export async function previewSitemap(
   // 締め切りで止め、1 つも読めていなければ、ないとはみなさない（時間切れは一時的な失敗）
   if (read === 0) return pastDeadline ? { status: "failed" } : { status: "none" };
   if (failed > 0) return { status: "unreadable" };
-  return { status: "groups", groups: counter.groups(), partial };
+  return { status: "groups", groups: counter.groups(), partial: partial || counter.overflowed };
 }
 
 /** 一覧のページと同じホストの、http ／ https の絶対の URL なら、その形。違えば null */
@@ -186,20 +195,37 @@ function sameSiteUrl(text: string, site: string): string | null {
  * ので数えない（決定の 3）
  */
 class GroupCounter {
-  /** 数えた URL の正規化した鍵（ファイルをまたいで重なりを除く） */
-  readonly #seen = new Set<string>();
-  /** 区切りごとの数と例。先に出た区切りが先に並ぶ */
+  /**
+   * 数えた URL の重なりを除くための、正規化した URL の短いハッシュ（ファイルをまたぐ）。正規化した URL は
+   * %XX で長くなりうるので、文字列のままは持たない。数は、1 つのファイルの `<loc>` の上限 × 読むファイルの
+   * 数（MAX_KEYS）を超えない
+   */
+  readonly #seen = new Set<number>();
+  /** 区切りごとの数と例。先に出た区切りが先に並ぶ。MAX_TRACKED_GROUPS 個まで */
   readonly #groups = new Map<string, SitemapGroup>();
+  /** MAX_TRACKED_GROUPS を超えて、数えなかった区切りがあるか */
+  #overflowed = false;
+
+  /** 数えなかった区切りがあるか（そのときは途中までの数として返す） */
+  get overflowed(): boolean {
+    return this.#overflowed;
+  }
 
   add(url: string): void {
-    if (url.length > URL_CHARS) return;
+    if (url.length > URL_CHARS || this.#seen.size >= MAX_KEYS) return;
     const key = normalizeSourceUrl(url);
-    if (key === null || this.#seen.has(key)) return;
-    this.#seen.add(key);
+    if (key === null) return;
+    const hash = hash53(key);
+    if (this.#seen.has(hash)) return;
+    this.#seen.add(hash);
     const prefix = prefixOf(key);
     if (prefix === null) return;
     const group = this.#groups.get(prefix);
     if (group === undefined) {
+      if (this.#groups.size >= MAX_TRACKED_GROUPS) {
+        this.#overflowed = true;
+        return;
+      }
       this.#groups.set(prefix, { prefix, count: 1, examples: [url] });
       return;
     }
@@ -211,6 +237,23 @@ class GroupCounter {
   groups(): SitemapGroup[] {
     return [...this.#groups.values()].sort((a, b) => b.count - a.count).slice(0, MAX_GROUPS);
   }
+}
+
+/**
+ * 文字列の 53 ビットのハッシュ（cyrb53。数として Set に持てる）。重なりを除くのに使うだけで、15 万件で衝突が
+ * 起きる見込みは 100 万分の 1 ほど。衝突しても、区切りの件数が 1 つ少なく出るだけ
+ */
+function hash53(text: string): number {
+  let h1 = 0xdeadbeef;
+  let h2 = 0x41c6ce57;
+  for (let i = 0; i < text.length; i++) {
+    const char = text.charCodeAt(i);
+    h1 = Math.imul(h1 ^ char, 2654435761);
+    h2 = Math.imul(h2 ^ char, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return 4294967296 * (2097151 & h2) + (h1 >>> 0);
 }
 
 /** 正規化した URL の、パスの先頭の区切り。合わなければ null */
