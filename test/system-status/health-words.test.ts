@@ -2,7 +2,11 @@ import { describe, expect, it } from "vitest";
 import { BACKLOG_NAMES, backlogLimits } from "../../src/db/backlogs";
 import { defaultConfigValues } from "../../src/platform/resolve-config-values";
 import { EXTERNAL_SERVICES } from "../../src/system-status/external-calls";
-import { HEALTH_METRICS } from "../../src/system-status/health";
+import {
+  HEALTH_METRICS,
+  type HealthInput,
+  judgeSamplingStall,
+} from "../../src/system-status/health";
 import {
   describeHealth,
   HEALTH_WORDS_TARGETS,
@@ -18,17 +22,72 @@ import {
 /** 仕事の種類ごとの指標 */
 const JOB_METRICS = ["job-queue-delay", "job-gave-up", "job-lease-expired"];
 
-/** 指標ごとの、言葉を引く対象の一覧 */
+const AT = new Date("2026-12-01T00:00:00Z");
+const MINUTE = 60_000;
+
+/**
+ * すべての指標が対象を 1 つ以上返す材料。言葉を引く対象は、テストに手で書かず、本番の判定の処理が返す対象から
+ * 取る（対象を分ける指標の言葉を、分けない指標の表に入れる間違いも見つける）
+ */
+function judgedTargets(): { metric: string; target: string }[] {
+  const input: HealthInput = {
+    at: AT,
+    backlogs: BACKLOG_NAMES.map((name) => ({
+      name,
+      pending: 5,
+      oldestPendingAt: new Date(AT.getTime() - 60 * MINUTE),
+      lastProgressAt: new Date(AT.getTime() - 60 * MINUTE),
+      perRunCount: null,
+      delayAfterMinutes: 10,
+      waitedSince: new Date(AT.getTime() - 60 * MINUTE),
+      measuredFromStartup: false,
+      state: "delayed",
+    })),
+    jobQueue: ["fetch-feed", "extract-page"].map((type) => ({
+      type,
+      unclaimedDue: 1,
+      oldestUnclaimedDueAt: new Date(AT.getTime() - 60 * MINUTE),
+      oldestRunnableDueAt: new Date(AT.getTime() - 60 * MINUTE),
+      unclaimedScheduled: 0,
+    })) as unknown as HealthInput["jobQueue"],
+    gaveUpRuns: [{ type: "fetch-feed", gaveUp: 5, leaseExpired: 2 }],
+    feedActivity: {
+      lastArticleAt: new Date(AT.getTime() - 24 * 60 * MINUTE),
+      subscribedFeeds: 20,
+      fetchAttempted: 20,
+      fetchFailed: 15,
+    },
+    externalCalls: EXTERNAL_SERVICES.map((service) => ({
+      service,
+      requests: 2,
+      failures: { "500": 2 },
+      failedRegistrations: 2,
+    })),
+    storage: { usedBytes: 95, limitBytes: 100, measured: true },
+    rssBytes: 4096 * 1024 * 1024,
+    configValues: defaultConfigValues(),
+  };
+  const judged = HEALTH_METRICS.flatMap((metric) => metric.judge(input));
+  const stall = judgeSamplingStall({
+    boundary: AT,
+    lastTakenAt: new Date(AT.getTime() - 60 * MINUTE),
+    startedAt: new Date(0),
+  });
+  return [...judged, stall].map(({ metric, target }) => ({ metric, target }));
+}
+
+/** 指標ごとの、言葉を引く対象の一覧（本番の判定の処理が返したもの） */
 function targetsOf(metric: string): string[] {
-  if (metric === "backlog-delay") return [...BACKLOG_NAMES];
-  if (metric === "external-service") return [...EXTERNAL_SERVICES];
-  if (JOB_METRICS.includes(metric)) return ["fetch-feed", "extract-page"];
-  return [""];
+  return judgedTargets()
+    .filter((judged) => judged.metric === metric)
+    .map((judged) => judged.target);
 }
 
 describe("言葉の足し忘れ", () => {
-  it("今あるすべての指標に言葉がある", () => {
+  it("今あるすべての指標に、判定の処理が返す対象ごとに言葉がある", () => {
     for (const metric of HEALTH_METRICS) {
+      // 材料がすべての指標に対象を返すこと（返さない指標は、言葉を確かめられない）
+      expect(targetsOf(metric.name).length, metric.name).toBeGreaterThan(0);
       for (const target of targetsOf(metric.name)) {
         expect(healthWords(metric.name, target), `${metric.name} · ${target}`).toBeDefined();
       }

@@ -246,7 +246,7 @@ const healthValueFields = {
 const healthDescriptionField = {
   description: z.string().nullable().openapi({
     description:
-      "説明の文（日本語。docs/decisions/system-status.md の 6、14）。「何が起きているか。影響。」の形で、影響がなければ「何が起きているか。」。値は入れない。状態が warning か critical のときだけ入れ、ok と unknown は null。言葉のない指標と対象（足し忘れたもの、外した指標）も null",
+      "説明の文（日本語。docs/decisions/system-status.md の 6、14）。「何が起きているか。影響。」の形で、影響がなければ「何が起きているか。」。値は入れない。状態が warning か critical のときだけ入れ、ok と unknown は null。言葉のない対象（言葉を足し忘れた仕組みやサービス）も null",
   }),
 };
 const currentStateDescription =

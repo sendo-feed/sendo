@@ -432,58 +432,61 @@ describe("言葉のファイルで書く知らせ（docs/decisions/system-status
     const { backlogDelayMetric } = await import("../../src/system-status/health");
     const world = await createWorld({ metrics: [backlogDelayMetric] });
     const phone = await world.register();
-    await testDb.exec("UPDATE article_search_state SET backfill_done = 1 WHERE id = 1");
-    await insertFeed(world.platform.db, {
-      id: "search-feed",
-      url: "https://example.com/search-feed",
-      now: new Date(),
-    });
-    const now = new Date();
-    const id = crypto.randomUUID();
-    await insertArticles(world.platform.db, [
-      {
-        id,
-        feedId: "search-feed",
-        guid: id,
-        title: "タイトル",
-        summary: "要約です。",
-        url: null,
-        author: null,
-        publishedAt: now,
-        createdAt: now,
-        inCurrentFeed: false,
-      },
-    ]);
-    // 索引の待ちは、最初の標本の 29 分前から（20 分を超えるので、最初の標本から遅れ）
-    const queuedAt = Math.floor((world.slot(0).getTime() - 29 * MINUTE) / 1000);
-    await testDb.exec(`UPDATE article_search_pending SET queued_at = ${queuedAt}`);
-    const searchAlerts = () =>
-      payloads(world.service, phone)
-        .map((payload) => payload.notification)
-        .filter((notification) => notification.title.includes("検索の索引"));
+    try {
+      await testDb.exec("UPDATE article_search_state SET backfill_done = 1 WHERE id = 1");
+      await insertFeed(world.platform.db, {
+        id: "search-feed",
+        url: "https://example.com/search-feed",
+        now: new Date(),
+      });
+      const now = new Date();
+      const id = crypto.randomUUID();
+      await insertArticles(world.platform.db, [
+        {
+          id,
+          feedId: "search-feed",
+          guid: id,
+          title: "タイトル",
+          summary: "要約です。",
+          url: null,
+          author: null,
+          publishedAt: now,
+          createdAt: now,
+          inCurrentFeed: false,
+        },
+      ]);
+      // 索引の待ちは、最初の標本の 29 分前から（20 分を超えるので、最初の標本から遅れ）
+      const queuedAt = Math.floor((world.slot(0).getTime() - 29 * MINUTE) / 1000);
+      await testDb.exec(`UPDATE article_search_pending SET queued_at = ${queuedAt}`);
+      const searchAlerts = () =>
+        payloads(world.service, phone)
+          .map((payload) => payload.notification)
+          .filter((notification) => notification.title.includes("検索の索引"));
 
-    for (const i of [0, 1, 2]) await world.sample(i);
-    await world.drain();
-    expect(searchAlerts()).toEqual([
-      expect.objectContaining({
-        title: "[要対応] 検索の索引が遅れています",
-        body: "新しい記事が検索で見つかるまでに時間がかかっています。いちばん古い記事は 49 分待っています。この状態が 20 分続いています。",
-      }),
-    ]);
+      for (const i of [0, 1, 2]) await world.sample(i);
+      await world.drain();
+      expect(searchAlerts()).toEqual([
+        expect.objectContaining({
+          title: "[要対応] 検索の索引が遅れています",
+          body: "新しい記事が検索で見つかるまでに時間がかかっています。いちばん古い記事は 49 分待っています。この状態が 20 分続いています。",
+        }),
+      ]);
 
-    // もう 1 回遅れ（いちばん長い待ちは 59 分）、次の標本で待ちがなくなる（40 分で解けた）
-    await world.sample(3);
-    await testDb.exec("DELETE FROM article_search_pending");
-    await world.sample(4);
-    await world.drain();
-    expect(searchAlerts().at(-1)).toEqual(
-      expect.objectContaining({
-        title: "[回復] 検索の索引の遅れが解消しました",
-        body: "40 分続いていました。いちばん長く待った記事は 59 分でした。",
-      }),
-    );
-    await testDb.exec("DELETE FROM articles");
-    await testDb.exec("DELETE FROM feeds");
+      // もう 1 回遅れ（いちばん長い待ちは 59 分）、次の標本で待ちがなくなる（40 分で解けた）
+      await world.sample(3);
+      await testDb.exec("DELETE FROM article_search_pending");
+      await world.sample(4);
+      await world.drain();
+      expect(searchAlerts().at(-1)).toEqual(
+        expect.objectContaining({
+          title: "[回復] 検索の索引の遅れが解消しました",
+          body: "40 分続いていました。いちばん長く待った記事は 59 分でした。",
+        }),
+      );
+    } finally {
+      await testDb.exec("DELETE FROM articles");
+      await testDb.exec("DELETE FROM feeds");
+    }
   });
 
   it("保存容量が上限の 92% で 20 分続くと知らせる。送る前に注意に下がっていれば、印と影響を注意にする", async () => {
