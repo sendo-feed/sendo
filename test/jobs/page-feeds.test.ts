@@ -2655,6 +2655,10 @@ describe("YouTube の動画の記事（docs/decisions/page-feeds.md の 10、con
   it.each([
     ["再生リスト", "https://www.youtube.com/playlist?list=PLxxxxxxxxxxxxxxxx"],
     ["再生リストの埋め込み", "https://www.youtube.com/embed/videoseries?list=PLxxxxxxxxxxxxxxxx"],
+    [
+      "チャンネルのライブの埋め込み",
+      "https://www.youtube.com/embed/live_stream?channel=UCxxxxxxxxxxxxxxxxxxxxxx",
+    ],
   ])(
     "%s は動画として扱わず、oEmbed を取らずにふつうの記事のページとして取りにいく",
     async (_, playlist) => {

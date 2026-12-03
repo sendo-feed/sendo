@@ -913,6 +913,7 @@ describe("sanitizeHtml の YouTube の動画の埋め込みの印", () => {
       "https://www.youtube.com/embed/xm6jNMSFT.g",
       `https://www.youtube.com/embed/${ID}/`,
       "https://www.youtube.com/embed/videoseries?list=PLxxxxxxxxxxxxxxxx",
+      "https://www.youtube.com/embed/live_stream?channel=UCxxxxxxxxxxxxxxxxxxxxxx",
       "https://www.youtube.com/playlist?list=PLxxxxxxxxxxxxxxxx",
       `http://www.youtube.com/embed/${ID}`,
       `https://www.youtube.com:8443/embed/${ID}`,

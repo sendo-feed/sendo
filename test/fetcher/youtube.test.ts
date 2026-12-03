@@ -42,6 +42,14 @@ describe("動画の URL（docs/decisions/content.md の 23）", () => {
     ["https://www.youtube.com/embed/videoseries?list=PLxxxxxxxxxxxxxxxx", "再生リストの埋め込み"],
     ["https://youtube.com/embed/videoseries", "再生リストの埋め込み"],
     [
+      "https://www.youtube.com/embed/live_stream?channel=UCxxxxxxxxxxxxxxxxxxxxxx",
+      "チャンネルのライブの埋め込み",
+    ],
+    [
+      "https://youtube-nocookie.com/embed/live_stream?channel=UCxxxxxxxxxxxxxxxxxxxxxx",
+      "チャンネルのライブの埋め込み",
+    ],
+    [
       "https://www.youtube-nocookie.com/embed/videoseries?list=PLxxxxxxxxxxxxxxxx",
       "再生リストの埋め込み",
     ],

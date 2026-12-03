@@ -649,11 +649,12 @@ describe("記事の URL が YouTube の動画（docs/decisions/content.md の 24
     expect(t.pageFetches()).toBe(0);
   });
 
-  it("http の URL と再生リスト（再生リストの埋め込みを含む）は動画として扱わず、oEmbed を取らず、今までどおりページを取りにいく", async () => {
+  it("http の URL、再生リスト（再生リストの埋め込みを含む）、チャンネルのライブの埋め込みは動画として扱わず、oEmbed を取らず、今までどおりページを取りにいく", async () => {
     for (const link of [
       `http://www.youtube.com/watch?v=${VIDEO}`,
       "https://www.youtube.com/playlist?list=PLxxxxxxxxxxxxxxxx",
       "https://www.youtube.com/embed/videoseries?list=PLxxxxxxxxxxxxxxxx",
+      "https://www.youtube.com/embed/live_stream?channel=UCxxxxxxxxxxxxxxxxxxxxxx",
     ]) {
       const t = await setUpVideo(link);
       expect(t.oembedFetches, link).toBe(0);
