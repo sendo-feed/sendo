@@ -80,7 +80,8 @@ const SEVERITY: Record<HealthJudgement["state"], number> = {
 const compareValue = (a: number | null, b: number | null) => (a ?? -1) - (b ?? -1);
 
 /**
- * 1 つの指標の、対象ごとの判定を 1 つにまとめる（決定の 6）。状態は、状態の決まった対象のうちいちばん悪いもの
+ * 1 つの指標の、対象ごとの判定を 1 つにまとめる（決定の 6）。利用者の指標（docs/decisions/user-health.md の 6）も
+ * 同じまとめ方を使う。状態は、状態の決まった対象のうちいちばん悪いもの
  * にし、状態の決まった対象がなく unknown の対象だけなら unknown。対象が 1 つもなければ ok。値と単位は、まとめた
  * 状態と同じ状態の対象のうち、値がいちばん大きいもの
  */
@@ -88,6 +89,8 @@ export function summarizeJudgements(
   metric: string,
   judgements: readonly HealthJudgement[],
   judgedAt: Date | null,
+  /** 説明の文の作り方。利用者の指標（docs/decisions/user-health.md の 9）は、利用者の言葉のファイルのものを渡す */
+  describe: (metric: string, target: string, state: string) => string | null = describeHealth,
 ): CurrentHealth {
   if (judgements.length === 0) {
     return {
@@ -119,7 +122,7 @@ export function summarizeJudgements(
       state,
       value,
       unit,
-      description: describeHealth(metric, target, state),
+      description: describe(metric, target, state),
     }))
     .sort(
       (a, b) =>
@@ -130,7 +133,7 @@ export function summarizeJudgements(
   // 対象を分ける指標は対象の一覧の先頭の文。一覧が空なら（対象を分けない指標か、すべての対象が ok）、
   // 指標としてまとめた状態で作る（対象を分ける指標で ok なら null）
   const first = targets[0];
-  const description = first === undefined ? describeHealth(metric, "", state) : first.description;
+  const description = first === undefined ? describe(metric, "", state) : first.description;
   return { metric, state, value: top.value, unit: top.unit, judgedAt, description, targets };
 }
 

@@ -16,6 +16,7 @@
 export type ConfigValueUnit =
   | "seconds"
   | "minutes"
+  | "hours"
   | "days"
   | "mib"
   | "chars"
@@ -544,6 +545,33 @@ export const CONFIG_VALUES = {
       "数十のフィードを購読していれば、夜の静かな時間をまたいでも 12 時間記事が入らないことはなく、その日のうちに気づける",
     whenToChange:
       "購読が少ないか、更新のまれなフィードだけを購読していて、正常なのに鳴るときは延ばす。多くのフィードを購読していて、早く気づきたいときは縮める",
+  },
+  subscriptionFailingWarningHours: {
+    env: "SUBSCRIPTION_FAILING_WARNING_HOURS",
+    default: 24,
+    min: 1,
+    max: 720,
+    unit: "hours",
+    decision: { file: "user-health.md", item: "2" },
+    summary:
+      "取得に失敗し続けている購読（subscription-fetch-failure）を注意とする長さ。購読の取得状態が failing で、失敗が続いた長さ（失敗の開始時刻と購読を作った時刻の遅いほうから）がこれ以上なら warning。stalled は長さによらず critical",
+    reason:
+      "1 回の一時的な失敗（配信元の再起動、短い障害）は次の取得で直ることが多く、1 日続けば利用者が見に行く値打ちがある",
+    whenToChange:
+      "不安定な配信元が多く、すぐ直る失敗で正常なのに出るときは延ばす（最大の 720 時間は、stalled になる 30 日と同じで、それより長いと注意より先に危険になる）。早く気づきたいときは縮める",
+  },
+  subscriptionQuietDays: {
+    env: "SUBSCRIPTION_QUIET_DAYS",
+    default: 90,
+    min: 7,
+    max: 3650,
+    unit: "days",
+    decision: { file: "user-health.md", item: "3" },
+    summary:
+      "長く新しい記事のない購読（subscription-quiet）を注意とする長さ。取得状態が active の購読で、本人の受信箱にあるその購読の記事の、いちばん新しい公開日時からこれを超えたら warning。記事が 1 件もない購読は、この値によらず、購読を作ってから 30 日を超えたら warning",
+    reason: "月に 1 回ほどしか出ないフィードでも 3 か月は空かず、配信が止まったと見てよい",
+    whenToChange:
+      "季節ごとや年に数回しか出ないフィードを多く購読していて、正常なのに出るときは延ばす。配信が止まったことに早く気づきたいときは縮める",
   },
   tagJudgePerJobCount: {
     env: "TAG_JUDGE_PER_JOB_COUNT",
@@ -1322,6 +1350,13 @@ export const FIXED_VALUES = {
     value: 64,
     unit: "chars",
     decision: { file: "activity.md", item: "8" },
+  },
+  // 利用者の健全性の指標（docs/decisions/user-health.md）
+  /** 受信箱に記事が 1 件もない購読を、購読を作ってから注意にするまで */
+  subscriptionQuietEmptyDays: {
+    value: 30,
+    unit: "days",
+    decision: { file: "user-health.md", item: "3" },
   },
   // ワークスペース（docs/decisions/workspaces.md）
   workspaceNameChars: { value: 200, unit: "chars", decision: { file: "workspaces.md", item: "4" } },

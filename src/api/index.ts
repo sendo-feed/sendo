@@ -11,6 +11,7 @@ import { bellsApi } from "./bells";
 import { discordApi } from "./discord";
 import { feedsApi } from "./feeds";
 import { foldersApi } from "./folders";
+import { healthApi } from "./health";
 import { defaultHook } from "./hook";
 import { imagesApi } from "./images";
 import { loginApi } from "./login";
@@ -100,6 +101,8 @@ export function createApi(platform: Platform) {
   protectedApi.route("/", translationsApi(platform));
   protectedApi.route("/", activityApi(platform));
   protectedApi.route("/", activitySummaryApi(platform));
+  // 利用者の健全性の指標（docs/decisions/user-health.md の 6）
+  protectedApi.route("/", healthApi(platform));
   protectedApi.route("/", foldersApi(platform));
   protectedApi.route("/", workspacesApi(platform));
   protectedApi.route("/", imagesApi(platform));

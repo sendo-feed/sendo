@@ -33,6 +33,7 @@ const MAX_ECHOED_LENGTH = 40;
 const UNIT_LABELS: Record<ConfigValueDefinition["unit"], string> = {
   seconds: "seconds",
   minutes: "minutes",
+  hours: "hours",
   days: "days",
   mib: "MiB",
   chars: "characters",

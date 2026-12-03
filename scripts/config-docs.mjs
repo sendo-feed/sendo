@@ -31,6 +31,7 @@ if (
 const UNITS = {
   seconds: "秒",
   minutes: "分",
+  hours: "時間",
   days: "日",
   mib: "MiB",
   chars: "文字",
