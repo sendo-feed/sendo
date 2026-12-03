@@ -126,8 +126,7 @@ function text(value: unknown): string | null {
 
 /** http ／ https で 2,000 文字以下の URL のときだけ使う（docs/decisions/images.md の 7） */
 function imageUrl(value: unknown): string | null {
-  if (typeof value !== "string" || value.length > MAX_IMAGE_URL_LENGTH) return null;
-  if (!URL.canParse(value)) return null;
+  if (typeof value !== "string" || !URL.canParse(value)) return null;
   const url = new URL(value);
   if (url.protocol !== "http:" && url.protocol !== "https:") return null;
   return url.href.length > MAX_IMAGE_URL_LENGTH ? null : url.href;

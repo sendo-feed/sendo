@@ -390,6 +390,51 @@ describe("RSS のフィードの YouTube の動画の記事（docs/decisions/con
     });
   });
 
+  it("応答がちょうど 64KiB なら受け、リダイレクトがちょうど 5 回なら取る", async () => {
+    const base = { thumbnail_url: "https://i.ytimg.com/vi/x/hqdefault.jpg", title: "" };
+    const pad = 64 * 1024 - JSON.stringify(base).length;
+    const exact = JSON.stringify({ ...base, title: "a".repeat(pad) });
+    expect(new TextEncoder().encode(exact)).toHaveLength(64 * 1024);
+    const t = await setup(
+      () =>
+        lobstersRss([
+          { link: `https://youtu.be/${videoId(1)}` },
+          { link: `https://youtu.be/${videoId(2)}` },
+        ]),
+      (id, _init) => (id === videoId(1) ? new Response(exact) : oembedJson(id)),
+    );
+    // 2 件目は、同じ URL に hop を足して 5 回リダイレクトしてから返す
+    const redirecting = t.platform.fetch;
+    t.platform.fetch = async (input, init) => {
+      const url = new URL(String(input));
+      const hop = Number(url.searchParams.get("hop") ?? "0");
+      if (requestedVideo(url) === videoId(2) && hop < 5) {
+        url.searchParams.set("hop", String(hop + 1));
+        return new Response(null, { status: 302, headers: { location: url.href } });
+      }
+      return redirecting(input, init);
+    };
+    await fetchFeed(t.platform, t.feed.id);
+    const saved = await t.articlesOf();
+    expect(saved.get("https://lobste.rs/s/0")?.thumbnailUrl).toBe(
+      "https://i.ytimg.com/vi/x/hqdefault.jpg",
+    );
+    expect(saved.get("https://lobste.rs/s/1")?.thumbnailUrl).toBe(
+      `https://i.ytimg.com/vi/${videoId(2)}/hqdefault.jpg`,
+    );
+  });
+
+  it("author_name はタグを除いて 500 文字で切る", async () => {
+    const t = await setup(
+      () => lobstersRss([{ link: `https://youtu.be/${videoId(1)}` }]),
+      (id) => oembedJson(id, { author_name: `<b>${"あ".repeat(600)}</b>` }),
+    );
+    await fetchFeed(t.platform, t.feed.id);
+    expect((await t.articlesOf()).get("https://lobste.rs/s/0")?.author).toBe(
+      `${"あ".repeat(499)}…`,
+    );
+  });
+
   it("10 秒で応答がなければ時間切れにして、サムネイルなしで入れる", async () => {
     const t = await setup(
       () => lobstersRss([{ link: `https://youtu.be/${videoId(1)}` }]),
