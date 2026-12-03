@@ -26,6 +26,7 @@ import { politeFetchPage } from "../fetcher/polite-fetch";
 import { youtubeVideoId } from "../fetcher/youtube";
 import { fetchYoutubeOembed } from "../fetcher/youtube-oembed";
 import { loggableError } from "../lib/log-error";
+import { youtubeMarkerHtml } from "../lib/sanitize-html";
 import type { ArticlePage, Platform } from "../platform";
 import { FIXED_VALUES } from "../platform/config-values";
 import { enqueueArticleAnalyses } from "./article-analyses";
@@ -238,8 +239,8 @@ async function advance(platform: Platform, id: string): Promise<StepOutcome> {
  * 記事の URL が YouTube の動画の行を、oEmbed で記事にする（決定の 10）。タイトルは一覧の見出し、なければ oEmbed の
  * title。公開日時は一覧の日付、なければ見つけた時刻（印は付けない）。要約は null、サムネイルと作者は oEmbed から。
  * 見出しがあれば、oEmbed が取れなくてもサムネイルと作者なしで記事にする。見出しがなければ、取れなかったことを
- * 4 の分け方で扱い、一時的なものはやり直し、確かなもの（title がないときを含む）は諦める。全文は、抜けなかったと
- * 記録する
+ * 4 の分け方で扱い、一時的なものはやり直し、確かなもの（title がないときを含む）は諦める。全文は、印のリンク
+ * 1 つだけの全文（docs/decisions/content.md の 24）にする
  */
 async function advanceYoutube(
   platform: Platform,
@@ -272,7 +273,8 @@ async function advanceYoutube(
       summary: null,
       publishedAt: listedOrFound(row),
       timeKnown: false,
-      html: null,
+      // 全文は、印のリンク 1 つだけ（docs/decisions/content.md の 24）
+      html: youtubeMarkerHtml(input.videoId),
       thumbnailUrl: oembed?.thumbnailUrl ?? null,
       author: oembed?.authorName ?? null,
     },
@@ -282,7 +284,8 @@ async function advanceYoutube(
 
 /**
  * 諦める（決定の 4）。一覧の見出しがあれば、その見出しと一覧の日付（なければ見つけた時刻）で記事にし、本文は
- * 抜けなかったと記録する。見出しがなければ、記事にせず諦めた時刻を書く
+ * 抜けなかったと記録する（記事の URL が YouTube の動画なら、印のリンク 1 つだけの全文にする。docs/decisions/content.md
+ * の 24）。見出しがなければ、記事にせず諦めた時刻を書く
  */
 async function giveUp(
   platform: Platform,
@@ -295,6 +298,7 @@ async function giveUp(
     }
     return "done";
   }
+  const videoId = youtubeVideoId(row.url);
   return insertArticle(
     platform,
     row,
@@ -303,7 +307,7 @@ async function giveUp(
       summary: null,
       publishedAt: listedOrFound(row),
       timeKnown: false,
-      html: null,
+      html: videoId === null ? null : youtubeMarkerHtml(videoId),
       thumbnailUrl: null,
       author: null,
     },

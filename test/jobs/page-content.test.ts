@@ -557,3 +557,104 @@ describe("開いたときに抜く（API）", () => {
     expect(t.pageFetches()).toBe(0);
   });
 });
+
+describe("記事の URL が YouTube の動画（docs/decisions/content.md の 24）", () => {
+  const VIDEO = "xm6jNMSFT7g";
+  const WATCH = `https://www.youtube.com/watch?v=${VIDEO}`;
+  const MARKER = `<p><a href="${WATCH}" rel="noopener noreferrer nofollow" data-embed="youtube:${VIDEO}">${WATCH}</a></p>`;
+
+  /** 記事の URL が link の RSS を取り込む。YouTube への取得はすべて記録し、oEmbed は 404 にする */
+  async function setUpVideo(link: string) {
+    const user = await createUser();
+    const page = fakeExtractor(`<p>${ARTICLE_TEXT}</p>`);
+    const fetched = fakeFetch((url) =>
+      url.hostname === "blog.example" || url.hostname.endsWith(".example.com")
+        ? new Response(rss([link]))
+        : url.protocol === "http:"
+          ? new Response(PAGE_HTML, { headers: { "content-type": "text/html; charset=utf-8" } })
+          : new Response("not found", { status: 404 }),
+    );
+    const { platform, enqueued } = createTestPlatform({
+      fetch: fetched.fetch,
+      pageContent: page.extractor,
+    });
+    const feed = await subscribeFeed(platform, { userId: user.id });
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    await runFetchFeed(platform, feed.id);
+    vi.restoreAllMocks();
+    const article = await platform.db
+      .select()
+      .from(articles)
+      .where(eq(articles.feedId, feed.id))
+      .get();
+    if (!article) throw new Error("no article");
+    /** 記事を取り込んだあとに、YouTube へ取りにいった数（取り込むときの oEmbed は数えない） */
+    const before = fetched.calls.length;
+    const pageFetches = () =>
+      fetched.calls
+        .slice(before)
+        .filter((call) => /youtube\.com|youtu\.be/.test(new URL(call.url).hostname)).length;
+    return { platform, enqueued, user, article, page, pageFetches };
+  }
+
+  it("抜く仕事は、YouTube のページを取りにいかず、印のリンク 1 つだけの全文を抜けたものとして置き、返す", async () => {
+    const t = await setUpVideo(`https://youtu.be/${VIDEO}?t=30`);
+    expect(t.enqueued).toContainEqual({ type: "extract-page", articleId: t.article.id });
+    await runJob(t.platform, { type: "extract-page", articleId: t.article.id });
+
+    expect(await getPageContent(t.platform.db, t.article.id)).toMatchObject({
+      status: "extracted",
+      html: MARKER,
+    });
+    expect(t.pageFetches()).toBe(0);
+    expect(t.page.calls).toEqual([]);
+    // ほかの全文と同じく、言語の判定と解析を積む
+    expect(t.enqueued).toContainEqual(
+      expect.objectContaining({ type: "detect-article-languages" }),
+    );
+    expect(t.enqueued).toContainEqual(expect.objectContaining({ type: "analyze-articles" }));
+
+    const res = await requestApp(
+      t.platform,
+      `/api/v1/articles/${t.article.id}/content?source=page`,
+      {
+        token: t.user.token,
+      },
+    );
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ source: "page", html: MARKER });
+  });
+
+  it("開いたときの抜き取りも、YouTube のページを取りにいかずに同じ全文を作る", async () => {
+    const t = await setUpVideo(WATCH);
+    const res = await requestApp(
+      t.platform,
+      `/api/v1/articles/${t.article.id}/content?source=page`,
+      {
+        token: t.user.token,
+      },
+    );
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ source: "page", html: MARKER });
+    expect(await getPageContent(t.platform.db, t.article.id)).toMatchObject({
+      status: "extracted",
+      html: MARKER,
+    });
+    expect(t.pageFetches()).toBe(0);
+  });
+
+  it("http の URL と再生リストは動画として扱わず、今までどおりページを取りにいく", async () => {
+    for (const link of [
+      `http://www.youtube.com/watch?v=${VIDEO}`,
+      "https://www.youtube.com/playlist?list=PLxxxxxxxxxxxxxxxx",
+    ]) {
+      const t = await setUpVideo(link);
+      vi.spyOn(console, "warn").mockImplementation(() => {});
+      await runJob(t.platform, { type: "extract-page", articleId: t.article.id });
+      vi.restoreAllMocks();
+      expect(t.pageFetches(), link).toBeGreaterThan(0);
+      const row = await getPageContent(t.platform.db, t.article.id);
+      expect(row?.html ?? "", link).not.toContain("data-embed");
+    }
+  });
+});
