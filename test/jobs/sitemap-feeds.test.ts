@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { insertFeed, insertPageFeed } from "../../src/db/feeds";
 import { GateTicket } from "../../src/fetcher/host-gate";
@@ -853,6 +854,59 @@ describe("基準を作る回に lastmod の新しい記事を取り込む（docs
     await fetchOnce(world, feedId);
 
     expect((await queueRows(feedId)).map((row) => row.url)).toEqual([c, a, b]);
+  });
+
+  it("runway.com の 2026-12-03 のサイトマップの写しを区切り /news/ で購読すると、サイトを作った時刻のカテゴリの一覧のページ 6 件は入らず、runway-meta-praxis-1-executorch から 20 件が入る", async () => {
+    const world = createWorld();
+    // 2026-12-03 に https://runway.com/sitemap.xml から人が写した中身を組み立て直したもの（changefreq と priority は
+    // 落とした）。出どころは sendo-feed/sendo#661 のコメント。テストのサイトのホストに置き換えて /sitemap.xml に置く
+    const body = readFileSync(
+      new URL("../fixtures/runway-sitemap.xml", import.meta.url),
+      "utf8",
+    ).replaceAll("https://runway.com", world.origin);
+    world.files.set("/sitemap.xml", () => xml(body));
+    const user = await createUser();
+    const feedId = await subscribed(world, user.token, ["/news/"]);
+
+    await fetchOnce(world, feedId);
+
+    const categories = [
+      "customers",
+      "company-news",
+      "safety",
+      "research",
+      "engineering",
+      "developers",
+    ].map((name) => `${world.origin}/news/${name}`);
+    const expected = [
+      "company-news/runway-meta-praxis-1-executorch",
+      "company-news/runway-and-lionsgate-expand-partnership",
+      "customers/inside-salomons-latest-global-brand-campaign-built-on-runway",
+      "customers/behind-the-scenes-of-an-under-armour-tv-commercial-powered-by-runway",
+      "customers/how-house-of-david-used-runway-to-become-amazons-latest-hit-series",
+      "customers/how-bbc-studios-brought-a-live-avatar-to-broadcast-television-for-the-first-time",
+      "customers/how-silverside-ai-builds-coca-colas-best-ads-for-65-percent-less",
+      "customers/how-eggplant-picture-and-sound-transformed-history-channels-life-after-people-with-runway",
+      "runway-announces-creative-partnership-with-bertelsmann",
+      "engineering/building-a-software-factory",
+      "research/real-time-video-at-batch-size-one",
+      "safety/closing-the-gap",
+      "company-news/praxis-1-is-now-available",
+      "customers/bonjour",
+      "developers/runway-dev-plugins-for-coding-agents",
+      "company-news/runway-ads",
+      "company-news/introducing-runway-app-studio",
+      "company-news/runway-claude-marketplace",
+      "company-news/runway-tech-coalition-lantern",
+      "company-news/runway-claude-motion",
+    ].map((path) => `${world.origin}/news/${path}`);
+    const queued = (await queueRows(feedId)).map((row) => row.url);
+    expect(queued).toEqual(expected);
+    expect(queued.some((url) => categories.includes(url))).toBe(false);
+    // 区切り /news/ に合う URL はすべて見た記録にする（/news そのものは区切りに合わない）
+    expect(await seenCount(feedId)).toBe(115);
+    expect(await seenGuids(feedId)).toEqual(expect.arrayContaining(guidsOf(categories)));
+    expect((await feedRow(feedId)).sitemap_baseline_at).not.toBeNull();
   });
 
   it("同じ時刻の URL がちょうど 5 件ならその 5 件は入れず見た記録にだけ入れ、4 件なら 4 件とも候補に残す", async () => {
