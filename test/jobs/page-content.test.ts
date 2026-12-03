@@ -563,7 +563,10 @@ describe("記事の URL が YouTube の動画（docs/decisions/content.md の 24
   const WATCH = `https://www.youtube.com/watch?v=${VIDEO}`;
   const MARKER = `<p><a href="${WATCH}" rel="noopener noreferrer nofollow" data-embed="youtube:${VIDEO}">${WATCH}</a></p>`;
 
-  /** 記事の URL が link の RSS を取り込む。YouTube への取得はすべて記録し、oEmbed は 404 にする */
+  /**
+   * 記事の URL が link の RSS を取り込む。YouTube への取得はすべて記録し、oEmbed は 404 にする（全文の印は画像なしの
+   * まま。画像を足すのは test/jobs/youtube-content-thumbnails.test.ts で確かめる）
+   */
   async function setUpVideo(link: string) {
     const user = await createUser();
     const page = fakeExtractor(`<p>${ARTICLE_TEXT}</p>`);
@@ -588,18 +591,32 @@ describe("記事の URL が YouTube の動画（docs/decisions/content.md の 24
       .where(eq(articles.feedId, feed.id))
       .get();
     if (!article) throw new Error("no article");
-    /** 記事を取り込んだあとに、YouTube へ取りにいった数（取り込むときの oEmbed は数えない） */
+    /** 記事を取り込んだあとに、YouTube へ取りにいった数（oEmbed は数えない） */
     const before = fetched.calls.length;
     const pageFetches = () =>
       fetched.calls
         .slice(before)
-        .filter((call) => /youtube\.com|youtu\.be/.test(new URL(call.url).hostname)).length;
+        .filter((call) => /youtube\.com|youtu\.be/.test(new URL(call.url).hostname))
+        .filter((call) => new URL(call.url).pathname !== "/oembed").length;
+    /** 記事を取り込んだあとに取った oEmbed の数（全文の印の画像のため。content.md の 25） */
+    const contentOembedFetches = () =>
+      fetched.calls.slice(before).filter((call) => new URL(call.url).pathname === "/oembed").length;
     /** 取り込むときに取った YouTube の oEmbed の数 */
     const oembedFetches = fetched.calls
       .slice(0, before)
       .filter((call) => new URL(call.url).pathname === "/oembed").length;
     const fetchedUrls = () => fetched.calls.slice(before).map((call) => call.url);
-    return { platform, enqueued, user, article, page, pageFetches, oembedFetches, fetchedUrls };
+    return {
+      platform,
+      enqueued,
+      user,
+      article,
+      page,
+      pageFetches,
+      oembedFetches,
+      contentOembedFetches,
+      fetchedUrls,
+    };
   }
 
   it("抜く仕事は、YouTube のページを取りにいかず、印のリンク 1 つだけの全文を抜けたものとして置き、返す", async () => {
@@ -607,13 +624,17 @@ describe("記事の URL が YouTube の動画（docs/decisions/content.md の 24
     expect(t.oembedFetches).toBe(1);
     expect(t.enqueued).toContainEqual({ type: "extract-page", articleId: t.article.id });
     const queued = t.enqueued.length;
+    vi.spyOn(console, "warn").mockImplementation(() => {});
     await runJob(t.platform, { type: "extract-page", articleId: t.article.id });
+    vi.restoreAllMocks();
 
+    // oEmbed が 404 なので、印は画像なしのまま、抜けたものとして置く
     expect(await getPageContent(t.platform.db, t.article.id)).toMatchObject({
       status: "extracted",
       html: MARKER,
     });
     expect(t.pageFetches()).toBe(0);
+    expect(t.contentOembedFetches()).toBe(1);
     expect(t.page.calls).toEqual([]);
     // ほかの全文と同じく、抜いたあとに言語の判定と解析を積む
     const types = t.enqueued.slice(queued).map((job) => job.type);
@@ -633,6 +654,7 @@ describe("記事の URL が YouTube の動画（docs/decisions/content.md の 24
 
   it("開いたときの抜き取りも、YouTube のページを取りにいかずに同じ全文を作る", async () => {
     const t = await setUpVideo(WATCH);
+    vi.spyOn(console, "warn").mockImplementation(() => {});
     const res = await requestApp(
       t.platform,
       `/api/v1/articles/${t.article.id}/content?source=page`,
@@ -647,6 +669,7 @@ describe("記事の URL が YouTube の動画（docs/decisions/content.md の 24
       html: MARKER,
     });
     expect(t.pageFetches()).toBe(0);
+    expect(t.contentOembedFetches()).toBe(1);
   });
 
   it("http の URL、再生リスト（再生リストの埋め込みを含む）、チャンネルのライブの埋め込みは動画として扱わず、oEmbed を取らず、今までどおりページを取りにいく", async () => {

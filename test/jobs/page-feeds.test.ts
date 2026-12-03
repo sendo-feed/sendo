@@ -2384,6 +2384,8 @@ describe("YouTube の動画の記事（docs/decisions/page-feeds.md の 10、con
 
   /** 印のリンク 1 つだけの全文（content.md の 24） */
   const MARKER = `<p><a href="${WATCH}" rel="noopener noreferrer nofollow" data-embed="youtube:${VIDEO}">${WATCH}</a></p>`;
+  /** 印のリンクの中の先頭に、oEmbed の thumbnail_url の画像を足した全文（content.md の 25） */
+  const MARKER_WITH_IMAGE = `<p><a href="${WATCH}" rel="noopener noreferrer nofollow" data-embed="youtube:${VIDEO}"><img src="https://i.ytimg.com/vi/${VIDEO}/hqdefault.jpg">${WATCH}</a></p>`;
 
   async function pageContentRow(articleId: string) {
     return testDb
@@ -2416,8 +2418,12 @@ describe("YouTube の動画の記事（docs/decisions/page-feeds.md の 10、con
       published_at: Date.parse("2026-11-20T00:00:00Z"),
       published_time_known: 0,
     });
-    // 全文は、そろえた URL へのリンク 1 つの段落に、埋め込みの印を付けたもの（content.md の 24）
-    expect(await pageContentRow(article?.id ?? "")).toEqual({ status: "extracted", html: MARKER });
+    // 全文は、そろえた URL へのリンク 1 つの段落に、埋め込みの印を付けたもの（content.md の 24）。印には、記事に
+    // するときに取った oEmbed の画像を足す（取り直さない。content.md の 25）
+    expect(await pageContentRow(article?.id ?? "")).toEqual({
+      status: "extracted",
+      html: MARKER_WITH_IMAGE,
+    });
     expect(world.ran).not.toContain("extract-page");
     // YouTube のページと robots.txt は取りにいかず、oEmbed だけを 1 回取る
     expect(youtubeFetches(world)).toEqual([oembedUrl(VIDEO)]);
@@ -2431,7 +2437,13 @@ describe("YouTube の動画の記事（docs/decisions/page-feeds.md の 10、con
       { token: user.token },
     );
     expect(content.status).toBe(200);
-    expect(await content.json()).toMatchObject({ source: "page", html: MARKER });
+    // 返すときは、印のリンクの中の画像も残り、中継の URL になる
+    const returned = ((await content.json()) as { html: string }).html;
+    expect(returned).toMatch(
+      new RegExp(
+        `^<p><a href="${WATCH.replace(/[.?]/g, "\\$&")}" rel="noopener noreferrer nofollow" data-embed="youtube:${VIDEO}"><img src="/api/v1/images\\?url=${encodeURIComponent(`https://i.ytimg.com/vi/${VIDEO}/hqdefault.jpg`).replace(/[.]/g, "\\$&")}&amp;sig=[\\w-]{22}">`,
+      ),
+    );
     const res = await requestApp(world.platform, "/api/v1/articles?limit=100", {
       token: user.token,
     });
@@ -2467,7 +2479,11 @@ describe("YouTube の動画の記事（docs/decisions/page-feeds.md の 10、con
     expect(world.fetchCount(shorts)).toBe(0);
     // 全文の印のリンクは、そろえた URL にする
     const article = await articleMedia(feedId, shorts);
-    expect(await pageContentRow(article?.id ?? "")).toEqual({ status: "extracted", html: MARKER });
+    expect(await pageContentRow(article?.id ?? "")).toEqual({
+      status: "extracted",
+      html: MARKER_WITH_IMAGE,
+    });
+    expect(youtubeFetches(world)).toEqual([oembedUrl(VIDEO)]);
   });
 
   it("一覧の見出しがあれば、oEmbed が取れなくてもサムネイルと作者なしで記事にし、やり直さない", async () => {
@@ -2545,10 +2561,14 @@ describe("YouTube の動画の記事（docs/decisions/page-feeds.md の 10、con
     await world.drain();
 
     expect(world.ran.filter((type) => type === "extract-page")).toHaveLength(1);
-    expect(await pageContentRow(article?.id ?? "")).toEqual({ status: "extracted", html: MARKER });
+    // 抜く仕事が、印だけの全文を作り直し、oEmbed を取り直して画像を足す（page-feeds.md の 10、content.md の 24、25）
+    expect(await pageContentRow(article?.id ?? "")).toEqual({
+      status: "extracted",
+      html: MARKER_WITH_IMAGE,
+    });
     expect(await queueRows(feedId)).toEqual([]);
-    // YouTube のページは取りにいかない（oEmbed は記事にするときの 1 回だけ）
-    expect(youtubeFetches(world)).toEqual([oembedUrl(VIDEO)]);
+    // YouTube のページは取りにいかない（oEmbed は記事にするときと、抜く仕事の 2 回）
+    expect(youtubeFetches(world)).toEqual([oembedUrl(VIDEO), oembedUrl(VIDEO)]);
   });
 
   it.each<[string, () => Response | Promise<Response>]>([
