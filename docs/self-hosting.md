@@ -91,6 +91,8 @@ docker compose pull && docker compose up -d
 
 自動で追いつかせたいときは、更新のスクリプトの例（[examples/auto-update](../examples/auto-update/README.md)）を cron などで動かします。上流の `main` の最新のコミットで CI が通っているときだけ、sendo を上げる前にデータのバックアップを取り、sendo のあとに sendo-reader を上げます。新しい sendo が healthy にならなければ、前のイメージとバックアップに戻します（[決定](decisions/container.md)の 13）。使うときは、手で `docker compose pull` しないでください。
 
+記事の中の X の投稿の隔離フレームを、前の名前（`X_EMBED_ORIGIN`）で設定しているときは、新しい sendo-reader では名前の書き換えが要ります。書き換えないと、X の投稿は引用と「Open on X」のリンクで出ます（[前の名前から書き換える](#前の名前x_embed_originから書き換える)）。
+
 ## 設定の一覧
 
 設定（`.env`）を変えたら、`docker compose up -d` でコンテナを作り直すと効きます。入れなければ、既定で動きます。
@@ -177,13 +179,13 @@ docker compose pull && docker compose up -d
 
 ### sendo-reader のコンテナ
 
-`SENDO_URL` と `PORT` は、ふつうは変えません。`compose.yaml` は、`.env` の `X_EMBED_ORIGIN` を sendo-reader にも渡します。
+`SENDO_URL` と `PORT` は、ふつうは変えません。`compose.yaml` は、`.env` の `EMBED_ORIGIN` を sendo-reader にも渡します。
 
 | 名前 | 既定 | 意味 |
 |---|---|---|
 | `SENDO_URL` | `http://sendo:8787` | 中継の先の Sendo（compose の中の名前） |
 | `PORT` | `8080` | 受けるポート |
-| `X_EMBED_ORIGIN` | なし | 記事の中の X の投稿を、公式ウィジェットで出すための隔離フレームのオリジン（[記事の中の X の投稿](#記事の中の-x-の投稿任意)）。なければ、X の投稿は引用と「Open on X」のリンクで出ます |
+| `EMBED_ORIGIN` | なし | 記事の中の埋め込み（X の投稿など）の隔離フレームのオリジン。X の投稿を公式ウィジェットで出すときに使います（[記事の中の X の投稿](#記事の中の-x-の投稿任意)）。なければ、X の投稿は引用と「Open on X」のリンクで出ます |
 
 ## ブラウザでログインする（Google）
 
@@ -257,8 +259,8 @@ Claude.ai や ChatGPT のコネクタから `/mcp` に OAuth でつなぐには�
 
 1. 隔離フレームのためのホスト名を 1 つ用意します（例：`x-embed.example.net`）。sendo-reader と違うホスト名にし、できれば sendo-reader と別のドメイン（登録できるドメインが違うもの）にします。同じドメインの下に置くと、ブラウザーが sendo-reader と同じプロセスで動かすことがあり、そのドメインも X に伝わります
 2. そのホスト名も、手前のリバースプロキシで sendo-reader のコンテナに向けます（sendo-reader のホスト名と、隔離フレームのホスト名の 2 つが、同じコンテナに届くようにします。`Host` のヘッダーは書き換えずに渡します）
-3. `.env` に `X_EMBED_ORIGIN=https://x-embed.example.net` を書いて、`docker compose up -d` で作り直します。形が合わない値（`https` でない、パスがある、など）では、理由を出して sendo-reader が起動しません
-   - すでに設置した `compose.yaml` を使う場合は、[最新版の compose.yaml](../compose.yaml) の `reader.environment` にある `X_EMBED_ORIGIN` の指定を手元のファイルに取り込んでから、`docker compose up -d` を実行します。取り込まないと、値が sendo-reader に渡らず、X の投稿は引用のまま出ます
+3. `.env` に `EMBED_ORIGIN=https://x-embed.example.net` を書いて、`docker compose up -d` で作り直します。形が合わない値（`https` でない、パスがある、など）では、理由を出して sendo-reader が起動しません
+   - すでに設置した `compose.yaml` を使う場合は、[最新版の compose.yaml](../compose.yaml) の `reader.environment` にある `EMBED_ORIGIN` の指定を手元のファイルに取り込んでから、`docker compose up -d` を実行します。取り込まないと、値が sendo-reader に渡らず、X の投稿は引用のまま出ます
 
 読者には、新しい版への切り替えと同じ時点で届きます（画面が前に出たとき、または開いたままなら 1 時間以内に確かめ、画面が裏にある間か、次に前に出たときに切り替わります）。
 
@@ -270,6 +272,14 @@ Claude.ai や ChatGPT のコネクタから `/mcp` に OAuth でつなぐには�
 - 隔離フレームのホスト名では、`/api/v1/me` などの Sendo のパスが 404 になること
 - sendo-reader の画面の CSP に `frame-src https://x-embed.example.net` が入ること
 - 本物の X で、記事の中の投稿が出ること：X の投稿を引いた記事を sendo-reader で開き、投稿までスクロールすると、引用が X の公式ウィジェットに置き換わります（ライトとダークのテーマで、それぞれ 1 回）。開発者ツールのコンソールに、CSP の違反が出ないこと。ウィジェットの下の「Open on X」から、投稿を開けること
+
+### 前の名前（X_EMBED_ORIGIN）から書き換える
+
+隔離フレームの設定は、前は `X_EMBED_ORIGIN` という名前でした。いまの sendo-reader は前の名前を読みません。値が入っていても、ないものとして扱い、起動は止めず、警告も出しません（[sendo-reader の決定](https://github.com/sendo-feed/sendo-reader/blob/main/docs/decisions/embeds.md)の 3）。前の名前で設置したまま sendo-reader を新しくすると、書き換えるまで、X の投稿は引用と「Open on X」のリンクで出ます。
+
+1. `.env` の `X_EMBED_ORIGIN=` の行を、同じ値のまま `EMBED_ORIGIN=` に書き換えます。`EMBED_ORIGIN=` の行がほかにもあれば、1 行だけにし、使う値（前の名前に入っていた値）をその行に書きます（同じ名前の行が 2 つあると、後ろの行の値が使われます）
+2. 手元の `compose.yaml` の `reader.environment` にある `X_EMBED_ORIGIN: ${X_EMBED_ORIGIN:-}` を、[最新版の compose.yaml](../compose.yaml) の `EMBED_ORIGIN: ${EMBED_ORIGIN:-}` に置き換えます
+3. `docker compose up -d` で作り直します。sendo-reader がまだ前の版なら、作り直す代わりに[更新する](#更新する)の手順で上げます（前の版は `X_EMBED_ORIGIN` しか読まないので、先に作り直すと、上げるまで X の投稿は引用で出ます）。自動の更新の例を使っているときは、手で `docker compose pull` せず、例の README の注意（スクリプトの実行中は compose を操作しない、止まっているときは先に直す）に従います
 
 ## 運用
 
