@@ -594,11 +594,16 @@ describe("記事の URL が YouTube の動画（docs/decisions/content.md の 24
       fetched.calls
         .slice(before)
         .filter((call) => /youtube\.com|youtu\.be/.test(new URL(call.url).hostname)).length;
-    return { platform, enqueued, user, article, page, pageFetches };
+    /** 取り込むときに取った YouTube の oEmbed の数 */
+    const oembedFetches = fetched.calls
+      .slice(0, before)
+      .filter((call) => new URL(call.url).pathname === "/oembed").length;
+    return { platform, enqueued, user, article, page, pageFetches, oembedFetches };
   }
 
   it("抜く仕事は、YouTube のページを取りにいかず、印のリンク 1 つだけの全文を抜けたものとして置き、返す", async () => {
     const t = await setUpVideo(`https://youtu.be/${VIDEO}?t=30`);
+    expect(t.oembedFetches).toBe(1);
     expect(t.enqueued).toContainEqual({ type: "extract-page", articleId: t.article.id });
     await runJob(t.platform, { type: "extract-page", articleId: t.article.id });
 
@@ -643,12 +648,14 @@ describe("記事の URL が YouTube の動画（docs/decisions/content.md の 24
     expect(t.pageFetches()).toBe(0);
   });
 
-  it("http の URL と再生リストは動画として扱わず、今までどおりページを取りにいく", async () => {
+  it("http の URL と再生リスト（再生リストの埋め込みを含む）は動画として扱わず、oEmbed を取らず、今までどおりページを取りにいく", async () => {
     for (const link of [
       `http://www.youtube.com/watch?v=${VIDEO}`,
       "https://www.youtube.com/playlist?list=PLxxxxxxxxxxxxxxxx",
+      "https://www.youtube.com/embed/videoseries?list=PLxxxxxxxxxxxxxxxx",
     ]) {
       const t = await setUpVideo(link);
+      expect(t.oembedFetches, link).toBe(0);
       vi.spyOn(console, "warn").mockImplementation(() => {});
       await runJob(t.platform, { type: "extract-page", articleId: t.article.id });
       vi.restoreAllMocks();

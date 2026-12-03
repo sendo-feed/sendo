@@ -39,6 +39,12 @@ describe("動画の URL（docs/decisions/content.md の 23）", () => {
     [`http://youtu.be/${ID}`, "http"],
     ["https://www.youtube.com/playlist?list=PLxxxxxxxxxxxxxxxx", "再生リスト"],
     ["https://www.youtube.com/watch?list=PLxxxxxxxxxxxxxxxx", "ID のない再生リスト"],
+    ["https://www.youtube.com/embed/videoseries?list=PLxxxxxxxxxxxxxxxx", "再生リストの埋め込み"],
+    ["https://youtube.com/embed/videoseries", "再生リストの埋め込み"],
+    [
+      "https://www.youtube-nocookie.com/embed/videoseries?list=PLxxxxxxxxxxxxxxxx",
+      "再生リストの埋め込み",
+    ],
     [`https://www.youtube.com/shorts/${ID}/`, "ID のあとの /"],
     [`https://youtu.be/${ID}/x`, "ID のあとのパス"],
     [`https://www.youtube.com/watch/?v=${ID}`, "/watch/"],

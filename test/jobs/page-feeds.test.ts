@@ -2619,20 +2619,27 @@ describe("YouTube の動画の記事（docs/decisions/page-feeds.md の 10、con
     ]);
   });
 
-  it("http の URL や再生リストは動画として扱わず、ふつうの記事のページとして取りにいく", async () => {
-    const world = createWorld();
-    world.list.cards = [{ url: world.article(), title: "記事" }];
-    const user = await createUser();
-    const feedId = await subscribed(world, user.token);
-    await dropJobs();
-    const playlist = "https://www.youtube.com/playlist?list=PLxxxxxxxxxxxxxxxx";
-    world.pages.set(playlist, () => html(articleHtml({ title: "再生リスト" })));
-    await addCandidates(world, feedId, [{ url: playlist, title: "再生リスト" }]);
+  it.each([
+    ["再生リスト", "https://www.youtube.com/playlist?list=PLxxxxxxxxxxxxxxxx"],
+    ["再生リストの埋め込み", "https://www.youtube.com/embed/videoseries?list=PLxxxxxxxxxxxxxxxx"],
+  ])(
+    "%s は動画として扱わず、oEmbed を取らずにふつうの記事のページとして取りにいく",
+    async (_, playlist) => {
+      const world = createWorld();
+      world.list.cards = [{ url: world.article(), title: "記事" }];
+      const user = await createUser();
+      const feedId = await subscribed(world, user.token);
+      await dropJobs();
+      world.pages.set(playlist, () => html(articleHtml({ title: "再生リスト" })));
+      await addCandidates(world, feedId, [{ url: playlist, title: "再生リスト" }]);
 
-    await runPageArticles(world, feedId);
+      await runPageArticles(world, feedId);
 
-    expect(world.fetchCount(playlist)).toBe(1);
-    expect(youtubeFetches(world)).not.toContain(oembedUrl(VIDEO));
-    expect(await articleMedia(feedId, playlist)).toMatchObject({ thumbnail_url: null });
-  });
+      expect(world.fetchCount(playlist)).toBe(1);
+      expect(youtubeFetches(world).filter((url) => url.includes("/oembed"))).toEqual([]);
+      const article = await articleMedia(feedId, playlist);
+      expect(article).toMatchObject({ thumbnail_url: null });
+      expect((await pageContentRow(article?.id ?? ""))?.html ?? "").not.toContain("data-embed");
+    },
+  );
 });
