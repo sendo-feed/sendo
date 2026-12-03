@@ -174,7 +174,7 @@ describe("本番の組み立てでアプリを動かす", () => {
     expect(await getArticleLanguage(database.db, id, "page")).toMatchObject({
       language: "ja",
       status: "detected",
-      pipelineRevision: 1,
+      pipelineRevision: 2,
       detector: "lingua-1.8.0-high-all75",
     });
   });

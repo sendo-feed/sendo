@@ -11,7 +11,7 @@ describe("言語判定のネイティブモジュール", () => {
   const detector = createLanguageDetector(loadNativeModule(NATIVE_MODULE));
 
   it("版を返し、スレッドプールから同じ判定器を並行して利用できる", async () => {
-    expect(detector).toMatchObject({ detector: "lingua-1.8.0-high-all75", pipelineRevision: 1 });
+    expect(detector).toMatchObject({ detector: "lingua-1.8.0-high-all75", pipelineRevision: 2 });
     const results = await Promise.all(
       [EN, JA, EN, JA].map((text) => detector.detect(`<p>${text}</p>`)),
     );
