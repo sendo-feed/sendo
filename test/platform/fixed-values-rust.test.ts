@@ -22,6 +22,7 @@ const RUST_CONSTANTS = [
   // 記事の言語判定（docs/decisions/article-language.md の 2、3）
   ["languageSampleChars", "language/src/lib.rs", "SAMPLE_CHARS"],
   ["languageLowestChars", "language/src/lib.rs", "MIN_LETTERS"],
+  ["languageKanaLowestChars", "language/src/lib.rs", "MIN_KANA"],
   ["languageLowestScore", "language/src/lib.rs", "MIN_SCORE"],
   ["languageLowestScoreGap", "language/src/lib.rs", "MIN_MARGIN"],
   // 記事の本文（docs/decisions/content.md の 19〜21）

@@ -9,11 +9,14 @@ use regex::Regex;
 use sha2::{Digest, Sha256};
 
 pub const DETECTOR: &str = "lingua-1.8.0-high-all75";
-pub const PIPELINE_REVISION: u32 = 1;
+pub const PIPELINE_REVISION: u32 = 2;
 const MAX_INPUT_BYTES: usize = 256 * 1024;
 const SAMPLE_CHARS: usize = 2000;
 /// 判定入力の文字（Unicode Alphabetic）がこれ未満なら insufficient（docs/decisions/article-language.md の 3）
 const MIN_LETTERS: usize = 40;
+/// 判定入力の文字が MIN_LETTERS 未満でも、かな（Script が Hiragana か Katakana）がこれ以上あれば
+/// Lingua に渡さず ja とする（同じく 3）。長音符「ー」や濁点の結合文字は Script が違うので数えない
+const MIN_KANA: usize = 3;
 /// 最上位の生スコアの下限と、次点との差の下限（同じく 3）。下回れば uncertain
 const MIN_SCORE: f64 = 0.8;
 const MIN_MARGIN: f64 = 0.2;
@@ -53,6 +56,7 @@ fn prepared_text(html: &str) -> String {
 }
 
 static URLS: OnceLock<Regex> = OnceLock::new();
+static KANA: OnceLock<Regex> = OnceLock::new();
 static DETECTOR_INSTANCE: OnceLock<LanguageDetector> = OnceLock::new();
 
 pub fn detect(html: &str) -> Result<Detection, &'static str> {
@@ -73,6 +77,15 @@ pub fn detect(html: &str) -> Result<Detection, &'static str> {
         input_hash,
     };
     if text.chars().filter(|c| c.is_alphabetic()).count() < MIN_LETTERS {
+        // regex の `\p{Hiragana}` は Script の値（Script_Extensions ではない）で、「ー」（Common）を含まない
+        let kana = KANA.get_or_init(|| Regex::new(r"[\p{Hiragana}\p{Katakana}]").unwrap());
+        if kana.find_iter(&text).count() >= MIN_KANA {
+            // 状態は本文の入力元の区別。タイトルと要約は呼び出し側が provisional にする（同じく 4）
+            result.language = "ja".into();
+            result.status = "detected".into();
+            result.score = 1.0;
+            result.margin = 1.0;
+        }
         return Ok(result);
     }
     let detector =
@@ -126,7 +139,7 @@ mod tests {
             "Rust",
             "Go",
             "AI",
-            "続きを読む",
+            "人工智能",
             "🙂🚀",
             "",
             "<pre>SELECT title FROM articles;</pre>",
@@ -135,6 +148,60 @@ mod tests {
             assert_eq!(result.language, "und");
             assert_eq!(result.status, "insufficient");
         }
+    }
+
+    #[test]
+    fn short_input_with_three_kana_is_japanese() {
+        for text in [
+            "世界一かっこいい科学用語",
+            "アスガルド古細菌",
+            "<p>世界一かっこいい科学用語 アスガルド古細菌</p>",
+            // かながちょうど 3 字（の・で・す）
+            "研究の倫理です",
+            "ルーターの",
+            "続きを読む",
+            // 半角のカタカナも Script は Katakana
+            "ｱｽｶﾞﾙﾄﾞ",
+        ] {
+            let result = detect(text).unwrap();
+            assert_eq!(result.language, "ja", "{text}");
+            assert_eq!(result.status, "detected", "{text}");
+            assert_eq!((result.score, result.margin), (1.0, 1.0), "{text}");
+            assert_eq!(result.input_hash, detect(text).unwrap().input_hash);
+        }
+    }
+
+    #[test]
+    fn short_input_with_fewer_than_three_kana_is_held() {
+        for text in [
+            // かなが 2 字（の・で）
+            "研究の倫理で",
+            // 長音符「ー」と半角の「ｰ」は Script が Common なので数えない（ル・タの 2 字）
+            "ルーター",
+            "ﾙｰﾀｰ",
+            // 結合文字の濁点（Script が Inherited）は数えない（カ・キの 2 字）
+            "\u{30AB}\u{3099}\u{30AD}\u{3099}",
+            "\u{30FC}\u{30FC}\u{30FC}\u{30FC}",
+            // かなはコードの中だけ。pre は判定入力から除く
+            "<pre>ひらがなとカタカナ</pre>",
+        ] {
+            let result = detect(text).unwrap();
+            assert_eq!(result.language, "und", "{text}");
+            assert_eq!(result.status, "insufficient", "{text}");
+        }
+    }
+
+    #[test]
+    fn input_of_exactly_forty_letters_goes_to_lingua_regardless_of_kana() {
+        let letters = |text: &str| text.chars().filter(|c| c.is_alphabetic()).count();
+        // 39 字ならかなの規則で ja。1 字足して 40 字ちょうどなら、同じかなの数でも Lingua で決める
+        let short = "The release notes describe the new parser カタカナ";
+        let forty = "The release notes describe the new parsers カタカナ";
+        assert_eq!((letters(short), letters(forty)), (39, 40));
+        assert_eq!(detect(short).unwrap().language, "ja");
+        let result = detect(forty).unwrap();
+        assert_ne!(result.status, "insufficient");
+        assert_ne!(result.language, "ja");
     }
 
     #[test]

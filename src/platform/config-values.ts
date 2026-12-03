@@ -1474,6 +1474,12 @@ export const FIXED_VALUES = {
     unit: "chars",
     decision: { file: "article-language.md", item: "3" },
   },
+  /** 40 字未満でも、判定入力のかな（Script が Hiragana か Katakana）がこれ以上あれば ja */
+  languageKanaLowestChars: {
+    value: 3,
+    unit: "chars",
+    decision: { file: "article-language.md", item: "3" },
+  },
   languageLowestScore: {
     value: 0.8,
     unit: "ratio",
