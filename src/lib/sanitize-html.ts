@@ -13,6 +13,9 @@ import { isTrackingImage } from "./tracking-image";
  * 結果は変わらない。
  */
 
+/** 全文の印に画像を足すために、記事 1 件で oEmbed を取る動画の数（docs/decisions/content.md の 25） */
+const YOUTUBE_VIDEOS_PER_ARTICLE = FIXED_VALUES.youtubeVideosPerArticleCount.value;
+
 /** 中身を持たない要素 */
 const VOID_ELEMENTS = new Set(["br", "hr", "img"]);
 
@@ -161,8 +164,11 @@ function sanitizeToParts(
   const parts: Part[] = [];
   /** 投稿のページを書いた公式埋め込みの、取りにいく URL（出てきた順、重なりなし） */
   const imgurPosts: string[] = [];
-  /** 画像のない YouTube の印のリンクの、動画の ID（出てきた順、重なりなし） */
-  const youtubeVideos: string[] = [];
+  /**
+   * 画像のない YouTube の印のリンクの、動画の ID（出てきた順、重なりなし）。取りにいくのは最初の
+   * YOUTUBE_VIDEOS_PER_ARTICLE 件だけなので、それより多くは集めない（docs/decisions/content.md の 25）
+   */
+  const youtubeVideos = new Set<string>();
   /**
    * 開いている YouTube の印のリンク。depth は、リンクを開いたあとの open の長さ、slot は、開きタグのすぐあとに
    * 置いた空の部品の位置（閉じるときに、足す画像に替える）。リンクの中に画像が残れば hasImage を立てる
@@ -170,7 +176,8 @@ function sanitizeToParts(
   let marker: { videoId: string; depth: number; slot: number; hasImage: boolean } | null = null;
   /** 画像のない印のリンクの動画を数え、oEmbed の画像があれば返す（決定の 25） */
   const markerImage = (videoId: string): string | undefined => {
-    if (!youtubeVideos.includes(videoId)) youtubeVideos.push(videoId);
+    // 印がいくつあっても線形の時間で済むよう、重なりは Set で確かめる
+    if (youtubeVideos.size < YOUTUBE_VIDEOS_PER_ARTICLE) youtubeVideos.add(videoId);
     return options.youtubeThumbnails?.get(videoId);
   };
   /** 開いている（閉じタグを出していない）要素 */
@@ -399,7 +406,7 @@ function sanitizeToParts(
   }
 
   while (open.length > 0) closeTop();
-  return { parts, imgurPosts, youtubeVideos };
+  return { parts, imgurPosts, youtubeVideos: [...youtubeVideos] };
 }
 
 function link(href: string): string {
@@ -437,8 +444,8 @@ export function findImgurPosts(html: string, baseUrl: string): string[] {
 }
 
 /**
- * サニタイズと同じ読み方で、画像のない YouTube の印のリンクを探し、動画の ID を出てきた順に返す（重なりなし。
- * docs/decisions/content.md の 25）。サニタイズした本文に使う
+ * サニタイズと同じ読み方で、画像のない YouTube の印のリンクを探し、動画の ID を出てきた順に、取りにいく
+ * 最初の 12 件まで返す（重なりなし。docs/decisions/content.md の 25）。サニタイズした本文に使う
  */
 export function findYoutubeVideos(html: string, baseUrl: string): string[] {
   return sanitizeToParts(html, baseUrl).youtubeVideos;

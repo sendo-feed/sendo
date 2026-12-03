@@ -150,7 +150,8 @@ async function setUp(options: {
 let clock = Date.now();
 
 // 偽の時計を進めながら、本物の抜く処理（Rust）と DB の番も回すので、ほかのテストファイルと並んで重いときは 5 秒を
-// 超えることがある。時計の上の長さ（期限など）は偽の時計で決まるので、本物の時間の上限だけを延ばす
+// 超えることがある。時計の上の長さ（期限など）は偽の時計で決まるので、本物の時間の上限だけを延ばす。
+// 単独では 1 件 1 秒もかからない
 vi.setConfig({ testTimeout: 30_000 });
 
 afterEach(() => {
@@ -173,11 +174,12 @@ async function withClock<T>(job: () => Promise<T>): Promise<T> {
     const running = job().finally(() => {
       settled = true;
     });
-    for (let i = 0; i < 2_000 && !settled; i++) {
-      // 抜く処理（Rust）と DB は本物の非同期なので、本物のイベントループにも番を回す
+    // 抜く処理（Rust）と DB は本物の非同期なので、本物のイベントループにも番を回す。その間も時計は進むので、重いとき
+    // は回す回数が増える。回数で打ち切ると、残りの時計が進まずに仕事が止まるので、終わるまで回す（本物の時間の
+    // 上限はテストの上限で決まる）
+    while (!settled) {
       await new Promise((resolve) => setImmediate(resolve));
-      // 1 回に進める時計を大きめにして、回す回数を減らす（ほかのテストと並んで重いときも、5 秒に収める）
-      await vi.advanceTimersByTimeAsync(500);
+      await vi.advanceTimersByTimeAsync(100);
     }
     return await running;
   } finally {
@@ -529,6 +531,22 @@ describe("サニタイズ（docs/decisions/content.md の 2、25）", () => {
     expect(sanitizeHtml(html, base, { youtubeThumbnails: thumbnails })).toBe(
       `<p><a href="${watch(id)}" ${A} data-embed="youtube:${id}"><img src="${thumbnail(id)}">動画を見る</a> <a href="${watch(id)}" ${A}>ふつうのリンク</a></p>`,
     );
+  });
+
+  it("取りにいく最初の 12 件ちょうどまでを返し、それより多くは集めない", () => {
+    const ids = Array.from({ length: 13 }, (_, i) => videoId(300 + i));
+    const html = sanitizeHtml(
+      ids.map((v) => iframe(`https://www.youtube.com/embed/${v}`)).join(""),
+      base,
+    );
+    expect(findYoutubeVideos(html, base)).toEqual(ids.slice(0, 12));
+    // 13 件目の印にも、画像があれば足す（取りにいかないので、ふつうは画像がない）
+    const thirteenth = ids[12] ?? "";
+    expect(
+      sanitizeHtml(html, base, {
+        youtubeThumbnails: new Map([[thirteenth, thumbnail(thirteenth)]]),
+      }),
+    ).toContain(markerWithImage(thirteenth));
   });
 
   it("画像のない印の動画を、出てきた順に重なりなく返す", () => {
