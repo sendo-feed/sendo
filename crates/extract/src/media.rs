@@ -1,5 +1,5 @@
 //! 画像ページの候補選びと、サムネイルと拡大画像の照合。外への取得はしない。
-use dom_query::{Document, Selection};
+use dom_query::{Document, Matcher, Selection};
 use image::{DynamicImage, ImageReader, imageops::FilterType};
 use std::io::Cursor;
 
@@ -32,10 +32,16 @@ pub struct ImageLink {
     pub target: String,
 }
 
+/// 埋め込みの印（`data-embed`）のリンクの中の画像。20 で調べず、21 で導入の画像にも比べる相手にもせず、
+/// 落とさない（docs/decisions/content.md の 2、20、21）
+fn embed_image_matcher() -> Matcher {
+    Matcher::new("a[data-embed] img").expect("a valid selector")
+}
+
 pub fn image_links(html: &str, base: &str) -> Vec<ImageLink> {
     let doc = Document::from(html);
     let mut out = Vec::new();
-    for node in doc.select("a[href]").nodes() {
+    for node in doc.select("a[href]:not([data-embed])").nodes() {
         let link = Selection::from(*node);
         let images = link.select("img[src]");
         if images.length() != 1 || !link.text().trim().is_empty() {
@@ -237,6 +243,7 @@ const PARAGRAPHS: &[&str] = &["p", "pre", "blockquote", "li", "dd", "td"];
 
 pub fn lead_images(html: &str, base: &str) -> LeadImages {
     let doc = Document::from(html);
+    let embed_image = embed_image_matcher();
     let mut out = LeadImages::default();
     let mut in_body = false;
     for node in doc.select("*").nodes() {
@@ -253,7 +260,8 @@ pub fn lead_images(html: &str, base: &str) -> LeadImages {
         {
             in_body = true;
         }
-        if name != "img" {
+        // 埋め込みの印のリンクの中の画像（動画のサムネイル）は、導入の画像にも比べる相手にもしない
+        if name != "img" || element.is_matcher(&embed_image) {
             continue;
         }
         let small = [("width", MIN_WIDTH), ("height", MIN_HEIGHT)]
@@ -364,8 +372,13 @@ pub fn is_same_picture(a: &[u8], b: &[u8]) -> bool {
 /// 画像だけを入れていたリンクが空になったら、リンクも落とす。
 pub fn remove_image(html: &str, src: &str, base: &str) -> String {
     let doc = Document::from(html);
+    let embed_image = embed_image_matcher();
     for node in doc.select("img[src]").nodes() {
         let image = Selection::from(*node);
+        // 印のリンクの中の画像（動画のサムネイル）は、導入の画像と同じ URL でも落とさない
+        if image.is_matcher(&embed_image) {
+            continue;
+        }
         let url = image
             .attr("src")
             .and_then(|v| crate::normalize::http(&v, base));
@@ -473,6 +486,40 @@ mod tests {
             "https://news.example/post",
         );
         assert_eq!(none, LeadImages::default());
+    }
+    #[test]
+    fn skips_embed_marker_links_and_their_images() {
+        let base = "https://news.example/post";
+        let html = "<a href='https://www.youtube.com/watch?v=xm6jNMSFT7g' data-embed='youtube:xm6jNMSFT7g'><img src='https://i.ytimg.com/vi/xm6jNMSFT7g/hqdefault.jpg'></a><p>本文の最初の段落です。ここから記事の内容が始まります。</p><a href='/full'><img src='/thumb.jpg'></a><a href='https://www.youtube.com/watch?v=a-b_C1d2E3f' data-embed='youtube:a-b_C1d2E3f'><img src='https://i.ytimg.com/vi/a-b_C1d2E3f/hqdefault.jpg'></a><img src='/later.jpg'>";
+        assert_eq!(
+            image_links(html, base),
+            [ImageLink {
+                thumbnail: "https://news.example/thumb.jpg".into(),
+                target: "https://news.example/full".into(),
+            }]
+        );
+        // 印のリンクの中の画像は、導入の画像にならない。導入の画像がないので、あとの画像も挙げない
+        assert_eq!(lead_images(html, base), LeadImages::default());
+        let lead = "<img src='/cover.jpg'><p>本文の最初の段落です。ここから記事の内容が始まります。</p><a href='https://youtu.be/xm6jNMSFT7g' data-embed='youtube:xm6jNMSFT7g'><img src='/cover.jpg'></a><img src='/later.jpg'>";
+        assert_eq!(
+            lead_images(lead, base),
+            LeadImages {
+                lead: vec!["https://news.example/cover.jpg".into()],
+                later: vec!["https://news.example/later.jpg".into()],
+            }
+        );
+    }
+    #[test]
+    fn does_not_remove_an_image_inside_an_embed_marker_link() {
+        let html = "<a href='https://youtu.be/xm6jNMSFT7g' data-embed='youtube:xm6jNMSFT7g'><img src='/y.jpg'></a><img src='/y.jpg'><p>本文</p>";
+        let result = remove_image(
+            html,
+            "https://news.example/y.jpg",
+            "https://news.example/post",
+        );
+        let doc = Document::from(result);
+        assert_eq!(doc.select("a[data-embed] img").length(), 1);
+        assert_eq!(doc.select("img").length(), 1);
     }
     #[test]
     fn removes_only_the_first_matching_image_and_its_empty_link() {

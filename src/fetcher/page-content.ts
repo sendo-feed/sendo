@@ -21,7 +21,7 @@ import { enqueueArticleLanguages } from "../jobs/article-languages";
 import { enqueueArticleSearch } from "../jobs/article-search";
 import { canStoreArticles } from "../jobs/storage";
 import { enqueueDecideTranslations } from "../jobs/translations";
-import { findImgurPosts, sanitizeHtml } from "../lib/sanitize-html";
+import { findImgurPosts, sanitizeHtml, youtubeMarkerHtml } from "../lib/sanitize-html";
 import type { ExtractedPage, PageContentExtractor, Platform } from "../platform";
 import { FIXED_VALUES } from "../platform/config-values";
 import { FetchPageError, type fetchPage } from "./fetch-page";
@@ -30,6 +30,7 @@ import { resolveImgurPosts } from "./imgur-posts";
 import { createPageFetchBudget, type PageFetchBudget, resolvePageImages } from "./page-images";
 import { htmlToText } from "./parse-feed";
 import { hostGate, politeFetchPage, robots } from "./polite-fetch";
+import { youtubeVideoId } from "./youtube";
 
 /** 返す本文。html は保存したもの（サニタイズ済み）。返す前に、もう一度サニタイズする */
 export type PageContentResult = { status: "ok"; html: string } | { status: "unavailable" };
@@ -143,13 +144,19 @@ async function extractAndRecord(
   return { status: "ok", html: stored };
 }
 
-/** ページを取りにいって本文を抜き、サニタイズする。抜けなければ null（理由はログにだけ出す） */
+/**
+ * ページを取りにいって本文を抜き、サニタイズする。抜けなければ null（理由はログにだけ出す）。記事の URL が
+ * YouTube の動画なら、取りにいかずに印だけの全文を返す
+ */
 async function extract(
   platform: Pick<Platform, "fetch" | "now">,
   extractor: PageContentExtractor,
   article: { id: string; url: string },
   ticket: GateTicket,
 ): Promise<string | null> {
+  // 記事の URL が YouTube の動画なら、YouTube のページを取りにいかず、印のリンク 1 つだけの全文にする（決定の 24）
+  const videoId = youtubeVideoId(article.url);
+  if (videoId !== null) return youtubeMarkerHtml(videoId);
   const detail = { articleId: article.id };
   let page: Awaited<ReturnType<typeof fetchPage>>;
   try {

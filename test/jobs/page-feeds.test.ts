@@ -2382,13 +2382,23 @@ describe("YouTube の動画の記事（docs/decisions/page-feeds.md の 10、con
       }>();
   }
 
+  /** 印のリンク 1 つだけの全文（content.md の 24） */
+  const MARKER = `<p><a href="${WATCH}" rel="noopener noreferrer nofollow" data-embed="youtube:${VIDEO}">${WATCH}</a></p>`;
+
+  async function pageContentRow(articleId: string) {
+    return testDb
+      .prepare("SELECT status, html FROM page_contents WHERE article_id = ?")
+      .bind(articleId)
+      .first<{ status: string; html: string | null }>();
+  }
+
   /** www.youtube.com へ取りにいった URL */
   const youtubeFetches = (world: World) =>
     world.fetched
       .map((call) => call.url)
       .filter((url) => new URL(url).hostname === "www.youtube.com");
 
-  it("一覧のカードの YouTube の動画は、YouTube のページを取らずに oEmbed で記事にする。タイトルは一覧の見出し、サムネイルは中継の URL、作者はチャンネル名、要約は null、全文は抜けなかったと記録する", async () => {
+  it("一覧のカードの YouTube の動画は、YouTube のページを取らずに oEmbed で記事にする。タイトルは一覧の見出し、サムネイルは中継の URL、作者はチャンネル名、要約は null、全文は印のリンク 1 つだけにする", async () => {
     const world = createWorld();
     world.pages.set(oembedUrl(VIDEO), () => Response.json(oembed(VIDEO)));
     world.list.cards = [{ url: WATCH, title: "一覧の見出し", date: "2026-11-20" }];
@@ -2406,11 +2416,22 @@ describe("YouTube の動画の記事（docs/decisions/page-feeds.md の 10、con
       published_at: Date.parse("2026-11-20T00:00:00Z"),
       published_time_known: 0,
     });
-    expect(await pageContentStatus(article?.id ?? "")).toBe("failed");
+    // 全文は、そろえた URL へのリンク 1 つの段落に、埋め込みの印を付けたもの（content.md の 24）
+    expect(await pageContentRow(article?.id ?? "")).toEqual({ status: "extracted", html: MARKER });
     expect(world.ran).not.toContain("extract-page");
     // YouTube のページと robots.txt は取りにいかず、oEmbed だけを 1 回取る
     expect(youtubeFetches(world)).toEqual([oembedUrl(VIDEO)]);
     expect(await queueRows(feedId)).toEqual([]);
+    // ほかの全文と同じく、言語の判定と解析を積む（解析は、抜けたと記録したときだけ積まれる）
+    expect(world.ran).toContain("detect-article-languages");
+    expect(world.ran).toContain("analyze-articles");
+    const content = await requestApp(
+      world.platform,
+      `/api/v1/articles/${article?.id}/content?source=page`,
+      { token: user.token },
+    );
+    expect(content.status).toBe(200);
+    expect(await content.json()).toMatchObject({ source: "page", html: MARKER });
     const res = await requestApp(world.platform, "/api/v1/articles?limit=100", {
       token: user.token,
     });
@@ -2444,6 +2465,9 @@ describe("YouTube の動画の記事（docs/decisions/page-feeds.md の 10、con
       published_time_known: 0,
     });
     expect(world.fetchCount(shorts)).toBe(0);
+    // 全文の印のリンクは、そろえた URL にする
+    const article = await articleMedia(feedId, shorts);
+    expect(await pageContentRow(article?.id ?? "")).toEqual({ status: "extracted", html: MARKER });
   });
 
   it("一覧の見出しがあれば、oEmbed が取れなくてもサムネイルと作者なしで記事にし、やり直さない", async () => {
@@ -2455,13 +2479,75 @@ describe("YouTube の動画の記事（docs/decisions/page-feeds.md の 10、con
 
     await world.drain();
 
-    expect(await articleMedia(feedId, WATCH)).toMatchObject({
+    const article = await articleMedia(feedId, WATCH);
+    expect(article).toMatchObject({
       title: "一覧の見出し",
       author: null,
       thumbnail_url: null,
       summary: null,
     });
+    expect(await pageContentRow(article?.id ?? "")).toEqual({ status: "extracted", html: MARKER });
     expect(await queueRows(feedId)).toEqual([]);
+    expect(youtubeFetches(world)).toEqual([oembedUrl(VIDEO)]);
+  });
+
+  it("見出しのある行が 5 回目の途中で落ちたら、取りにいかずに諦めて記事にし、全文は印のリンク 1 つだけにする", async () => {
+    const world = createWorld();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    world.list.cards = [{ url: world.article(), title: "記事" }];
+    const user = await createUser();
+    const feedId = await subscribed(world, user.token);
+    await dropJobs();
+    world.pages.set(oembedUrl(VIDEO), () => Response.json(oembed(VIDEO)));
+    await addCandidates(world, feedId, [{ url: WATCH, title: "一覧の見出し" }]);
+
+    // 1〜5 回目は、oEmbed を取ったあと、記事を入れるところで落ちる
+    for (const wait of [0, 10 * MINUTE, HOUR, 6 * HOUR, DAY]) {
+      world.advance(wait);
+      world.before(/insert into "articles"/, async () => {
+        throw new Error("crashed while inserting");
+      });
+      await runPageArticles(world, feedId);
+    }
+    expect(await articleMedia(feedId, WATCH)).toBeNull();
+    expect(await queueRows(feedId)).toMatchObject([{ attempts: 5 }]);
+    expect(youtubeFetches(world)).toHaveLength(5);
+
+    world.advance(DAY);
+    await runPageArticles(world, feedId);
+
+    // 取りにいかずに、見出しで記事にする（サムネイルと作者はない）
+    expect(youtubeFetches(world)).toHaveLength(5);
+    const article = await articleMedia(feedId, WATCH);
+    expect(article).toMatchObject({ title: "一覧の見出し", thumbnail_url: null, author: null });
+    expect(await pageContentRow(article?.id ?? "")).toEqual({ status: "extracted", html: MARKER });
+    expect(await queueRows(feedId)).toEqual([]);
+  });
+
+  it("記事を入れてから抜いた結果の行を書く前に落ちたら、抜く仕事が YouTube のページを取らずに印だけの全文を作る", async () => {
+    const world = createWorld();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    world.pages.set(oembedUrl(VIDEO), () => Response.json(oembed(VIDEO)));
+    world.list.cards = [{ url: WATCH, title: "一覧の見出し" }];
+    const user = await createUser();
+    const feedId = await subscribed(world, user.token);
+    world.before(/insert into page_contents/, async () => {
+      throw new Error("crashed after inserting the article");
+    });
+
+    await world.drain();
+    const article = await articleMedia(feedId, WATCH);
+    expect(article).toMatchObject({ title: "一覧の見出し" });
+    expect(await pageContentRow(article?.id ?? "")).toBeNull();
+
+    // ジョブの表のやり直し（1 分あと）が続きから進め、抜く仕事を積む
+    world.advance(2 * MINUTE);
+    await world.drain();
+
+    expect(world.ran.filter((type) => type === "extract-page")).toHaveLength(1);
+    expect(await pageContentRow(article?.id ?? "")).toEqual({ status: "extracted", html: MARKER });
+    expect(await queueRows(feedId)).toEqual([]);
+    // YouTube のページは取りにいかない（oEmbed は記事にするときの 1 回だけ）
     expect(youtubeFetches(world)).toEqual([oembedUrl(VIDEO)]);
   });
 
@@ -2566,20 +2652,31 @@ describe("YouTube の動画の記事（docs/decisions/page-feeds.md の 10、con
     ]);
   });
 
-  it("http の URL や再生リストは動画として扱わず、ふつうの記事のページとして取りにいく", async () => {
-    const world = createWorld();
-    world.list.cards = [{ url: world.article(), title: "記事" }];
-    const user = await createUser();
-    const feedId = await subscribed(world, user.token);
-    await dropJobs();
-    const playlist = "https://www.youtube.com/playlist?list=PLxxxxxxxxxxxxxxxx";
-    world.pages.set(playlist, () => html(articleHtml({ title: "再生リスト" })));
-    await addCandidates(world, feedId, [{ url: playlist, title: "再生リスト" }]);
+  it.each([
+    ["再生リスト", "https://www.youtube.com/playlist?list=PLxxxxxxxxxxxxxxxx"],
+    ["再生リストの埋め込み", "https://www.youtube.com/embed/videoseries?list=PLxxxxxxxxxxxxxxxx"],
+    [
+      "チャンネルのライブの埋め込み",
+      "https://www.youtube.com/embed/live_stream?channel=UCxxxxxxxxxxxxxxxxxxxxxx",
+    ],
+  ])(
+    "%s は動画として扱わず、oEmbed を取らずにふつうの記事のページとして取りにいく",
+    async (_, playlist) => {
+      const world = createWorld();
+      world.list.cards = [{ url: world.article(), title: "記事" }];
+      const user = await createUser();
+      const feedId = await subscribed(world, user.token);
+      await dropJobs();
+      world.pages.set(playlist, () => html(articleHtml({ title: "再生リスト" })));
+      await addCandidates(world, feedId, [{ url: playlist, title: "再生リスト" }]);
 
-    await runPageArticles(world, feedId);
+      await runPageArticles(world, feedId);
 
-    expect(world.fetchCount(playlist)).toBe(1);
-    expect(youtubeFetches(world)).not.toContain(oembedUrl(VIDEO));
-    expect(await articleMedia(feedId, playlist)).toMatchObject({ thumbnail_url: null });
-  });
+      expect(world.fetchCount(playlist)).toBe(1);
+      expect(youtubeFetches(world).filter((url) => url.includes("/oembed"))).toEqual([]);
+      const article = await articleMedia(feedId, playlist);
+      expect(article).toMatchObject({ thumbnail_url: null });
+      expect((await pageContentRow(article?.id ?? ""))?.html ?? "").not.toContain("data-embed");
+    },
+  );
 });

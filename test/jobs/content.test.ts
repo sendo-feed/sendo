@@ -440,6 +440,31 @@ describe("本文を配る", () => {
     expect(body.html).not.toContain("script");
   });
 
+  it("YouTube の動画の埋め込みは、そろえた URL へのリンクにして埋め込みの印を付けて置き、返すときにも残す", async () => {
+    const video = "xm6jNMSFT7g";
+    const watch = `https://www.youtube.com/watch?v=${video}`;
+    const embed =
+      `<iframe width="560" height="315" src="https://www.youtube-nocookie.com/embed/${video}?start=30" allowfullscreen></iframe>` +
+      '<iframe src="https://www.youtube.com/embed/videoseries?list=PLxxxxxxxxxxxxxxxx"></iframe>';
+    const t = await setUp(() => rss(item("yt", encoded(`<p>${LONG}</p>${embed}`))));
+    await runFetchFeed(t.platform, t.feed.id);
+    const article = await t.byGuid("yt");
+
+    const res = await requestApp(t.platform, `/api/v1/articles/${article.id}/content`, {
+      token: t.user.token,
+    });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { html: string };
+    expect(body.html).toContain(
+      `<a href="${watch}" rel="noopener noreferrer nofollow" data-embed="youtube:${video}">${watch}</a>`,
+    );
+    // 再生リストは印を付けず、今までどおりリンクにする
+    expect(body.html).toContain(
+      '<a href="https://www.youtube.com/embed/videoseries?list=PLxxxxxxxxxxxxxxxx" rel="noopener noreferrer nofollow">',
+    );
+    expect(body.html.match(/data-embed=/g)).toHaveLength(1);
+  });
+
   it("本文のない記事、ほかの人の記事、ない記事は 404。認証がなければ 401", async () => {
     const t = await setUp(() => rss(item("full", FULL), item("none", "")));
     await runFetchFeed(t.platform, t.feed.id);

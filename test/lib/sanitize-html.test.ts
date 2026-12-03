@@ -4,6 +4,7 @@ import {
   hasMarkupBeyondText,
   sanitizeHtml,
   sanitizeHtmlWithImages,
+  youtubeMarkerHtml,
 } from "../../src/lib/sanitize-html";
 
 const BASE = "https://blog.example.com/posts/1";
@@ -867,6 +868,176 @@ describe("sanitizeHtml の X の公式の埋め込みコード", () => {
     expect(out).toBe(
       `${marked(ID)}<a href="${POST}" ${A}>投稿</a><img src="/api/v1/images?x"></blockquote>`,
     );
+  });
+});
+
+describe("sanitizeHtml の YouTube の動画の埋め込みの印", () => {
+  const A = 'rel="noopener noreferrer nofollow"';
+  const ID = "xm6jNMSFT7g";
+  const WATCH = `https://www.youtube.com/watch?v=${ID}`;
+  const marked = (id = ID) =>
+    `<a href="https://www.youtube.com/watch?v=${id}" ${A} data-embed="youtube:${id}">https://www.youtube.com/watch?v=${id}</a>`;
+  const plain = (href: string) => `<a href="${href}" ${A}>${href}</a>`;
+
+  it("YouTube の動画の iframe は、そろえた URL へのリンクにして印を付ける", () => {
+    expect(
+      clean(`<p>前<iframe src="https://www.youtube.com/embed/${ID}"><p>中</p></iframe>後</p>`),
+    ).toBe(`<p>前${marked()}後</p>`);
+  });
+
+  it("youtube-nocookie.com と、動画と見なすほかの形の iframe も同じ。開始時刻などのクエリは残さない", () => {
+    for (const src of [
+      `https://www.youtube-nocookie.com/embed/${ID}`,
+      `https://youtube-nocookie.com/embed/${ID}?start=30&rel=0`,
+      `https://youtube.com/embed/${ID}?list=PLxxxxxxxx`,
+      `https://m.youtube.com/watch?v=${ID}&t=10s`,
+      `https://WWW.YouTube.com/shorts/${ID}`,
+      `https://www.youtube.com/live/${ID}`,
+      `https://youtu.be/${ID}?si=abc`,
+      `https://www.youtube.com:443/embed/${ID}`,
+      // スキームを書かない埋め込みは、https の記事の URL を基準に絶対の URL にしてから見る
+      `//www.youtube.com/embed/${ID}`,
+      `https://www.youtube.com/embed/${ID}#t=1`,
+    ]) {
+      expect(clean(`<iframe src="${src.replaceAll("&", "&amp;")}"></iframe>`), src).toBe(marked());
+    }
+    expect(clean('<iframe src="https://www.youtube.com/embed/a-b_C1d2E3f"></iframe>')).toBe(
+      marked("a-b_C1d2E3f"),
+    );
+  });
+
+  it("ID の形が違うもの、再生リスト、http、動画でない形の iframe は、印を付けずに今までどおりリンクにする", () => {
+    for (const src of [
+      "https://www.youtube.com/embed/xm6jNMSFT7",
+      "https://www.youtube.com/embed/xm6jNMSFT7gg",
+      "https://www.youtube.com/embed/xm6jNMSFT.g",
+      `https://www.youtube.com/embed/${ID}/`,
+      "https://www.youtube.com/embed/videoseries?list=PLxxxxxxxxxxxxxxxx",
+      "https://www.youtube.com/embed/live_stream?channel=UCxxxxxxxxxxxxxxxxxxxxxx",
+      "https://www.youtube.com/playlist?list=PLxxxxxxxxxxxxxxxx",
+      `http://www.youtube.com/embed/${ID}`,
+      `https://www.youtube.com:8443/embed/${ID}`,
+      `https://user@www.youtube.com/embed/${ID}`,
+      `https://youtu.be/embed/${ID}`,
+      `https://www.youtube-nocookie.com/watch?v=${ID}`,
+      `https://example.com/embed/${ID}`,
+    ]) {
+      expect(clean(`<iframe src="${src}"></iframe>`), src).toBe(plain(new URL(src).href));
+    }
+    // http の記事の、スキームを書かない埋め込みは http になる
+    expect(
+      sanitizeHtml(`<iframe src="//www.youtube.com/embed/${ID}"></iframe>`, "http://blog.example/"),
+    ).toBe(plain(`http://www.youtube.com/embed/${ID}`));
+  });
+
+  it("iframe でない埋め込み・動画と、ふつうのリンクには付けない", () => {
+    expect(clean(`<embed src="https://www.youtube.com/embed/${ID}">`)).toBe(
+      plain(`https://www.youtube.com/embed/${ID}`),
+    );
+    expect(clean(`<video src="https://www.youtube.com/embed/${ID}"></video>`)).toBe(
+      plain(`https://www.youtube.com/embed/${ID}`),
+    );
+    expect(clean(`<a href="${WATCH}&amp;t=10">動画</a>`)).toBe(
+      `<a href="${WATCH}&amp;t=10" ${A}>動画</a>`,
+    );
+  });
+
+  it("もう一度通しても、印も値も変わらない", () => {
+    const once = clean(
+      `<iframe src="https://youtu.be/${ID}"></iframe><p><iframe src="https://www.youtube.com/embed/a-b_C1d2E3f"></iframe></p>`,
+    );
+    expect(once).toBe(`${marked()}<p>${marked("a-b_C1d2E3f")}</p>`);
+    expect(clean(once)).toBe(once);
+  });
+
+  it("入力に書かれた印は、href から値を作り直し、href もそろえる。文字は変えない。合わなければ落とす", () => {
+    // 値が違う、空、属性を抜け出そうとする
+    for (const value of [
+      "youtube:aaaaaaaaaaa",
+      "",
+      "x-post:1",
+      `youtube:${ID}" onclick="alert(1)`,
+    ]) {
+      expect(
+        clean(`<a href="${WATCH}" data-embed="${value.replaceAll('"', "&quot;")}">動画</a>`),
+        value,
+      ).toBe(`<a href="${WATCH}" ${A} data-embed="youtube:${ID}">動画</a>`);
+    }
+    expect(clean(`<a href="${WATCH}" data-embed>動画</a>`)).toBe(
+      `<a href="${WATCH}" ${A} data-embed="youtube:${ID}">動画</a>`,
+    );
+    // href はそろえた URL に書き換える（開始時刻などのクエリを残さない）
+    expect(clean(`<a href="https://youtu.be/${ID}?t=30" data-embed="youtube:${ID}">見る</a>`)).toBe(
+      `<a href="${WATCH}" ${A} data-embed="youtube:${ID}">見る</a>`,
+    );
+    // href が動画の URL でなければ、印を落とす
+    for (const href of [
+      `http://www.youtube.com/watch?v=${ID}`,
+      "https://www.youtube.com/playlist?list=PLxxxxxxxxxxxxxxxx",
+      "https://www.youtube.com/watch?v=short",
+      "https://example.com/",
+      "mailto:a@example.com",
+    ]) {
+      expect(clean(`<a href="${href}" data-embed="youtube:${ID}">動画</a>`), href).toBe(
+        `<a href="${href}" ${A}>動画</a>`,
+      );
+    }
+    // 行き先のないリンクは、印ごと落とす
+    expect(clean(`<a data-embed="youtube:${ID}">動画</a>`)).toBe("動画");
+  });
+
+  it("a でない要素の印は落とす", () => {
+    expect(clean(`<p data-embed="youtube:${ID}">文</p>`)).toBe("<p>文</p>");
+    expect(clean(`<img src="https://img.example.com/a.png" data-embed="youtube:${ID}">`)).toBe(
+      '<img src="https://img.example.com/a.png">',
+    );
+    expect(
+      clean(`<blockquote data-embed="youtube:${ID}"><a href="${WATCH}">動画</a></blockquote>`),
+    ).toBe(`<blockquote><a href="${WATCH}" ${A}>動画</a></blockquote>`);
+  });
+
+  it("リンクの中の iframe は、先にリンクを閉じてから印のリンクにする", () => {
+    const once = clean(
+      `<a href="https://example.com/page">前<iframe src="https://www.youtube.com/embed/${ID}"></iframe>後</a>`,
+    );
+    expect(once).toBe(`<a href="https://example.com/page" ${A}>前</a>${marked()}後`);
+    expect(clean(once)).toBe(once);
+  });
+
+  it("深さの上限のところで替えたリンクには、印を付けない（2 回目に落ちるので、印が変わらない）", () => {
+    const deep = (divs: number) =>
+      `${"<div>".repeat(divs)}<iframe src="https://www.youtube.com/embed/${ID}"></iframe>`;
+    // 99 段の中なら付く。100 段（上限ちょうど）の中なら付けない
+    expect(clean(deep(99))).toContain('data-embed="youtube:');
+    const once = clean(deep(100));
+    expect(once).not.toContain("data-embed");
+    expect(once).toContain(plain(`https://www.youtube.com/embed/${ID}`));
+  });
+
+  it("X の投稿の印は変わらず、X の引用の中の印のリンクは投稿のリンクに数えない", () => {
+    const POST = "https://x.com/example_user/status/1234567890123456789";
+    expect(
+      clean(
+        `<blockquote class="twitter-tweet"><a href="${POST}">投稿</a><iframe src="https://www.youtube.com/embed/${ID}"></iframe></blockquote>`,
+      ),
+    ).toBe(
+      `<blockquote data-x-post="1234567890123456789"><a href="${POST}" ${A}>投稿</a>${marked()}</blockquote>`,
+    );
+  });
+
+  it("返すとき（画像の差し替え）も、印を作り直して残す", async () => {
+    const out = await sanitizeHtmlWithImages(
+      `<p><a href="https://youtu.be/${ID}" data-embed="youtube:aaaaaaaaaaa">${WATCH}</a><img src="https://img.example.com/a.png"></p>`,
+      BASE,
+      async () => "/api/v1/images?x",
+    );
+    expect(out).toBe(`<p>${marked()}<img src="/api/v1/images?x"></p>`);
+  });
+
+  it("印だけの全文は、そろえた URL へのリンク 1 つの段落に印を付けたもので、もう一度通しても変わらない", () => {
+    const html = youtubeMarkerHtml(ID);
+    expect(html).toBe(`<p>${marked()}</p>`);
+    expect(clean(html)).toBe(html);
   });
 });
 

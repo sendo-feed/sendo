@@ -11,12 +11,20 @@ const YOUTUBE_HOSTS = new Set(["youtube.com", "www.youtube.com", "m.youtube.com"
 const NOCOOKIE_HOSTS = new Set(["youtube-nocookie.com", "www.youtube-nocookie.com"]);
 
 /**
+ * 再生リストの公式の埋め込み（`/embed/videoseries?list=…`）と、チャンネルのライブの埋め込み
+ * （`/embed/live_stream?channel=…`）。パスの部分が ID の形に合うが、動画ではない
+ */
+const NON_VIDEO_EMBED_PATHS = new Set(["/embed/videoseries", "/embed/live_stream"]);
+
+/**
  * URL が YouTube の動画の URL なら、動画の ID を返す。そうでなければ null。
  *
  * - 絶対の URL で、`https`、認証情報とポートがないもの。ホストの大文字と小文字は区別しない
  * - youtube.com（www、m）の `/watch`（クエリの `v` の最初の 1 つ）、`/shorts/<ID>`、`/live/<ID>`、`/embed/<ID>`。
  *   youtu.be の `/<ID>`。youtube-nocookie.com（www）の `/embed/<ID>`
  * - パスの ID のあとに何かが続く形（末尾の `/` を含む）は、動画の URL としない。`v` のほかのクエリとハッシュは見ない
+ * - `/embed/videoseries`（再生リスト）と `/embed/live_stream`（チャンネルのライブ）は、youtube.com でも
+ *   youtube-nocookie.com でも動画の URL としない
  */
 export function youtubeVideoId(url: string | null | undefined): string | null {
   if (!url || !URL.canParse(url)) return null;
@@ -25,6 +33,7 @@ export function youtubeVideoId(url: string | null | undefined): string | null {
   if (parsed.port !== "" || hasExplicitPort(url)) return null;
   const host = parsed.hostname;
   const path = parsed.pathname;
+  if (NON_VIDEO_EMBED_PATHS.has(path)) return null;
   let id: string | null = null;
   if (YOUTUBE_HOSTS.has(host)) {
     if (path === "/watch") id = parsed.searchParams.get("v");

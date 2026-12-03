@@ -1,4 +1,5 @@
 import { decodeHTML } from "entities";
+import { youtubeVideoId, youtubeWatchUrl } from "../fetcher/youtube";
 import { FIXED_VALUES } from "../platform/config-values";
 import { escapeHtml, parseAttributes, tokenizeHtml } from "./html";
 import { isTrackingImage } from "./tracking-image";
@@ -128,6 +129,17 @@ function xPostId(href: string): string | null {
   return X_POST_PATH.exec(url.pathname)?.[1] ?? null;
 }
 
+/**
+ * 埋め込みの印（docs/decisions/content.md の 2）。sendo が `a` に付け、出力に残る。値は `<サービス>:<ID>` の形で、
+ * 今は YouTube の動画（`youtube:<ID>`）だけ
+ */
+const EMBED_ATTRIBUTE = "data-embed";
+
+/** YouTube の動画の印を付けたリンクの開きタグ。href と文字は、そろえた URL にする（決定の 2、23） */
+function youtubeLink(videoId: string): string {
+  return `<a href="${escapeHtml(youtubeWatchUrl(videoId))}" rel="noopener noreferrer nofollow" ${EMBED_ATTRIBUTE}="youtube:${videoId}">`;
+}
+
 type SanitizeOptions = {
   /**
    * Imgur の投稿のページから調べた画像（投稿のページの URL → 画像の URL）。投稿のページを書いた
@@ -176,11 +188,11 @@ function sanitizeToParts(
    * 埋め込みを替えたリンクは、もう一度通すと落ちるので、数えない（印を冪等に保つ）。
    * 知りたいのは ID がちょうど 1 つかどうかなので、引用ごとに 2 つまで集める
    */
-  const pushLink = (href: string) => {
+  const pushLink = (href: string, tag = link(href)) => {
     // リンクの中で埋め込みをリンクに替えるときは、先に開いているリンクを閉じる（Imgur のリンクなら
     // URL の文字もここで出す）。入れ子のリンクは、もう一度通すと外側のリンクが分かれ、結果が変わるため
     closeUntil("a");
-    parts.push(link(href));
+    parts.push(tag);
     if (xPosts.length === 0 || open.length >= MAX_DEPTH) return;
     const id = xPostId(href);
     if (id === null) return;
@@ -260,7 +272,14 @@ function sanitizeToParts(
       let linked = false;
       if (REPLACED_WITH_LINK.has(name)) {
         const src = toUrl(parseAttributes(token.attributes).get("src"), baseUrl, HTTP);
-        if (src) {
+        // YouTube の動画の iframe は、そろえた URL へのリンクにして印を付ける（決定の 2）。深さの上限のところで
+        // 替えたリンクは、もう一度通すと落ちるので、印を付けない（X の印と同じく、冪等に保つ）
+        const videoId = name === "iframe" && open.length < MAX_DEPTH ? youtubeVideoId(src) : null;
+        if (videoId !== null) {
+          const watch = youtubeWatchUrl(videoId);
+          pushLink(watch, youtubeLink(videoId));
+          parts.push(escapeHtml(watch), "</a>");
+        } else if (src) {
           pushLink(src);
           parts.push(escapeHtml(src), "</a>");
         }
@@ -303,10 +322,15 @@ function sanitizeToParts(
     if (name === "a") {
       // リンクの中のリンクは作らない
       closeUntil("a");
-      const href = toUrl(attributes.get("href"), baseUrl, [...HTTP, "mailto:"]);
+      const target = toUrl(attributes.get("href"), baseUrl, [...HTTP, "mailto:"]);
       // 行き先のないリンクは、タグを落として中身だけ残す
-      if (!href) continue;
-      pushLink(href);
+      if (!target) continue;
+      // 埋め込みの印は出力に残るので、保存した本文をもう一度通したときは、印のあるリンクとして調べ直す。
+      // 印の値は使わず、href から作り直し、href もそろえた URL にする（文字は変えない）。合わなければ印を
+      // 落とす（決定の 2）
+      const videoId = attributes.has(EMBED_ATTRIBUTE) ? youtubeVideoId(target) : null;
+      const href = videoId === null ? target : youtubeWatchUrl(videoId);
+      pushLink(href, videoId === null ? link(href) : youtubeLink(videoId));
       // 当てはまるリンクがいくつもあれば、最初の 1 つを使う
       if (imgur && imgur.image === null && isImgurImageUrl(href)) imgur.image = href;
       if (imgur && imgur.post === null) imgur.post = imgurPostUrl(href);
@@ -359,6 +383,15 @@ export function sanitizeHtml(html: string, baseUrl: string, options?: SanitizeOp
   return sanitizeToParts(html, baseUrl, options)
     .parts.map((part) => (typeof part === "string" ? part : image(part.image, part.rest)))
     .join("");
+}
+
+/**
+ * 記事の URL が YouTube の動画の記事の全文（docs/decisions/content.md の 24）。そろえた URL へのリンク 1 つの
+ * 段落に、埋め込みの印を付けたもの。サニタイズを通した形で返す
+ */
+export function youtubeMarkerHtml(videoId: string): string {
+  const watch = youtubeWatchUrl(videoId);
+  return sanitizeHtml(`<p>${youtubeLink(videoId)}${escapeHtml(watch)}</a></p>`, watch);
 }
 
 /**
