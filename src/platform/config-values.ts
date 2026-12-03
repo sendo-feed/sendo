@@ -1756,6 +1756,18 @@ export const FIXED_VALUES = {
     unit: "bytes",
     decision: { file: "page-feed-sitemaps.md", item: "5" },
   },
+  /** 基準を作る回に、lastmod の新しい順に取り込む記事の数（1 回の上限がこれより小さければ、その数まで） */
+  sitemapBaselineArticlesCount: {
+    value: 20,
+    unit: "count",
+    decision: { file: "page-feed-sitemaps.md", item: "6" },
+  },
+  /** 基準を作る回に、同じ lastmod の URL がこの数以上ある時刻を、サイトを作った時刻とみなして外す */
+  sitemapSiteCreatedUrlsCount: {
+    value: 5,
+    unit: "count",
+    decision: { file: "page-feed-sitemaps.md", item: "6" },
+  },
   /** 新しい記事の候補が区切りに合う URL のこの割合以上を占めたら、取り込みを保留する */
   sitemapChangeRatio: {
     value: 0.5,
