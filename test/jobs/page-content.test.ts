@@ -598,13 +598,15 @@ describe("記事の URL が YouTube の動画（docs/decisions/content.md の 24
     const oembedFetches = fetched.calls
       .slice(0, before)
       .filter((call) => new URL(call.url).pathname === "/oembed").length;
-    return { platform, enqueued, user, article, page, pageFetches, oembedFetches };
+    const fetchedUrls = () => fetched.calls.slice(before).map((call) => call.url);
+    return { platform, enqueued, user, article, page, pageFetches, oembedFetches, fetchedUrls };
   }
 
   it("抜く仕事は、YouTube のページを取りにいかず、印のリンク 1 つだけの全文を抜けたものとして置き、返す", async () => {
     const t = await setUpVideo(`https://youtu.be/${VIDEO}?t=30`);
     expect(t.oembedFetches).toBe(1);
     expect(t.enqueued).toContainEqual({ type: "extract-page", articleId: t.article.id });
+    const queued = t.enqueued.length;
     await runJob(t.platform, { type: "extract-page", articleId: t.article.id });
 
     expect(await getPageContent(t.platform.db, t.article.id)).toMatchObject({
@@ -613,11 +615,10 @@ describe("記事の URL が YouTube の動画（docs/decisions/content.md の 24
     });
     expect(t.pageFetches()).toBe(0);
     expect(t.page.calls).toEqual([]);
-    // ほかの全文と同じく、言語の判定と解析を積む
-    expect(t.enqueued).toContainEqual(
-      expect.objectContaining({ type: "detect-article-languages" }),
-    );
-    expect(t.enqueued).toContainEqual(expect.objectContaining({ type: "analyze-articles" }));
+    // ほかの全文と同じく、抜いたあとに言語の判定と解析を積む
+    const types = t.enqueued.slice(queued).map((job) => job.type);
+    expect(types).toContain("detect-article-languages");
+    expect(types).toContain("analyze-articles");
 
     const res = await requestApp(
       t.platform,
@@ -659,7 +660,8 @@ describe("記事の URL が YouTube の動画（docs/decisions/content.md の 24
       vi.spyOn(console, "warn").mockImplementation(() => {});
       await runJob(t.platform, { type: "extract-page", articleId: t.article.id });
       vi.restoreAllMocks();
-      expect(t.pageFetches(), link).toBeGreaterThan(0);
+      // 記事のページそのものを取りにいく（robots.txt だけではない）
+      expect(t.fetchedUrls(), link).toContain(new URL(link).href);
       const row = await getPageContent(t.platform.db, t.article.id);
       expect(row?.html ?? "", link).not.toContain("data-embed");
     }

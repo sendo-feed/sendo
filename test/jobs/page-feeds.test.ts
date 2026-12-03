@@ -2422,8 +2422,7 @@ describe("YouTube の動画の記事（docs/decisions/page-feeds.md の 10、con
     // YouTube のページと robots.txt は取りにいかず、oEmbed だけを 1 回取る
     expect(youtubeFetches(world)).toEqual([oembedUrl(VIDEO)]);
     expect(await queueRows(feedId)).toEqual([]);
-    // ほかの全文と同じく、言語の判定と解析を積む
-    expect(world.ran).toContain("detect-article-languages");
+    // ほかの全文と同じく、解析を積む（抜けたと記録したときだけ積まれる）
     expect(world.ran).toContain("analyze-articles");
     const content = await requestApp(
       world.platform,
@@ -2489,6 +2488,39 @@ describe("YouTube の動画の記事（docs/decisions/page-feeds.md の 10、con
     expect(await pageContentRow(article?.id ?? "")).toEqual({ status: "extracted", html: MARKER });
     expect(await queueRows(feedId)).toEqual([]);
     expect(youtubeFetches(world)).toEqual([oembedUrl(VIDEO)]);
+  });
+
+  it("見出しのある行が 5 回目の途中で落ちたら、取りにいかずに諦めて記事にし、全文は印のリンク 1 つだけにする", async () => {
+    const world = createWorld();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    world.list.cards = [{ url: world.article(), title: "記事" }];
+    const user = await createUser();
+    const feedId = await subscribed(world, user.token);
+    await dropJobs();
+    world.pages.set(oembedUrl(VIDEO), () => Response.json(oembed(VIDEO)));
+    await addCandidates(world, feedId, [{ url: WATCH, title: "一覧の見出し" }]);
+
+    // 1〜5 回目は、oEmbed を取ったあと、記事を入れるところで落ちる
+    for (const wait of [0, 10 * MINUTE, HOUR, 6 * HOUR, DAY]) {
+      world.advance(wait);
+      world.before(/insert into "articles"/, async () => {
+        throw new Error("crashed while inserting");
+      });
+      await runPageArticles(world, feedId);
+    }
+    expect(await articleMedia(feedId, WATCH)).toBeNull();
+    expect(await queueRows(feedId)).toMatchObject([{ attempts: 5 }]);
+    expect(youtubeFetches(world)).toHaveLength(5);
+
+    world.advance(DAY);
+    await runPageArticles(world, feedId);
+
+    // 取りにいかずに、見出しで記事にする（サムネイルと作者はない）
+    expect(youtubeFetches(world)).toHaveLength(5);
+    const article = await articleMedia(feedId, WATCH);
+    expect(article).toMatchObject({ title: "一覧の見出し", thumbnail_url: null, author: null });
+    expect(await pageContentRow(article?.id ?? "")).toEqual({ status: "extracted", html: MARKER });
+    expect(await queueRows(feedId)).toEqual([]);
   });
 
   it("記事を入れてから抜いた結果の行を書く前に落ちたら、抜く仕事が YouTube のページを取らずに印だけの全文を作る", async () => {

@@ -32,10 +32,13 @@ pub struct ImageLink {
     pub target: String,
 }
 
+/// 埋め込みの印（`data-embed`）のリンク。20 で調べず、21 でその中の画像を使わない（docs/decisions/content.md の 2、20、21）
+const EMBED_LINK: &str = "a[data-embed]";
+
 pub fn image_links(html: &str, base: &str) -> Vec<ImageLink> {
     let doc = Document::from(html);
     let mut out = Vec::new();
-    for node in doc.select("a[href]").nodes() {
+    for node in doc.select("a[href]:not([data-embed])").nodes() {
         let link = Selection::from(*node);
         let images = link.select("img[src]");
         if images.length() != 1 || !link.text().trim().is_empty() {
@@ -253,7 +256,8 @@ pub fn lead_images(html: &str, base: &str) -> LeadImages {
         {
             in_body = true;
         }
-        if name != "img" {
+        // 埋め込みの印のリンクの中の画像（動画のサムネイル）は、導入の画像にも比べる相手にもしない
+        if name != "img" || element.is(&format!("{EMBED_LINK} img")) {
             continue;
         }
         let small = [("width", MIN_WIDTH), ("height", MIN_HEIGHT)]
@@ -473,6 +477,28 @@ mod tests {
             "https://news.example/post",
         );
         assert_eq!(none, LeadImages::default());
+    }
+    #[test]
+    fn skips_embed_marker_links_and_their_images() {
+        let base = "https://news.example/post";
+        let html = "<a href='https://www.youtube.com/watch?v=xm6jNMSFT7g' data-embed='youtube:xm6jNMSFT7g'><img src='https://i.ytimg.com/vi/xm6jNMSFT7g/hqdefault.jpg'></a><p>本文の最初の段落です。ここから記事の内容が始まります。</p><a href='/full'><img src='/thumb.jpg'></a><a href='https://www.youtube.com/watch?v=a-b_C1d2E3f' data-embed='youtube:a-b_C1d2E3f'><img src='https://i.ytimg.com/vi/a-b_C1d2E3f/hqdefault.jpg'></a><img src='/later.jpg'>";
+        assert_eq!(
+            image_links(html, base),
+            [ImageLink {
+                thumbnail: "https://news.example/thumb.jpg".into(),
+                target: "https://news.example/full".into(),
+            }]
+        );
+        // 印のリンクの中の画像は、導入の画像にならない。導入の画像がないので、あとの画像も挙げない
+        assert_eq!(lead_images(html, base), LeadImages::default());
+        let lead = "<img src='/cover.jpg'><p>本文の最初の段落です。ここから記事の内容が始まります。</p><a href='https://youtu.be/xm6jNMSFT7g' data-embed='youtube:xm6jNMSFT7g'><img src='/cover.jpg'></a><img src='/later.jpg'>";
+        assert_eq!(
+            lead_images(lead, base),
+            LeadImages {
+                lead: vec!["https://news.example/cover.jpg".into()],
+                later: vec!["https://news.example/later.jpg".into()],
+            }
+        );
     }
     #[test]
     fn removes_only_the_first_matching_image_and_its_empty_link() {
