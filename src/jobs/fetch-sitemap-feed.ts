@@ -75,6 +75,11 @@ export type SitemapFeedReadResult =
        * 記録を消す
        */
       validators: SitemapFileValidator[] | null | undefined;
+      /**
+       * 取得の記録と同じ文で書く、今のサイトマップの件数（区切りに合う URL の件数。決定の 15）。条件付き GET の記録を
+       * 書く回（validators が undefined でない回）にだけ渡し、ほかの回は undefined にして前の件数のままにする
+       */
+      urlCount: number | undefined;
     }
   /** 覚えたファイルがすべて 304 だった（決定の 8）。何も変えず、取得の成功だけを記録する */
   | { status: "not-modified" }
@@ -129,6 +134,7 @@ export async function readSitemapFeed(
     | "pageHoldCount"
     | "sitemapAcceptingAt"
     | "sitemapValidators"
+    | "sitemapUrlCount"
   >,
   startedAt: Date,
 ): Promise<SitemapFeedReadResult> {
@@ -136,9 +142,11 @@ export async function readSitemapFeed(
   const prefixes = feed.sitemapPrefixes;
   if (prefixes === null) throw new Error(`not a sitemap feed: ${feed.id}`);
   const budget = new FetchBudget();
-  // 基準の印がなければ、条件付きで要求しない（決定の 8）
+  // 基準の印がなければ、条件付きで要求しない（決定の 8）。今のサイトマップの件数がない（件数を持つ前に基準を作った
+  // フィードか、枠の外の取得が基準の印だけを書いた）ときも、最後まで読み直して件数を書く（決定の 15）
   if (
     feed.sitemapBaselineAt !== null &&
+    feed.sitemapUrlCount !== null &&
     feed.sitemapValidators !== null &&
     feed.sitemapValidators.length > 0 &&
     (await allUnchanged(platform, feed.url, feed.sitemapValidators, budget))
@@ -162,7 +170,14 @@ export async function readSitemapFeed(
     await insertSitemapSeen(db, { feedId: feed.id, guids: [...unseen] });
     const left = await findUnseenSitemapUrls(db, { feedId: feed.id, guids });
     if (left.unseen.size === 0)
-      return { status: "fetched", inserted: 0, leftover: false, baseline: true, validators };
+      return {
+        status: "fetched",
+        inserted: 0,
+        leftover: false,
+        baseline: true,
+        validators,
+        urlCount: matched.size,
+      };
     // 書ききれなかった。見た記録を足すのはこのフィードの取得だけで、取得は同時に 1 本なので、ふつうは保存容量の門で
     // 断られたとき。足す文の中の上限の確かめで断られたとき（守り）は上限を超える回にする。どちらも、前の文
     // （1,000 行ずつ）が書いた分は残るが、印は付けないので、次の回が基準を作り直すときに数えて落ち着く
@@ -200,7 +215,14 @@ export async function readSitemapFeed(
     await insertSitemapSeen(db, { feedId: feed.id, guids: [...unseen] });
     const left = await findUnseenSitemapUrls(db, { feedId: feed.id, guids: [...unseen] });
     if (left.unseen.size === 0)
-      return { status: "fetched", inserted: 0, leftover: false, baseline: false, validators };
+      return {
+        status: "fetched",
+        inserted: 0,
+        leftover: false,
+        baseline: false,
+        validators,
+        urlCount: matched.size,
+      };
     if (left.seenCount + left.unseen.size > MAX_SITEMAP_SEEN) throw seenTooLarge();
     return { status: "storage-full" };
   }
@@ -238,14 +260,17 @@ export async function readSitemapFeed(
     throw seenTooLarge();
   }
   const leftover = candidates.length > batch.length;
+  // 1 回の上限で残した候補がなく、入れた候補がすべて見た記録にある（待ちの行の上限や保存容量で入れられなかった
+  // 候補がない）回だけ、記録と件数を書く。残りがある回に記録を進めると、次の回が 304 になり、残りが入らない（決定の
+  // 8、15）
+  const complete = !leftover && left.unseen.size === 0;
   return {
     status: "fetched",
     inserted,
     leftover,
     baseline: false,
-    // 1 回の上限で残した候補がなく、入れた候補がすべて見た記録にある（待ちの行の上限や保存容量で入れられなかった
-    // 候補がない）回だけ、記録を書く。残りがある回に記録を進めると、次の回が 304 になり、残りが入らない（決定の 8）
-    validators: !leftover && left.unseen.size === 0 ? validators : undefined,
+    validators: complete ? validators : undefined,
+    urlCount: complete ? matched.size : undefined,
   };
 }
 

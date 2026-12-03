@@ -631,6 +631,61 @@
           "page"
         ]
       },
+      "FeedListItem": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Feed"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "sitemap": {
+                "$ref": "#/components/schemas/SitemapBaseline"
+              }
+            },
+            "required": [
+              "sitemap"
+            ]
+          }
+        ]
+      },
+      "SitemapBaseline": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "baselineAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "基準ができた時刻。基準ができた時刻と、この購読をした時刻（createdAt）の遅いほう。基準がまだなければ（購読して最初の取得の前、または誰も購読しない間に片付けで基準を消したあと）null"
+          },
+          "urlCount": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "description": "今のサイトマップの件数。最後に最後まで読めた回の、区切りに合う URL の件数。基準がまだないか、まだ数えていなければ null"
+          },
+          "prefixes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "区切り（同じ区切りと、ほかの区切りに含まれる長い区切りを除いて並べ替えたもの）"
+          }
+        },
+        "required": [
+          "baselineAt",
+          "urlCount",
+          "prefixes"
+        ],
+        "description": "サイトマップの方式のフィードの基準。ほかのフィードは null"
+      },
       "UpdateFeedRequest": {
         "type": "object",
         "properties": {
@@ -4281,6 +4336,7 @@
       },
       "get": {
         "summary": "購読しているフィードの一覧",
+        "description": "サイトマップの方式のフィードには、基準（sitemap）を付ける。基準は差分同期と MCP には載せない（取得のたびに件数が変わりうるため）ので、購読の管理の画面を開いたときにここで読む",
         "responses": {
           "200": {
             "description": "購読しているフィード（登録した順）",
@@ -4292,7 +4348,7 @@
                     "items": {
                       "type": "array",
                       "items": {
-                        "$ref": "#/components/schemas/Feed"
+                        "$ref": "#/components/schemas/FeedListItem"
                       }
                     }
                   },

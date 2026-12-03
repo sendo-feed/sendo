@@ -383,6 +383,13 @@ export const feeds = sqliteTable(
      * もないファイルがあった）。基準の印がなければ使わない
      */
     sitemapValidators: text("sitemap_validators", { mode: "json" }).$type<SitemapFileValidator[]>(),
+    /**
+     * サイトマップの方式のフィードの、今のサイトマップの件数（決定の 15）。最後に最後まで読めた回の、区切りに合う URL
+     * の件数（重なりを除く）。条件付き GET の記録と同じ文で、同じ回にだけ書く（基準を作る回と、5〜7 で受け入れた回。
+     * 全部 304 の回、保留・失敗の回、新しい記事の候補を見た記録にしきれなかった回は変えない）。見た記録の件数とは
+     * 違う（見た記録は消さないので、ほかの人が購読していた間に消えた URL も残る）。null なら、まだ数えた回がない
+     */
+    sitemapUrlCount: integer("sitemap_url_count"),
     createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
   },
   (t) => [

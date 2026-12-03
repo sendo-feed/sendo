@@ -434,9 +434,9 @@ async function runFetchPageFeed(
  * サイトマップの方式のフィードを取得する（docs/decisions/page-feed-sitemaps.md の 4〜7、12）。サイトマップを読んで
  * 待ちの行と見た記録を入れ（jobs/fetch-sitemap-feed.ts）、ふつうのフィードと同じく取得の記録を書く。基準を作った回は、
  * 取得の記録と同じ文で基準の印を書く。間隔は一覧のページのフィードと同じく決め、1 回に入れる数の上限で入れなかった
- * 候補が残った回は、次の取得を下限の間隔にする。条件付き GET の記録（決定の 8）も、その回の処理をすべて書き終えた
- * あとで、取得の記録と同じ文で書く。覚えたファイルがすべて 304 の回は、取得の成功だけを記録し、保留の回数と受け
- * 入れている途中の印を変えない。失敗は PageFeedFetchError で投げ、呼ぶ側がふつうのフィードと同じく記録する
+ * 候補が残った回は、次の取得を下限の間隔にする。条件付き GET の記録（決定の 8）と今のサイトマップの件数（決定の
+ * 15）も、その回の処理をすべて書き終えたあとで、取得の記録と同じ文で書く。覚えたファイルがすべて 304 の回は、
+ * 取得の成功だけを記録し、保留の回数と受け入れている途中の印を変えない。失敗は PageFeedFetchError で投げ、呼ぶ側がふつうのフィードと同じく記録する
  */
 async function runFetchSitemapFeed(
   platform: Parameters<typeof runFetchFeed>[0],
@@ -468,7 +468,11 @@ async function runFetchSitemapFeed(
     // 保留にならなかった成功の回なので、保留の回数を 0 に戻し、受け入れている途中の印を消す（決定の 7）。受け入れる
     // 回は、新しい記事の候補をすべて見た記録に書けたときだけここに来る。全部 304 の回は、何も変えない（決定の 8）
     ...(result.status === "fetched" && {
-      sitemap: { baseline: result.baseline, validators: result.validators },
+      sitemap: {
+        baseline: result.baseline,
+        validators: result.validators,
+        urlCount: result.urlCount,
+      },
     }),
   });
   if (recorded) {

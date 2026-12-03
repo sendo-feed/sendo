@@ -2201,6 +2201,27 @@ describe("取得の仕事はフィードごとに同時に 1 本（docs/decision
 type Validator = { url: string; etag: string | null; lastModified: string | null };
 
 /** 条件付き GET の記録（docs/decisions/page-feed-sitemaps.md の 8） */
+type Cleared = { baseline: number | null; validators: string | null; urlCount: number | null };
+
+/** 片付けが 1 つの文で消す、基準の印、条件付き GET の記録、今のサイトマップの件数（決定の 9） */
+async function clearedState(feedId: string) {
+  return testDb
+    .prepare(
+      "SELECT sitemap_baseline_at AS baseline, sitemap_validators AS validators, sitemap_url_count AS urlCount FROM feeds WHERE id = ?",
+    )
+    .bind(feedId)
+    .first<Cleared>();
+}
+
+/** 今のサイトマップの件数（決定の 15）の列 */
+async function urlCountOf(feedId: string) {
+  const row = await testDb
+    .prepare("SELECT sitemap_url_count AS n FROM feeds WHERE id = ?")
+    .bind(feedId)
+    .first<{ n: number | null }>();
+  return row?.n ?? null;
+}
+
 async function validatorsOf(feedId: string) {
   const row = await testDb
     .prepare("SELECT sitemap_validators AS v FROM feeds WHERE id = ?")
@@ -2609,20 +2630,16 @@ describe("条件付き GET（docs/decisions/page-feed-sitemaps.md の 8）", () 
     world.cachedUrlset("/b.xml", entries([fresh, ...lists.b]));
     await unsubscribed(world, user.token, feedId);
     world.advance(30 * DAY);
-    let cleared: { baseline: number | null; validators: string | null } | null = null;
+    let cleared: Cleared | null = null;
     world.before(/update "feeds" set "last_fetched_at"/, async () => {
       await cleanUp(world);
-      cleared = await testDb
-        .prepare(
-          "SELECT sitemap_baseline_at AS baseline, sitemap_validators AS validators FROM feeds WHERE id = ?",
-        )
-        .bind(feedId)
-        .first();
+      cleared = await clearedState(feedId);
     });
 
     await fetchOnce(world, feedId, 0);
 
-    expect(cleared).toEqual({ baseline: null, validators: null });
+    expect(cleared).toEqual({ baseline: null, validators: null, urlCount: null });
+    expect(await urlCountOf(feedId)).toBeNull();
     expect(await feedRow(feedId)).toMatchObject({
       sitemap_baseline_at: null,
       last_error_code: null,
@@ -2680,19 +2697,14 @@ describe("条件付き GET（docs/decisions/page-feed-sitemaps.md の 8）", () 
     const { user, feedId } = await threeFileFeed(world);
     await unsubscribed(world, user.token, feedId);
     world.advance(30 * DAY);
-    let cleared: { baseline: number | null; validators: string | null } | null = null;
+    let cleared: Cleared | null = null;
     world.before(/delete from sitemap_seen/, async () => {
-      cleared = await testDb
-        .prepare(
-          "SELECT sitemap_baseline_at AS baseline, sitemap_validators AS validators FROM feeds WHERE id = ?",
-        )
-        .bind(feedId)
-        .first();
+      cleared = await clearedState(feedId);
     });
 
     await cleanUp(world);
 
-    expect(cleared).toEqual({ baseline: null, validators: null });
+    expect(cleared).toEqual({ baseline: null, validators: null, urlCount: null });
     expect(await validatorsOf(feedId)).toBeNull();
     expect(await seenCount(feedId)).toBe(0);
 
@@ -2703,5 +2715,247 @@ describe("条件付き GET（docs/decisions/page-feed-sitemaps.md の 8）", () 
     expect(await queueRows(feedId)).toEqual([]);
     expect(await seenCount(feedId)).toBe(9);
     expect(await validatorsOf(feedId)).toHaveLength(3);
+  });
+});
+
+type ListedFeed = {
+  id: string;
+  createdAt: string;
+  sitemap: { baselineAt: string | null; urlCount: number | null; prefixes: string[] } | null;
+};
+
+/** REST API の購読の一覧（GET /feeds）で、そのフィードの 1 件を読む */
+async function listed(world: World, token: string, feedId: string) {
+  const res = await requestApp(world.platform, "/api/v1/feeds", { token });
+  expect(res.status).toBe(200);
+  const { items } = (await res.json()) as { items: ListedFeed[] };
+  const item = items.find((candidate) => candidate.id === feedId);
+  if (!item) throw new Error(`not listed: ${feedId}`);
+  return item;
+}
+
+const iso = (ms: number) => new Date(ms).toISOString();
+
+describe("購読の一覧で基準を返す（docs/decisions/page-feed-sitemaps.md の 15）", () => {
+  it("購読した直後は基準の時刻と件数が null。最初の取得で基準ができたら、基準の印の時刻、区切りに合う URL の件数（重なり・ほかの区切りを除く）、区切りを返す", async () => {
+    const world = createWorld();
+    const inside = urls(world.origin, "/inside/", 3);
+    world.urlset("/sitemap.xml", [
+      ...entries(inside),
+      { url: `${inside[0]}/?utm_source=x` },
+      { url: `${world.origin}/inside/` },
+      ...entries(urls(world.origin, "/news/", 2)),
+    ]);
+    const user = await createUser();
+    // ほかの区切りに含まれる長い区切りは除いて返す
+    const feedId = await subscribed(world, user.token, ["/inside/a/", "/inside/"]);
+
+    expect((await listed(world, user.token, feedId)).sitemap).toEqual({
+      baselineAt: null,
+      urlCount: null,
+      prefixes: ["/inside/"],
+    });
+
+    await fetchOnce(world, feedId);
+
+    const baselineAt = (await feedRow(feedId)).sitemap_baseline_at;
+    expect(baselineAt).toBe(world.now().getTime());
+    expect((await listed(world, user.token, feedId)).sitemap).toEqual({
+      baselineAt: iso(world.now().getTime()),
+      urlCount: 3,
+      prefixes: ["/inside/"],
+    });
+  });
+
+  it("最初の取得が no_articles で失敗したら、基準の時刻も件数も null のまま", async () => {
+    const world = createWorld();
+    world.urlset("/sitemap.xml", entries(urls(world.origin, "/news/", 2)));
+    const user = await createUser();
+    const feedId = await subscribed(world, user.token);
+
+    await fetchOnce(world, feedId);
+
+    expect((await feedRow(feedId)).last_error_code).toBe("no_articles");
+    expect((await listed(world, user.token, feedId)).sitemap).toEqual({
+      baselineAt: null,
+      urlCount: null,
+      prefixes: ["/inside/"],
+    });
+  });
+
+  it("ほかの人が先に購読して基準ができていたフィードをあとから購読すると、基準の時刻は本人の購読の時刻。購読し直すと、し直した時刻。先の人には基準の印の時刻", async () => {
+    const world = createWorld();
+    const { user: first, feedId } = await baselineFeed(world, urls(world.origin, "/inside/", 3));
+    const baselineAt = world.now().getTime();
+
+    world.advance(DAY);
+    const second = await createUser();
+    expect(await subscribed(world, second.token)).toBe(feedId);
+    const joined = await listed(world, second.token, feedId);
+    expect(joined.sitemap).toEqual({
+      baselineAt: joined.createdAt,
+      urlCount: 3,
+      prefixes: ["/inside/"],
+    });
+    expect(Date.parse(joined.createdAt)).toBeGreaterThan(baselineAt);
+
+    world.advance(DAY);
+    await unsubscribed(world, second.token, feedId);
+    world.advance(HOUR);
+    expect(await subscribed(world, second.token)).toBe(feedId);
+    const rejoined = await listed(world, second.token, feedId);
+    expect(Date.parse(rejoined.createdAt)).toBeGreaterThan(Date.parse(joined.createdAt));
+    expect(rejoined.sitemap?.baselineAt).toBe(rejoined.createdAt);
+
+    expect((await listed(world, first.token, feedId)).sitemap?.baselineAt).toBe(iso(baselineAt));
+  });
+
+  it("誰も購読しなくなって 30 日の片付けで記録を消したあと、購読し直すと、次の取得までは基準の時刻も件数も null。取得のあとは作り直した基準を返す", async () => {
+    const world = createWorld();
+    const { user, feedId } = await abandonedFeed(world);
+    expect(await urlCountOf(feedId)).toBe(3);
+    world.advance(30 * DAY);
+    await cleanUp(world);
+    expect(await urlCountOf(feedId)).toBeNull();
+
+    expect(await subscribed(world, user.token)).toBe(feedId);
+    expect((await listed(world, user.token, feedId)).sitemap).toEqual({
+      baselineAt: null,
+      urlCount: null,
+      prefixes: ["/inside/"],
+    });
+
+    world.urlset("/sitemap.xml", entries(urls(world.origin, "/inside/", 5)));
+    await fetchOnce(world, feedId);
+    expect((await listed(world, user.token, feedId)).sitemap).toEqual({
+      baselineAt: iso(world.now().getTime()),
+      urlCount: 5,
+      prefixes: ["/inside/"],
+    });
+  });
+
+  it("カードの方式のフィードと、ふつうのフィードは sitemap が null", async () => {
+    const cardWorld = createWorld();
+    cardWorld.site.body = `<main>${[1, 2]
+      .map((i) => `<article><a href="/inside/post-${i}"><h3>記事 ${i}</h3></a></article>`)
+      .join("")}</main>`;
+    const user = await createUser();
+    const cards = await cardWorld.subscribe(user.token, undefined);
+    expect(cards.status).toBe(201);
+    const { feed: cardFeed } = (await cards.json()) as { feed: { id: string } };
+
+    const feedWorld = createWorld();
+    feedWorld.site.head = '<link rel="alternate" type="application/rss+xml" href="/feed.xml">';
+    feedWorld.files.set(
+      "/feed.xml",
+      () =>
+        new Response(
+          `<?xml version="1.0"?><rss version="2.0"><channel><title>フィード</title><item><title>a</title><link>${feedWorld.origin}/a</link></item></channel></rss>`,
+          { headers: { "content-type": "application/rss+xml" } },
+        ),
+    );
+    const plain = await feedWorld.subscribe(user.token, undefined);
+    expect(plain.status).toBe(201);
+    const { feed: plainFeed } = (await plain.json()) as { feed: { id: string } };
+
+    expect((await listed(cardWorld, user.token, cardFeed.id)).sitemap).toBeNull();
+    expect((await listed(feedWorld, user.token, plainFeed.id)).sitemap).toBeNull();
+  });
+
+  it("サイトマップの URL が 100 件から 10 件に減ると、見た記録は 100 件のまま、次の取得のあとの件数は 10", async () => {
+    const world = createWorld();
+    const old = urls(world.origin, "/inside/", 100);
+    const { user, feedId } = await baselineFeed(world, old);
+    expect((await listed(world, user.token, feedId)).sitemap?.urlCount).toBe(100);
+
+    world.urlset("/sitemap.xml", entries(old.slice(0, 10)));
+    await fetchOnce(world, feedId);
+
+    expect(await seenCount(feedId)).toBe(100);
+    expect((await listed(world, user.token, feedId)).sitemap?.urlCount).toBe(10);
+  });
+
+  it("すべて 304 の回は、件数を書かない", async () => {
+    const world = createWorld();
+    const { user, feedId } = await threeFileFeed(world);
+    expect(await urlCountOf(feedId)).toBe(9);
+    // 304 の回が件数を書き直さないことを見分けるため、件数だけを変えておく
+    await testDb.prepare("UPDATE feeds SET sitemap_url_count = 4 WHERE id = ?").bind(feedId).run();
+
+    await fetchOnce(world, feedId);
+
+    expect(takeRequests(world)).toEqual(conditional("/a.xml", "/b.xml", "/c.xml"));
+    expect((await listed(world, user.token, feedId)).sitemap?.urlCount).toBe(4);
+  });
+
+  it("件数のない基準（件数を持つ前に基準を作ったフィード）は、次の取得で条件付きで要求せずに最後まで読み、件数を書く。その次は 304 で済む", async () => {
+    const world = createWorld();
+    const { user, feedId } = await threeFileFeed(world);
+    await testDb
+      .prepare("UPDATE feeds SET sitemap_url_count = NULL WHERE id = ?")
+      .bind(feedId)
+      .run();
+    expect((await listed(world, user.token, feedId)).sitemap?.urlCount).toBeNull();
+
+    await fetchOnce(world, feedId);
+
+    expect(takeRequests(world)).toEqual(unconditional("/a.xml", "/b.xml", "/c.xml"));
+    expect(await queueRows(feedId)).toEqual([]);
+    expect((await listed(world, user.token, feedId)).sitemap?.urlCount).toBe(9);
+
+    await fetchOnce(world, feedId);
+    expect(takeRequests(world)).toEqual(conditional("/a.xml", "/b.xml", "/c.xml"));
+  });
+
+  it("大きく増えて保留した回と、1 回の上限で残りを次の回に回した回は件数を変えず、受け入れた回に書く", async () => {
+    const world = createWorld();
+    const old = urls(world.origin, "/inside/", 100);
+    const { user, feedId } = await baselineFeed(world, old);
+    const count = async () => (await listed(world, user.token, feedId)).sitemap?.urlCount;
+
+    // 新しい URL が 200 件（合う URL 300 件の半分以上）：2 回保留し、3 回目で受け入れる
+    const surged = urls(world.origin, "/inside/", 200, 1000);
+    world.urlset("/sitemap.xml", entries([...surged, ...old]));
+    await heldTwice(world, feedId);
+    expect(await count()).toBe(100);
+    await fetchOnce(world, feedId);
+    expect(await holdState(feedId)).toEqual({ code: null, holds: 0, accepting: null });
+    expect(await count()).toBe(300);
+
+    // 新しい URL が 60 件（上限 50 を超え、合う URL 360 件の半分未満）：50 件を入れ、件数は変えない
+    const fresh = urls(world.origin, "/inside/", 60, 5000);
+    world.urlset("/sitemap.xml", entries([...fresh, ...surged, ...old]));
+    await fetchOnce(world, feedId);
+    expect(await queueRows(feedId)).toHaveLength(50);
+    expect(await count()).toBe(300);
+
+    // 残りの 10 件を入れた回に書く
+    await fetchOnce(world, feedId);
+    expect(await queueRows(feedId)).toHaveLength(60);
+    expect(await count()).toBe(360);
+  });
+
+  it("同じ一覧のページで区切りの違うフィードは、それぞれの区切りに合う件数を返す", async () => {
+    const world = createWorld();
+    world.urlset("/sitemap.xml", [
+      ...entries(urls(world.origin, "/inside/", 3)),
+      ...entries(urls(world.origin, "/news/", 5)),
+    ]);
+    const user = await createUser();
+    const inside = await subscribed(world, user.token, ["/inside/"]);
+    const news = await subscribed(world, user.token, ["/news/"]);
+    expect(inside).not.toBe(news);
+
+    await fetchOnce(world, inside);
+    await fetchOnce(world, news);
+
+    expect((await listed(world, user.token, inside)).sitemap).toMatchObject({
+      urlCount: 3,
+      prefixes: ["/inside/"],
+    });
+    expect((await listed(world, user.token, news)).sitemap).toMatchObject({
+      urlCount: 5,
+      prefixes: ["/news/"],
+    });
   });
 });

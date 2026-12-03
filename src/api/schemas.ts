@@ -133,6 +133,30 @@ export const FeedSchema = z
   })
   .openapi("Feed");
 
+export const SitemapBaselineSchema = z
+  .object({
+    baselineAt: dateTime.nullable().openapi({
+      description:
+        "基準ができた時刻。基準ができた時刻と、この購読をした時刻（createdAt）の遅いほう。基準がまだなければ（購読して最初の取得の前、または誰も購読しない間に片付けで基準を消したあと）null",
+    }),
+    urlCount: z.int().nonnegative().nullable().openapi({
+      description:
+        "今のサイトマップの件数。最後に最後まで読めた回の、区切りに合う URL の件数。基準がまだないか、まだ数えていなければ null",
+    }),
+    prefixes: z.array(z.string()).openapi({
+      description: "区切り（同じ区切りと、ほかの区切りに含まれる長い区切りを除いて並べ替えたもの）",
+    }),
+  })
+  .nullable()
+  .openapi("SitemapBaseline", {
+    description: "サイトマップの方式のフィードの基準。ほかのフィードは null",
+  });
+
+/** 購読の一覧（GET /feeds）の 1 件。フィードに、サイトマップの方式のフィードの基準を足したもの */
+export const FeedListItemSchema = FeedSchema.extend({ sitemap: SitemapBaselineSchema }).openapi(
+  "FeedListItem",
+);
+
 export const FolderSchema = z
   .object({ id: z.string(), name: z.string(), createdAt: dateTime })
   .openapi("Folder");
@@ -279,6 +303,39 @@ export async function toFeedResponse(
     errorCount: feed.errorCount,
     lastError: feed.lastError,
     createdAt: subscription.createdAt.toISOString(),
+  };
+}
+
+/** 購読の一覧（GET /feeds）の 1 件として返す */
+export async function toFeedListItemResponse(
+  subscription: SubscriptionWithFeed,
+  images: ImageSigner,
+): Promise<z.infer<typeof FeedListItemSchema>> {
+  return {
+    ...(await toFeedResponse(subscription, images)),
+    sitemap: toSitemapBaselineResponse(subscription),
+  };
+}
+
+/**
+ * サイトマップの方式のフィードの基準（docs/decisions/page-feed-sitemaps.md の 15）。基準の時刻は、本人が購読した時刻
+ * より前にしない（共有のフィードで、ほかの人がいつから購読しているかを分からせない。docs/decisions/accounts.md の
+ * 5）。件数は見た記録の件数ではなく、今のサイトマップの件数を返す（見た記録は消さないので、ほかの人が購読していた
+ * 間に消えた URL も数えてしまう）。基準がなければ、件数も返さない
+ */
+function toSitemapBaselineResponse(
+  subscription: SubscriptionWithFeed,
+): z.infer<typeof SitemapBaselineSchema> {
+  const { feed } = subscription;
+  if (feed.sitemapPrefixes === null) return null;
+  const baselineAt = feed.sitemapBaselineAt;
+  if (baselineAt === null)
+    return { baselineAt: null, urlCount: null, prefixes: feed.sitemapPrefixes };
+  const subscribedAt = subscription.createdAt;
+  return {
+    baselineAt: (baselineAt > subscribedAt ? baselineAt : subscribedAt).toISOString(),
+    urlCount: feed.sitemapUrlCount,
+    prefixes: feed.sitemapPrefixes,
   };
 }
 

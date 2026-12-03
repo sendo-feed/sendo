@@ -126,8 +126,9 @@ function abandonedSince(feedId: SQL, before: Date): SQL {
 }
 
 /**
- * 購読がなくなってから 30 日たったサイトマップの方式のフィードの、基準の印、条件付き GET の記録、保留の回数、
- * 受け入れている途中の印を消す（決定の 7〜9。見た記録より先に、1 つの文で消す）。フィードの行は残す。消す文の中で、
+ * 購読がなくなってから 30 日たったサイトマップの方式のフィードの、基準の印、条件付き GET の記録、今のサイトマップ
+ * の件数、保留の回数、受け入れている途中の印を消す（決定の 7〜9、15。見た記録より先に、1 つの文で消す）。フィードの
+ * 行は残す。消す文の中で、
  * 有効な購読がないことと日数を確かめる
  * @returns 印を消したフィードの数
  */
@@ -136,13 +137,14 @@ export async function clearAbandonedSitemapBaselines(
   input: { before: Date; limit: number },
 ): Promise<number> {
   const rows = await db.all<{ id: string }>(sql`
-    update feeds set sitemap_baseline_at = null, sitemap_validators = null, page_hold_count = 0,
-      sitemap_accepting_at = null
+    update feeds set sitemap_baseline_at = null, sitemap_validators = null, sitemap_url_count = null,
+      page_hold_count = 0, sitemap_accepting_at = null
     where id in (
       select f.id from feeds f
       where f.sitemap_prefixes is not null
         and (
           f.sitemap_baseline_at is not null or f.sitemap_validators is not null
+          or f.sitemap_url_count is not null
           or f.page_hold_count <> 0 or f.sitemap_accepting_at is not null
         )
         and ${abandonedSince(sql`f.id`, input.before)}
