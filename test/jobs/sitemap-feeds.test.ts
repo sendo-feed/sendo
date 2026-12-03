@@ -932,6 +932,52 @@ describe("基準を作る回に lastmod の新しい記事を取り込む（docs
     expect((await feedRow(feedId)).sitemap_baseline_at).not.toBeNull();
   });
 
+  it("同じ時刻の数は、目次の子のファイルを指す <loc> を数えず、同じ URL が何度か出れば重なりを除かずに数える", async () => {
+    const world = createWorld();
+    const [repeated] = urls(world.origin, "/inside/", 1, 100);
+    const [single] = urls(world.origin, "/inside/", 1, 200);
+    const others = urls(world.origin, "/inside/", 2, 300);
+    if (repeated === undefined || single === undefined) throw new Error("no url");
+    const SAME = BASE_LASTMOD + DAY;
+    // 目次の 3 つの子が、目次の <lastmod> と同じ時刻を持つ。子を指す <loc> は数えないので、single の時刻は 1 件
+    world.files.set("/sitemap.xml", () =>
+      xml(
+        `<?xml version="1.0"?><sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${[
+          "/a.xml",
+          "/b.xml",
+          "/c.xml",
+        ]
+          .map(
+            (path) =>
+              `<sitemap><loc>${world.origin}${path}</loc><lastmod>${new Date(SAME + HOUR).toISOString()}</lastmod></sitemap>`,
+          )
+          .join("")}</sitemapindex>`,
+      ),
+    );
+    // repeated は同じ時刻で 5 回出る（2 つのファイルにまたがる）ので、サイトを作った時刻とみなして外す
+    world.urlset("/a.xml", [
+      { url: repeated, lastmod: SAME },
+      { url: repeated, lastmod: SAME },
+      { url: repeated, lastmod: SAME },
+      { url: single, lastmod: SAME + HOUR },
+    ]);
+    world.urlset("/b.xml", [
+      { url: repeated, lastmod: SAME },
+      { url: repeated, lastmod: SAME },
+    ]);
+    world.urlset("/c.xml", datedEntries(others));
+    const user = await createUser();
+    const feedId = await subscribed(world, user.token);
+
+    await fetchOnce(world, feedId);
+
+    expect((await queueRows(feedId)).map((row) => row.url)).toEqual([
+      single,
+      ...newestFirst(others),
+    ]);
+    expect(await seenGuids(feedId)).toEqual(guidsOf([repeated, single, ...others]));
+  });
+
   it("同じ時刻の URL の一部が区切りの外にある（中 2 件、外 3 件）ときも、区切りの中の 2 件は入れない", async () => {
     const world = createWorld();
     const inside = urls(world.origin, "/inside/", 2);
