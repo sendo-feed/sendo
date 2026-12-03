@@ -165,13 +165,13 @@
 ### YouTube の動画
 
 23. **YouTube の動画は、定型の URL で見分け、公式の oEmbed から情報を取る。** YouTube のページ（`watch` など）は取りにいかない。
-    - 動画の URL：絶対の URL にしたあとで `https`、認証情報とポートがなく、次のどれかの形のもの。ホストの大文字と小文字は区別しない
+    - 動画の URL：絶対の URL にしたあとで `https`、認証情報とポートがなく、次のどれかの形のもの。ホストの大文字と小文字は区別せず、パスの大文字と小文字は区別する
       - ホストが `youtube.com`、`www.youtube.com`、`m.youtube.com` で、パスが `/watch`（クエリの `v` が ID。`v` がいくつもあれば最初の 1 つ）、`/shorts/<ID>`、`/live/<ID>`、`/embed/<ID>`
       - ホストが `youtu.be` で、パスが `/<ID>`
       - ホストが `youtube-nocookie.com`、`www.youtube-nocookie.com` で、パスが `/embed/<ID>`
     - ID は、ちょうど 11 文字の英数字と `_`、`-`。パスの ID のあとに何かが続く形（末尾の `/` を含む）は、動画の URL としない
-    - パスがちょうど `/embed/videoseries` のもの（ホストが `youtube.com` の 3 つでも、`youtube-nocookie.com` の 2 つでも）は、再生リストの公式の埋め込み（`/embed/videoseries?list=<再生リストの ID>`）なので、`videoseries` が ID の形に合っても、動画の URL としない。パスの大文字と小文字は区別し、ほかの 11 文字の値は ID として扱う
-    - `v` のほかのクエリとハッシュは見ない。再生リスト（`list` など）と開始時刻（`t`、`start` など）は扱わず、動画の URL として使うときは落とす（`/embed/videoseries` のような、再生リストだけを指す URL は、動画の ID がないので動画の URL ではない）
+    - パスがちょうど `/embed/videoseries` のもの（上の `youtube.com` の形の 3 つのホストでも、`youtube-nocookie.com` の形の 2 つのホストでも）は、再生リストの公式の埋め込み（`/embed/videoseries?list=<再生リストの ID>`）なので、`videoseries` が ID の形に合っても、動画の URL としない
+    - `v` のほかのクエリとハッシュは見ない。再生リスト（`list` など）と開始時刻（`t`、`start` など）は扱わず、動画の URL として使うときは落とす（`/playlist?list=…` のような、再生リストだけを指す URL は、動画の ID がないので動画の URL ではない。`/embed/videoseries` は上のとおり外す）
     - 動画の URL は、`https://www.youtube.com/watch?v=<ID>` にそろえて使う（印のリンク、oEmbed に渡す URL）
     - oEmbed は、`https://www.youtube.com/oembed?format=json&url=<そろえた URL を URL エンコードしたもの>` を取る。フィードの取得と同じ守り（`toFetchableUrl`、リダイレクトごとの確認、接続する IP の確認、読者のことを渡さない）をかけ、リダイレクトは 5 回まで、大きさは 64KiB まで、時間は 10 秒まで。同じホストへの順番（17）に並ぶ。robots.txt は当てない（18）
     - 使うのは、2xx の応答の JSON のオブジェクトの `thumbnail_url`、`title`、`author_name` だけ。どれも文字列のときだけ使い、`title` と `author_name` は、フィードのタイトルと同じくタグを除いたプレーンテキストにそろえ、前後の空白を除いて、空ならないものとし、500 文字で切る。`thumbnail_url` は、http ／ https で 2,000 文字以下のときだけ使う（[画像の中継とサムネイル](images.md)の 7 と同じ）。画像かどうかは、取り込むときには確かめず、中継が取るときに確かめる（同じく 5）
