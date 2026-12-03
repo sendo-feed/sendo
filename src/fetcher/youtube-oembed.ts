@@ -20,7 +20,7 @@ const OEMBED_REDIRECTS = FIXED_VALUES.oembedRedirectsCount.value;
 /** title と author_name を切る長さ（記事の一覧のページのタイトルと同じ） */
 const TEXT_CHARS = FIXED_VALUES.pageArticleTitleChars.value;
 /** 全文の印に画像を足すために、記事 1 件で oEmbed を取る動画の数（content.md の 25） */
-export const YOUTUBE_CONTENT_VIDEO_LIMIT = FIXED_VALUES.youtubeContentVideosCount.value;
+export const YOUTUBE_CONTENT_VIDEO_LIMIT = FIXED_VALUES.youtubeVideosPerArticleCount.value;
 
 /** oEmbed から使う値。どれも、使える形でなければ null */
 export type YoutubeOembed = {
@@ -78,7 +78,10 @@ export async function fetchYoutubeOembed(
         timeoutMs: OEMBED_TIMEOUT_MS,
         robots: false,
         ...(options.signal && { signal: options.signal, queueSignal: options.signal }),
-        ...(budget && { signal: budget.signal }),
+        // 上限の期限は取得だけを打ち切り、すでに並んだ順番待ちは中断しない
+        ...(budget && {
+          signal: options.signal ? AbortSignal.any([options.signal, budget.signal]) : budget.signal,
+        }),
       },
     );
     bytes = page.bytes;

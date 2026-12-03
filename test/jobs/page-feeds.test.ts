@@ -2457,6 +2457,38 @@ describe("YouTube の動画の記事（docs/decisions/page-feeds.md の 10、con
     ).toBe(`https://i.ytimg.com/vi/${VIDEO}/hqdefault.jpg`);
   });
 
+  it("動画でない記事のページの本文にある YouTube の iframe は、記事を作る仕事が oEmbed を取り、印のリンクの中に画像を足して全文を置く（content.md の 25）", async () => {
+    const world = createWorld();
+    world.pages.set(oembedUrl(VIDEO), () => Response.json(oembed(VIDEO)));
+    const paragraphs = Array.from(
+      { length: 8 },
+      (_, i) =>
+        `<p>これは記事の本文の段落 ${i} です。本文だと判断できるように、ある程度の長さの文章を、いくつかの段落に分けて書いておきます。</p>`,
+    ).join("");
+    const page = world.article(() =>
+      html(
+        `<!doctype html><html><head><title>記事</title></head><body><article>${paragraphs}<iframe src="https://www.youtube.com/embed/${VIDEO}?start=5" allowfullscreen></iframe>${paragraphs}</article></body></html>`,
+      ),
+    );
+    world.list.cards = [{ url: page, title: "一覧の見出し" }];
+    const user = await createUser();
+    const feedId = await subscribed(world, user.token);
+
+    await world.drain();
+
+    const article = await articleMedia(feedId, page);
+    // 記事のサムネイルは付けない（記事の URL は動画でない）
+    expect(article).toMatchObject({ title: "一覧の見出し", thumbnail_url: null });
+    const row = await pageContentRow(article?.id ?? "");
+    expect(row?.status).toBe("extracted");
+    expect(row?.html).toContain(
+      `<a href="${WATCH}" rel="noopener noreferrer nofollow" data-embed="youtube:${VIDEO}"><img src="https://i.ytimg.com/vi/${VIDEO}/hqdefault.jpg">${WATCH}</a>`,
+    );
+    expect(world.ran).not.toContain("extract-page");
+    // oEmbed は 1 回だけ取り、YouTube の robots.txt は取らない
+    expect(youtubeFetches(world)).toEqual([oembedUrl(VIDEO)]);
+  });
+
   it("一覧の見出しがなければ oEmbed の title（タグを除く）を使い、公開日時は見つけた時刻にする", async () => {
     const world = createWorld();
     world.list.cards = [{ url: world.article(), title: "記事" }];

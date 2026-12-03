@@ -1413,7 +1413,7 @@ export const FIXED_VALUES = {
   oembedFetchSeconds: { value: 10, unit: "seconds", decision: { file: "content.md", item: "23" } },
   oembedRedirectsCount: { value: 5, unit: "times", decision: { file: "content.md", item: "23" } },
   /** 全文の印に画像を足すために、記事 1 件で oEmbed を取る動画（本文に出る順で最初の件数） */
-  youtubeContentVideosCount: {
+  youtubeVideosPerArticleCount: {
     value: 12,
     unit: "count",
     decision: { file: "content.md", item: "25" },
