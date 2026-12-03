@@ -47,6 +47,11 @@ export type FetchPageOptions = {
    * docs/decisions/page-feed-sitemaps.md の 8）
    */
   discardBody?: boolean;
+  /**
+   * 取得を中断する合図（YouTube の oEmbed の、1 回の取得の打ち切り。docs/decisions/content.md の 26）。中断されたら
+   * timeout の失敗にする
+   */
+  signal?: AbortSignal;
 };
 
 export type FetchedPage = {
@@ -127,7 +132,10 @@ export async function fetchPage(url: string, options: FetchPageOptions): Promise
 
   let current = guard(url, options.allowUrl);
   await checkRobots(current, options, 0);
-  const signal = AbortSignal.timeout(timeoutMs);
+  const signal =
+    options.signal === undefined
+      ? AbortSignal.timeout(timeoutMs)
+      : AbortSignal.any([AbortSignal.timeout(timeoutMs), options.signal]);
   try {
     for (let redirects = 0; ; redirects++) {
       if (redirects > 0) await checkRobots(current, options, redirects);

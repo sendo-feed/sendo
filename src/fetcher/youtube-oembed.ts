@@ -1,0 +1,133 @@
+import type { Platform } from "../platform";
+import { FIXED_VALUES } from "../platform/config-values";
+import { FetchPageError } from "./fetch-page";
+import type { GateTicket } from "./host-gate";
+import { htmlToText } from "./parse-feed";
+import { politeFetchPage } from "./polite-fetch";
+import { MAX_IMAGE_URL_LENGTH } from "./thumbnail";
+import { youtubeWatchUrl } from "./youtube";
+
+/*
+ * YouTube の公式の oEmbed から、動画のタイトル・チャンネル名・サムネイルを取る（docs/decisions/content.md の 23）。
+ * フィードの取得と同じ守り（toFetchableUrl、リダイレクトごとの確認、接続する IP の確認、読者のことを渡さない）を
+ * かけ、同じホストへの順番（17）に並ぶ。robots.txt は当てない（18）。応答は保存しない。
+ */
+
+const OEMBED_BYTES = FIXED_VALUES.oembedFetchBytes.value;
+const OEMBED_TIMEOUT_MS = FIXED_VALUES.oembedFetchSeconds.value * 1000;
+const OEMBED_REDIRECTS = FIXED_VALUES.oembedRedirectsCount.value;
+/** title と author_name を切る長さ（記事の一覧のページのタイトルと同じ） */
+const TEXT_CHARS = FIXED_VALUES.pageArticleTitleChars.value;
+
+/** oEmbed から使う値。どれも、使える形でなければ null */
+export type YoutubeOembed = {
+  title: string | null;
+  authorName: string | null;
+  thumbnailUrl: string | null;
+};
+
+export type YoutubeOembedResult =
+  | { ok: true; oembed: YoutubeOembed }
+  | {
+      ok: false;
+      /** 取れなかった理由。fetchPage の失敗の code か、JSON のオブジェクトでない（not_json） */
+      code: FetchPageError["code"] | "not_json";
+      /**
+       * 一時的なものか（docs/decisions/page-feeds.md の 10）。時間切れ、つながらない、5xx、429 は一時的。429 を除く
+       * 4xx、JSON でない、大きすぎる、リダイレクトが多すぎるは確か。どちらにも入らないものは一時的とする
+       */
+      transient: boolean;
+      httpStatus?: number;
+    };
+
+/** oEmbed を取りにいく URL */
+export function youtubeOembedUrl(videoId: string): string {
+  return `https://www.youtube.com/oembed?format=json&url=${encodeURIComponent(youtubeWatchUrl(videoId))}`;
+}
+
+/**
+ * 動画の oEmbed を取る。取れなかったときも投げずに結果で返す（取り込みを失敗にしない）。
+ *
+ * options.signal は、順番を待つ間と、取りにいっている間の両方の打ち切り（1 回の取得の 30 秒。content.md の 26）
+ */
+export async function fetchYoutubeOembed(
+  platform: Pick<Platform, "fetch" | "now">,
+  videoId: string,
+  ticket: GateTicket,
+  options: { signal?: AbortSignal } = {},
+): Promise<YoutubeOembedResult> {
+  let bytes: Uint8Array;
+  try {
+    const page = await politeFetchPage(platform, youtubeOembedUrl(videoId), ticket, {
+      accept: "application/json",
+      anyMediaType: true,
+      maxBytes: OEMBED_BYTES,
+      maxRedirects: OEMBED_REDIRECTS,
+      timeoutMs: OEMBED_TIMEOUT_MS,
+      robots: false,
+      ...(options.signal && { signal: options.signal, queueSignal: options.signal }),
+    });
+    bytes = page.bytes;
+  } catch (error) {
+    if (!(error instanceof FetchPageError)) throw error;
+    const httpStatus = error.detail?.stage === "article_http" ? error.detail.httpStatus : undefined;
+    return {
+      ok: false,
+      code: error.code,
+      transient: isTransient(error.code, httpStatus),
+      ...(httpStatus !== undefined && { httpStatus }),
+    };
+  }
+  const json = parseObject(bytes);
+  if (json === null) return { ok: false, code: "not_json", transient: false };
+  return {
+    ok: true,
+    oembed: {
+      title: text(json.title),
+      authorName: text(json.author_name),
+      thumbnailUrl: imageUrl(json.thumbnail_url),
+    },
+  };
+}
+
+function isTransient(code: FetchPageError["code"], httpStatus: number | undefined): boolean {
+  switch (code) {
+    case "blocked_url":
+    case "not_html":
+    case "too_large":
+    case "too_many_redirects":
+      return false;
+    case "http_status":
+      return (
+        httpStatus === undefined || httpStatus === 429 || httpStatus < 400 || httpStatus >= 500
+      );
+    default:
+      return true;
+  }
+}
+
+/** JSON のオブジェクト（配列と null を除く）なら、そのオブジェクト */
+function parseObject(bytes: Uint8Array): Record<string, unknown> | null {
+  let value: unknown;
+  try {
+    value = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+  } catch {
+    return null;
+  }
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+/** 文字列のときだけ、フィードのタイトルと同じくタグを除いたプレーンテキストにし、500 文字で切る */
+function text(value: unknown): string | null {
+  return typeof value === "string" ? htmlToText(value, TEXT_CHARS) : null;
+}
+
+/** http ／ https で 2,000 文字以下の URL のときだけ使う（docs/decisions/images.md の 7） */
+function imageUrl(value: unknown): string | null {
+  if (typeof value !== "string" || !URL.canParse(value)) return null;
+  const url = new URL(value);
+  if (url.protocol !== "http:" && url.protocol !== "https:") return null;
+  return url.href.length > MAX_IMAGE_URL_LENGTH ? null : url.href;
+}

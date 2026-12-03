@@ -23,6 +23,8 @@ import { GateTicket } from "../fetcher/host-gate";
 import { finishExtractedContent } from "../fetcher/page-content";
 import { MAX_SUMMARY_LENGTH, normalizeText } from "../fetcher/parse-feed";
 import { politeFetchPage } from "../fetcher/polite-fetch";
+import { youtubeVideoId } from "../fetcher/youtube";
+import { fetchYoutubeOembed } from "../fetcher/youtube-oembed";
 import { loggableError } from "../lib/log-error";
 import type { ArticlePage, Platform } from "../platform";
 import { FIXED_VALUES } from "../platform/config-values";
@@ -133,6 +135,9 @@ type ArticleFields = {
   timeKnown: boolean;
   /** 抜いてサニタイズした本文。抜けなければ null */
   html: string | null;
+  /** YouTube の oEmbed から採ったサムネイルと作者（決定の 10）。ほかの記事は null */
+  thumbnailUrl: string | null;
+  author: string | null;
 };
 
 /** 待ちの行を 1 件進める（決定の 5 の 1〜7） */
@@ -166,9 +171,14 @@ async function advance(platform: Platform, id: string): Promise<StepOutcome> {
   if (!started) return "done";
   const attempt: Attempt = { attempts, previousNextAttemptAt: row.nextAttemptAt };
 
-  // 7. 記事のページを取り、本文とタイトル・公開日時・要約を一度に読む
   const ticket = new GateTicket("background");
   const detail = { feedId: row.feedId, candidateId: row.id };
+  // 記事の URL が YouTube の動画なら、YouTube のページを取りにいかず、oEmbed で記事にする（決定の 10）。
+  // 動画の URL かどうかは、見つけたままの URL で見る
+  const videoId = youtubeVideoId(row.url);
+  if (videoId !== null) return advanceYoutube(platform, row, attempt, { videoId, ticket, detail });
+
+  // 7. 記事のページを取り、本文とタイトル・公開日時・要約を一度に読む
   let page: Awaited<ReturnType<typeof politeFetchPage>>;
   try {
     page = await politeFetchPage(platform, row.url, ticket);
@@ -217,6 +227,54 @@ async function advance(platform: Platform, id: string): Promise<StepOutcome> {
       publishedAt: pageDate ?? listedOrFound(row),
       timeKnown: pageDate !== null,
       html,
+      thumbnailUrl: null,
+      author: null,
+    },
+    attempt,
+  );
+}
+
+/**
+ * 記事の URL が YouTube の動画の行を、oEmbed で記事にする（決定の 10）。タイトルは一覧の見出し、なければ oEmbed の
+ * title。公開日時は一覧の日付、なければ見つけた時刻（印は付けない）。要約は null、サムネイルと作者は oEmbed から。
+ * 見出しがあれば、oEmbed が取れなくてもサムネイルと作者なしで記事にする。見出しがなければ、取れなかったことを
+ * 4 の分け方で扱い、一時的なものはやり直し、確かなもの（title がないときを含む）は諦める。全文は、抜けなかったと
+ * 記録する
+ */
+async function advanceYoutube(
+  platform: Platform,
+  row: PageArticleQueueRow,
+  attempt: Attempt,
+  input: { videoId: string; ticket: GateTicket; detail: Record<string, string> },
+): Promise<StepOutcome> {
+  const result = await fetchYoutubeOembed(platform, input.videoId, input.ticket);
+  const oembed = result.ok ? result.oembed : null;
+  if (!result.ok) {
+    console.warn("could not fetch the youtube oembed of a list page", {
+      ...input.detail,
+      code: result.code,
+      httpStatus: result.httpStatus,
+      attempts: attempt.attempts,
+      transient: result.transient,
+    });
+  }
+  const title = row.title ?? oembed?.title ?? null;
+  if (title === null) {
+    // 一時的な失敗は、次に試す時刻（先に送った）まで待つ。5 回目と、確かな失敗は諦める
+    if (!result.ok && result.transient && attempt.attempts < MAX_ATTEMPTS) return "done";
+    return giveUp(platform, row, attempt);
+  }
+  return insertArticle(
+    platform,
+    row,
+    {
+      title,
+      summary: null,
+      publishedAt: listedOrFound(row),
+      timeKnown: false,
+      html: null,
+      thumbnailUrl: oembed?.thumbnailUrl ?? null,
+      author: oembed?.authorName ?? null,
     },
     attempt,
   );
@@ -246,6 +304,8 @@ async function giveUp(
       publishedAt: listedOrFound(row),
       timeKnown: false,
       html: null,
+      thumbnailUrl: null,
+      author: null,
     },
     attempt,
   );
@@ -274,8 +334,8 @@ async function insertArticle(
       url: row.url,
       title: fields.title,
       summary: fields.summary,
-      author: null,
-      thumbnailUrl: null,
+      author: fields.author,
+      thumbnailUrl: fields.thumbnailUrl,
       publishedAt: fields.publishedAt,
       publishedTimeKnown: fields.timeKnown,
       ...(sitemap && { inCurrentFeed: false }),

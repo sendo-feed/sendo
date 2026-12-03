@@ -2338,3 +2338,248 @@ describe("一覧のページのフィードの取得の間隔（docs/decisions/p
     expect(paced.wait).toBe(paced.interval);
   });
 });
+
+/**
+ * www.youtube.com への順番（HostGate）は、前の取得が終わった時刻をプロセスのメモリに持つ。テストごとに戻る Date の
+ * 時計で、前のテストが進めた時刻を待たないよう、YouTube のテストの間は時計を戻さない
+ */
+let youtubeClock = Date.now();
+
+describe("YouTube の動画の記事（docs/decisions/page-feeds.md の 10、content.md の 23）", () => {
+  beforeEach(() => {
+    vi.setSystemTime(Math.max(Date.now(), youtubeClock));
+  });
+  afterEach(() => {
+    youtubeClock = Date.now() + 2 * SECOND;
+  });
+
+  const VIDEO = "xm6jNMSFT7g";
+  const WATCH = `https://www.youtube.com/watch?v=${VIDEO}`;
+  const oembedUrl = (videoId: string) =>
+    `https://www.youtube.com/oembed?format=json&url=${encodeURIComponent(`https://www.youtube.com/watch?v=${videoId}`)}`;
+  const oembed = (videoId: string) => ({
+    title: `動画の <b>タイトル</b> ${videoId}`,
+    author_name: "チャンネルの名前",
+    thumbnail_url: `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`,
+    type: "video",
+  });
+
+  /** 記事の行の、サムネイル・作者・要約 */
+  async function articleMedia(feedId: string, url: string) {
+    return testDb
+      .prepare(
+        "SELECT id, title, summary, author, thumbnail_url, published_at, published_time_known FROM articles WHERE feed_id = ? AND url = ?",
+      )
+      .bind(feedId, url)
+      .first<{
+        id: string;
+        title: string;
+        summary: string | null;
+        author: string | null;
+        thumbnail_url: string | null;
+        published_at: number;
+        published_time_known: number;
+      }>();
+  }
+
+  /** www.youtube.com へ取りにいった URL */
+  const youtubeFetches = (world: World) =>
+    world.fetched
+      .map((call) => call.url)
+      .filter((url) => new URL(url).hostname === "www.youtube.com");
+
+  it("一覧のカードの YouTube の動画は、YouTube のページを取らずに oEmbed で記事にする。タイトルは一覧の見出し、サムネイルは中継の URL、作者はチャンネル名、要約は null、全文は抜けなかったと記録する", async () => {
+    const world = createWorld();
+    world.pages.set(oembedUrl(VIDEO), () => Response.json(oembed(VIDEO)));
+    world.list.cards = [{ url: WATCH, title: "一覧の見出し", date: "2026-11-20" }];
+    const user = await createUser();
+    const feedId = await subscribed(world, user.token);
+
+    await world.drain();
+
+    const article = await articleMedia(feedId, WATCH);
+    expect(article).toMatchObject({
+      title: "一覧の見出し",
+      summary: null,
+      author: "チャンネルの名前",
+      thumbnail_url: `https://i.ytimg.com/vi/${VIDEO}/hqdefault.jpg`,
+      published_at: Date.parse("2026-11-20T00:00:00Z"),
+      published_time_known: 0,
+    });
+    expect(await pageContentStatus(article?.id ?? "")).toBe("failed");
+    expect(world.ran).not.toContain("extract-page");
+    // YouTube のページと robots.txt は取りにいかず、oEmbed だけを 1 回取る
+    expect(youtubeFetches(world)).toEqual([oembedUrl(VIDEO)]);
+    expect(await queueRows(feedId)).toEqual([]);
+    const res = await requestApp(world.platform, "/api/v1/articles?limit=100", {
+      token: user.token,
+    });
+    const { items } = (await res.json()) as {
+      items: { url: string; thumbnailUrl: string | null; author: string | null }[];
+    };
+    const item = items.find((entry) => entry.url === WATCH);
+    expect(item?.thumbnailUrl).toMatch(/^\/api\/v1\/images\?url=/);
+    expect(
+      new URL(item?.thumbnailUrl ?? "", "https://reader.example").searchParams.get("url"),
+    ).toBe(`https://i.ytimg.com/vi/${VIDEO}/hqdefault.jpg`);
+  });
+
+  it("一覧の見出しがなければ oEmbed の title（タグを除く）を使い、公開日時は見つけた時刻にする", async () => {
+    const world = createWorld();
+    world.list.cards = [{ url: world.article(), title: "記事" }];
+    const user = await createUser();
+    const feedId = await subscribed(world, user.token);
+    await dropJobs();
+    const shorts = `https://youtu.be/${VIDEO}`;
+    world.pages.set(oembedUrl(VIDEO), () => Response.json(oembed(VIDEO)));
+    await addCandidates(world, feedId, [{ url: shorts }]);
+
+    await runPageArticles(world, feedId);
+
+    expect(await articleMedia(feedId, shorts)).toMatchObject({
+      title: `動画の タイトル ${VIDEO}`,
+      author: "チャンネルの名前",
+      thumbnail_url: `https://i.ytimg.com/vi/${VIDEO}/hqdefault.jpg`,
+      published_at: world.now().getTime(),
+      published_time_known: 0,
+    });
+    expect(world.fetchCount(shorts)).toBe(0);
+  });
+
+  it("一覧の見出しがあれば、oEmbed が取れなくてもサムネイルと作者なしで記事にし、やり直さない", async () => {
+    const world = createWorld();
+    world.pages.set(oembedUrl(VIDEO), () => new Response("busy", { status: 503 }));
+    world.list.cards = [{ url: WATCH, title: "一覧の見出し" }];
+    const user = await createUser();
+    const feedId = await subscribed(world, user.token);
+
+    await world.drain();
+
+    expect(await articleMedia(feedId, WATCH)).toMatchObject({
+      title: "一覧の見出し",
+      author: null,
+      thumbnail_url: null,
+      summary: null,
+    });
+    expect(await queueRows(feedId)).toEqual([]);
+    expect(youtubeFetches(world)).toEqual([oembedUrl(VIDEO)]);
+  });
+
+  it.each<[string, () => Response | Promise<Response>]>([
+    ["503", () => new Response("busy", { status: 503 })],
+    ["429", () => new Response("slow down", { status: 429 })],
+    [
+      "つながらない",
+      () => {
+        throw new TypeError("fetch failed");
+      },
+    ],
+  ])("見出しがなく oEmbed が %s なら、10 分あとにやり直し、取れたら記事にする", async (_, fail) => {
+    const world = createWorld();
+    world.list.cards = [{ url: world.article(), title: "記事" }];
+    const user = await createUser();
+    const feedId = await subscribed(world, user.token);
+    await dropJobs();
+    let failing = true;
+    world.pages.set(oembedUrl(VIDEO), () => (failing ? fail() : Response.json(oembed(VIDEO))));
+    await addCandidates(world, feedId, [{ url: WATCH }]);
+    const t0 = world.now().getTime();
+
+    await runPageArticles(world, feedId);
+    expect(await articleMedia(feedId, WATCH)).toBeNull();
+    expect(await queueRows(feedId)).toMatchObject([
+      { attempts: 1, next_attempt_at: t0 + 10 * MINUTE, given_up_at: null },
+    ]);
+
+    failing = false;
+    world.advance(10 * MINUTE);
+    await runPageArticles(world, feedId);
+    expect(await articleMedia(feedId, WATCH)).toMatchObject({
+      title: `動画の タイトル ${VIDEO}`,
+      thumbnail_url: `https://i.ytimg.com/vi/${VIDEO}/hqdefault.jpg`,
+    });
+    expect(await queueRows(feedId)).toEqual([]);
+  });
+
+  it("見出しがなく oEmbed の時間切れが 5 回続いたら諦め、記事にしない", async () => {
+    const world = createWorld();
+    world.list.cards = [{ url: world.article(), title: "記事" }];
+    const user = await createUser();
+    const feedId = await subscribed(world, user.token);
+    await dropJobs();
+    world.pages.set(oembedUrl(VIDEO), () => {
+      throw new DOMException("timed out", "TimeoutError");
+    });
+    // 時間切れは fetchPage の中で中断の合図を見て決める。ここでは中断の合図を立ててから投げる
+    const timeout = AbortSignal.timeout.bind(AbortSignal);
+    vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) =>
+      ms === 10 * SECOND
+        ? AbortSignal.abort(new DOMException("timed out", "TimeoutError"))
+        : timeout(ms),
+    );
+    await addCandidates(world, feedId, [{ url: WATCH }]);
+    const waits = [10 * MINUTE, HOUR, 6 * HOUR, DAY];
+
+    await runPageArticles(world, feedId);
+    for (const wait of waits) {
+      expect(await queueRows(feedId)).toMatchObject([{ given_up_at: null }]);
+      world.advance(wait);
+      await runPageArticles(world, feedId);
+    }
+
+    expect(youtubeFetches(world)).toHaveLength(5);
+    expect(await articleMedia(feedId, WATCH)).toBeNull();
+    expect(await queueRows(feedId)).toMatchObject([
+      { attempts: 5, given_up_at: world.now().getTime() },
+    ]);
+  });
+
+  it.each<[string, () => Response]>([
+    ["404", () => new Response("not found", { status: 404 })],
+    ["401", () => new Response("unauthorized", { status: 401 })],
+    ["JSON でない", () => html("<p>not json</p>")],
+    ["大きすぎる", () => Response.json({ title: "a".repeat(64 * 1024) })],
+    [
+      "リダイレクトが多すぎる",
+      () =>
+        new Response(null, {
+          status: 302,
+          headers: { location: oembedUrl(VIDEO) },
+        }),
+    ],
+    ["title がない", () => Response.json({ ...oembed(VIDEO), title: undefined })],
+    ["title が空", () => Response.json({ ...oembed(VIDEO), title: "  <b></b> " })],
+  ])("見出しがなく oEmbed が %s なら、やり直さずに諦め、記事にしない", async (_, respond) => {
+    const world = createWorld();
+    world.list.cards = [{ url: world.article(), title: "記事" }];
+    const user = await createUser();
+    const feedId = await subscribed(world, user.token);
+    await dropJobs();
+    world.pages.set(oembedUrl(VIDEO), respond);
+    await addCandidates(world, feedId, [{ url: WATCH }]);
+
+    await runPageArticles(world, feedId);
+
+    expect(await articleMedia(feedId, WATCH)).toBeNull();
+    expect(await queueRows(feedId)).toMatchObject([
+      { attempts: 1, given_up_at: world.now().getTime() },
+    ]);
+  });
+
+  it("http の URL や再生リストは動画として扱わず、ふつうの記事のページとして取りにいく", async () => {
+    const world = createWorld();
+    world.list.cards = [{ url: world.article(), title: "記事" }];
+    const user = await createUser();
+    const feedId = await subscribed(world, user.token);
+    await dropJobs();
+    const playlist = "https://www.youtube.com/playlist?list=PLxxxxxxxxxxxxxxxx";
+    world.pages.set(playlist, () => html(articleHtml({ title: "再生リスト" })));
+    await addCandidates(world, feedId, [{ url: playlist, title: "再生リスト" }]);
+
+    await runPageArticles(world, feedId);
+
+    expect(world.fetchCount(playlist)).toBe(1);
+    expect(youtubeFetches(world)).not.toContain(oembedUrl(VIDEO));
+    expect(await articleMedia(feedId, playlist)).toMatchObject({ thumbnail_url: null });
+  });
+});
