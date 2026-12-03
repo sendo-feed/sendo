@@ -4,6 +4,7 @@
  * 対象の名前は言葉にしない。値と、フィードの名前のような外から来た文字は入れない。指標を足すときは、同じ PR で
  * ここにも言葉を足す（test/user-health/health-words.test.ts が足し忘れを見つける）
  */
+import { FIXED_VALUES } from "../platform/config-values";
 
 /** 影響を持つ悪い状態 */
 type BadState = "critical" | "warning";
@@ -30,6 +31,12 @@ const WORDS: Record<string, UserHealthWords> = {
   "subscription-quiet": {
     happening: "フィードに新しい記事が長く出ていません",
     impact: same("配信が止まったか、移転したおそれがあります。"),
+  },
+  "bell-limited": {
+    happening: "ベルの通知の一部を、上限のため送っていません",
+    impact: same(
+      `通知は 1 時間に ${FIXED_VALUES.bellHourlyLimitCount.value} 通までで、アカウントのすべてのベルを合わせて数えます。送らなかった記事も受信箱に未読で入っています。`,
+    ),
   },
 };
 

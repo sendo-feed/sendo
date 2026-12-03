@@ -1,5 +1,5 @@
 import { type SQL, sql } from "drizzle-orm";
-import type { HealthSubscription } from "../user-health/health";
+import type { HealthBell, HealthSubscription } from "../user-health/health";
 import type { Database } from ".";
 
 /**
@@ -53,6 +53,62 @@ export function healthSubscriptionsQuery(input: {
         where w.id = s.workspace_id and w.user_id = ${userId} and w.deleted_at is null
           and w.id in (select value from json_each(${ids}))
       ))
+  `;
+}
+
+/**
+ * bell-limited の材料（docs/decisions/user-health.md の 4、7、8）。本人の有効なベルと、ベルごとに、行を作った時刻が
+ * since より後の、上限のため送らなかった通知の行（limited。通知の記事の行と通知のまとめの行）の数を、主の接続で
+ * 1 つの文で読む。通知の行は (user_id, created_at) の索引で本人の直近の分だけを引く
+ *
+ * workspaceIds を渡すと、通知の記事の行は、その記事のフィードについての本人の有効な購読が、渡したどれかの
+ * ワークスペース（本人の有効なもの）に属するものだけを数える。通知のまとめの行は、同じ窓の bundled の通知の記事の
+ * 行の記事のうち 1 件でも当たれば数え、bundled の行が片付けで先に消えて見つからなければ数えない。未割り当ての
+ * 購読と、もう購読していないフィードの記事は入らない。省けば絞らない
+ */
+export async function readHealthBells(
+  db: Database,
+  input: { userId: string; since: Date; workspaceIds?: readonly string[] | undefined },
+): Promise<HealthBell[]> {
+  const rows = await db.all<{ bell_id: string; limited_count: number }>(healthBellsQuery(input));
+  return rows.map((row) => ({ bellId: row.bell_id, limitedCount: row.limited_count }));
+}
+
+/** readHealthBells の文（テストで索引の使い方を確かめるため、文だけを分ける） */
+export function healthBellsQuery(input: {
+  userId: string;
+  since: Date;
+  workspaceIds?: readonly string[] | undefined;
+}): SQL {
+  const { userId, workspaceIds } = input;
+  const filtered = workspaceIds !== undefined;
+  const ids = JSON.stringify(workspaceIds ?? []);
+  /** 記事が、渡したワークスペースに属する本人の有効な購読のフィードのものか */
+  const inWorkspaces = (articleId: SQL) => sql`exists (
+    select 1 from articles a
+    join subscriptions s on s.user_id = ${userId} and s.feed_id = a.feed_id and s.deleted_at is null
+    join workspaces w on w.id = s.workspace_id and w.user_id = ${userId} and w.deleted_at is null
+    where a.id = ${articleId} and w.id in (select value from json_each(${ids}))
+  )`;
+  return sql`
+    select b.id as bell_id, coalesce(c.limited_count, 0) as limited_count
+    from bells b
+    left join (
+      select n.bell_id, count(*) as limited_count
+      from bell_notifications n
+      where n.user_id = ${userId} and n.created_at > ${input.since.getTime()}
+        and n.state = 'limited'
+        and (${filtered ? 1 : 0} = 0
+          or (n.article_id is not null and ${inWorkspaces(sql`n.article_id`)})
+          or (n.article_id is null and exists (
+            select 1 from bell_notifications bundled
+            where bundled.bell_id = n.bell_id and bundled.window_start = n.window_start
+              and bundled.user_id = n.user_id and bundled.state = 'bundled'
+              and ${inWorkspaces(sql`bundled.article_id`)}
+          )))
+      group by n.bell_id
+    ) c on c.bell_id = b.id
+    where b.user_id = ${userId} and b.deleted_at is null
   `;
 }
 

@@ -1,5 +1,5 @@
 /**
- * 利用者の健全性の指標（docs/decisions/user-health.md の 1〜3）。その利用者の購読から、対象ごとの状態と値を決める。
+ * 利用者の健全性の指標（docs/decisions/user-health.md の 1〜4）。その利用者の購読とベルから、対象ごとの状態と値を決める。
  * 形は管理者の指標（src/system-status/health.ts）の判定の 1 件と同じにし、まとめ方も同じもの
  * （summarizeJudgements）を使う。指標を足すときは、USER_HEALTH_METRICS に足し、同じ PR で言葉
  * （health-words.ts。決定の 9）も足す。状態は切り捨てる前の長さで比べ、値だけを分の切り捨ての整数にする
@@ -14,6 +14,12 @@ const DAY_MS = 24 * HOUR_MS;
 /** 受信箱に記事が 1 件もない購読を、購読を作ってから注意にするまで（決定の 3） */
 const QUIET_EMPTY_MS = FIXED_VALUES.subscriptionQuietEmptyDays.value * DAY_MS;
 
+/**
+ * 上限のため送らなかった通知を数える長さ（決定の 4）。通知の行を残す長さ（docs/decisions/notifications.md の 10）で
+ * 決まる。行を作った時刻 > 判定した時刻 − この長さ の行を数える
+ */
+export const BELL_LIMITED_PERIOD_MS = FIXED_VALUES.bellNotificationRetentionDays.value * DAY_MS;
+
 /** 判定の材料にする、本人の有効な購読 1 つ */
 export interface HealthSubscription {
   feedId: string;
@@ -27,11 +33,22 @@ export interface HealthSubscription {
   lastPublishedAt: Date | null;
 }
 
+/** 判定の材料にする、本人の有効なベル 1 つ */
+export interface HealthBell {
+  bellId: string;
+  /**
+   * 直近 BELL_LIMITED_PERIOD_MS に、上限のため送らなかった通知（状態が limited の通知の記事の行と通知のまとめの行）
+   * の数。ワークスペースで絞ったときは、絞った後の数
+   */
+  limitedCount: number;
+}
+
 /** 判定の材料 */
 export interface UserHealthInput {
   /** 判定した時刻（その求めで読み始めた時刻。決定の 6） */
   at: Date;
   subscriptions: readonly HealthSubscription[];
+  bells: readonly HealthBell[];
   configValues: Pick<ConfigValues, "subscriptionFailingWarningHours" | "subscriptionQuietDays">;
 }
 
@@ -114,8 +131,26 @@ export const subscriptionQuietMetric: UserHealthMetric = {
   },
 };
 
+/**
+ * bell-limited（決定の 4）。本人の有効なベルが対象。直近 24 時間に上限のため送らなかった通知が 1 件以上あれば
+ * warning、なければ ok。値は送らなかった通知の数（通知のまとめの行は 1 通）
+ */
+export const bellLimitedMetric: UserHealthMetric = {
+  name: "bell-limited",
+  judge({ bells }) {
+    return bells.map((bell) => ({
+      metric: "bell-limited",
+      target: bell.bellId,
+      state: bell.limitedCount > 0 ? "warning" : "ok",
+      value: bell.limitedCount,
+      unit: "notifications",
+    }));
+  },
+};
+
 /** 利用者の指標の一覧。この順に返す（決定の 1） */
 export const USER_HEALTH_METRICS: readonly UserHealthMetric[] = [
   subscriptionFetchFailureMetric,
   subscriptionQuietMetric,
+  bellLimitedMetric,
 ];

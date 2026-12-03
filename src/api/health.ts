@@ -1,9 +1,9 @@
 import { createRoute, OpenAPIHono, z } from "@hono/zod-openapi";
 import { resolveWorkspaceIds } from "../db/activity-summary";
-import { readHealthSubscriptions, readMatchedWorkspaces } from "../db/user-health";
+import { readHealthBells, readHealthSubscriptions, readMatchedWorkspaces } from "../db/user-health";
 import type { Platform } from "../platform";
 import { summarizeJudgements } from "../system-status/current-health";
-import { USER_HEALTH_METRICS } from "../user-health/health";
+import { BELL_LIMITED_PERIOD_MS, USER_HEALTH_METRICS } from "../user-health/health";
 import { describeUserHealth } from "../user-health/health-words";
 import type { AuthVariables } from "./auth";
 import { defaultHook } from "./hook";
@@ -20,7 +20,7 @@ const valueFields = {
   }),
   unit: z.string().nullable().openapi({
     description:
-      "値の単位（英語の固定の名前。今は minutes）。値がなければ null。単位は今後増えうるので、知らない値も文字のまま扱う",
+      "値の単位（英語の固定の名前。今は minutes と notifications）。値がなければ null。単位は今後増えうるので、知らない値も文字のまま扱う",
   }),
 };
 
@@ -36,7 +36,7 @@ const UserHealthMetricSchema = z
   .object({
     metric: z.string().openapi({
       description:
-        "指標の名前（英語の固定の名前。subscription-fetch-failure、subscription-quiet など）。指標は今後増えるので、知らない値も文字のまま扱う",
+        "指標の名前（英語の固定の名前。subscription-fetch-failure、subscription-quiet、bell-limited など）。指標は今後増えるので、知らない値も文字のまま扱う",
     }),
     state: z.string().openapi({
       description: `指標としてまとめた今の状態。${stateDescription}。状態の決まった対象のうちいちばん悪いもので、状態の決まった対象がなく unknown の対象だけなら unknown。対象が 1 つもなければ ok`,
@@ -55,7 +55,7 @@ const UserHealthMetricSchema = z
           .object({
             target: z.string().openapi({
               description:
-                "指標の中の対象の名前。購読の指標では、その購読のフィード ID。知らない形の値も文字のまま扱う",
+                "指標の中の対象の名前。購読の指標では、その購読のフィード ID、ベルの指標では、ベルの ID。知らない形の値も文字のまま扱う",
             }),
             state: z.string().openapi({ description: stateDescription }),
             ...valueFields,
@@ -74,7 +74,7 @@ export const UserHealthSchema = z
   .object({
     health: z.array(UserHealthMetricSchema).openapi({
       description:
-        "すべての指標の今の判定（ok と unknown を含む）。subscription-fetch-failure、subscription-quiet の順。全体の結論は返さない",
+        "すべての指標の今の判定（ok と unknown を含む）。subscription-fetch-failure、subscription-quiet、bell-limited の順。全体の結論は返さない",
     }),
     workspaces: z
       .array(z.object({ id: z.string(), name: z.string() }))
@@ -91,7 +91,7 @@ const route = createRoute({
   path: "/health",
   summary: "利用者が自分で対処すべき問題の今の判定",
   description:
-    "本人の購読から、利用者の健全性の指標（docs/decisions/user-health.md）を求めのたびに判定して返す。workspaceIds を渡すと、今の有効な購読がそのワークスペースに属するものだけを数える。この API のない古い sendo は 404 を返す",
+    "本人の購読とベルから、利用者の健全性の指標（docs/decisions/user-health.md）を求めのたびに判定して返す。workspaceIds を渡すと、今の有効な購読がそのワークスペースに属するものだけを数える（bell-limited は、送らなかった通知の記事のフィードについての購読の所属で絞る）。この API のない古い sendo は 404 を返す",
   request: {
     query: z.object({
       workspaceIds: z.string().optional().openapi({
@@ -112,7 +112,7 @@ const route = createRoute({
   },
 });
 
-/** 利用者の健全性の指標（docs/decisions/user-health.md の 6〜8） */
+/** 利用者の健全性の指標（docs/decisions/user-health.md の 4、6〜8） */
 export function healthApi(platform: Platform) {
   return new OpenAPIHono<{ Variables: AuthVariables }>({ defaultHook }).openapi(
     route,
@@ -132,11 +132,16 @@ export function healthApi(platform: Platform) {
       // 判定した時刻は、読み始めた時刻（決定の 6）
       const at = platform.now();
       const subscriptions = await readHealthSubscriptions(platform.db, { userId, workspaceIds });
+      const bells = await readHealthBells(platform.db, {
+        userId,
+        since: new Date(at.getTime() - BELL_LIMITED_PERIOD_MS),
+        workspaceIds,
+      });
       const workspaces =
         workspaceIds === undefined
           ? null
           : await readMatchedWorkspaces(platform.db, { userId, workspaceIds });
-      const input = { at, subscriptions, configValues: platform.configValues };
+      const input = { at, subscriptions, bells, configValues: platform.configValues };
       const health = USER_HEALTH_METRICS.map((metric) => {
         const summary = summarizeJudgements(
           metric.name,
