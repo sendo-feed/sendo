@@ -649,6 +649,365 @@ describe("基準を作る（docs/decisions/page-feed-sitemaps.md の 6）", () =
   });
 });
 
+/** 2026-11-01T00:00:00Z */
+const BASE_LASTMOD = Date.UTC(2026, 10, 1);
+
+/** list の URL に、文書の順に 1 分ずつ新しくなる lastmod を付ける（いちばん新しいのは最後） */
+const datedEntries = (list: readonly string[], base = BASE_LASTMOD): Entry[] =>
+  list.map((url, i) => ({ url, lastmod: base + i * MINUTE }));
+
+/** 新しい順に並べた URL（datedEntries の順を逆にしたもの） */
+const newestFirst = (list: readonly string[]) => [...list].reverse();
+
+/** そのユーザーの通知の行の数 */
+async function bellNotificationCount(userId: string) {
+  return (
+    (await testDb
+      .prepare("SELECT count(*) AS n FROM bell_notifications WHERE user_id = ?")
+      .bind(userId)
+      .first<number>("n")) ?? 0
+  );
+}
+
+describe("基準を作る回に lastmod の新しい記事を取り込む（docs/decisions/page-feed-sitemaps.md の 6、10）", () => {
+  it("全 URL に lastmod がある 30 件のサイトマップを購読した最初の取得では、新しい 20 件を待ちの行に入れて記事にし、残り 10 件は見た記録だけにして基準の印を書く。ベルの言葉に当たっても通知は作らない", async () => {
+    const world = createWorld({ push: true });
+    const inside = urls(world.origin, "/inside/", 30);
+    for (const url of inside) world.article(url, articleHtml("Rust の記事"));
+    world.urlset("/sitemap.xml", datedEntries(inside));
+    const user = await createUser();
+    const feedId = await subscribed(world, user.token);
+    const endpoint = await ringOn(world, user.token, user.id, feedId, "Rust");
+    let queued: QueueRow[] = [];
+    world.before(/delete from page_article_queue where id/, async () => {
+      queued = await queueRows(feedId);
+    });
+
+    await fetchAndDrain(world, feedId);
+
+    const newest = newestFirst(inside).slice(0, 20);
+    // 一覧のタイトルと日付は書かず、前回の成功時刻を空にしてベルで判定しない
+    expect(queued.map((row) => row.url)).toEqual(newest);
+    expect(queued.map((row) => [row.title, row.listed_at, row.previous_success_at])).toEqual(
+      newest.map(() => [null, null, null]),
+    );
+    expect((await articleRows(feedId)).map((row) => row.url).sort()).toEqual([...newest].sort());
+    expect(await queueRows(feedId)).toEqual([]);
+    expect(await seenGuids(feedId)).toEqual(guidsOf(inside));
+    const row = await feedRow(feedId);
+    expect(row.sitemap_baseline_at).toBe(row.last_successful_fetch_at);
+    expect(row.sitemap_baseline_at).not.toBeNull();
+    expect(world.service.delivered(endpoint)).toHaveLength(0);
+    expect(await bellNotificationCount(user.id)).toBe(0);
+    const inbox = await requestApp(world.platform, "/api/v1/articles?limit=50", {
+      token: user.token,
+    });
+    expect(((await inbox.json()) as { items: unknown[] }).items).toHaveLength(20);
+  });
+
+  it("次の回（基準あり）は今と同じく、新しく載った URL だけを入れ、ベルで判定する", async () => {
+    const world = createWorld({ push: true });
+    const inside = urls(world.origin, "/inside/", 3);
+    for (const url of inside) world.article(url, articleHtml("Rust の古い記事"));
+    world.urlset("/sitemap.xml", datedEntries(inside));
+    const user = await createUser();
+    const feedId = await subscribed(world, user.token);
+    const endpoint = await ringOn(world, user.token, user.id, feedId, "Rust");
+    await fetchAndDrain(world, feedId);
+    expect(await articleRows(feedId)).toHaveLength(3);
+    const baselineAt = (await feedRow(feedId)).last_successful_fetch_at;
+
+    const [fresh] = urls(world.origin, "/inside/", 1, 100);
+    if (fresh === undefined) throw new Error("no url");
+    world.article(fresh, articleHtml("Rust の新しい記事"));
+    world.urlset("/sitemap.xml", [
+      ...datedEntries(inside),
+      { url: fresh, lastmod: BASE_LASTMOD + DAY },
+    ]);
+    let queued: QueueRow[] = [];
+    world.before(/delete from page_article_queue where id/, async () => {
+      queued = await queueRows(feedId);
+    });
+    await fetchAndDrain(world, feedId);
+
+    expect(queued).toEqual([
+      expect.objectContaining({ url: fresh, previous_success_at: baselineAt }),
+    ]);
+    expect(await articleRows(feedId)).toHaveLength(4);
+    expect(world.service.delivered(endpoint)).toHaveLength(1);
+    expect(JSON.stringify(world.service.delivered(endpoint)[0]?.payload)).toContain(
+      "Rust の新しい記事",
+    );
+  });
+
+  it("同じ lastmod の URL が 20 件目をまたぐときは、サイトマップの順で先のものを取る", async () => {
+    const world = createWorld();
+    const inside = urls(world.origin, "/inside/", 22);
+    // 4 件（サイトを作った時刻とみなす 5 件に届かない）が同じ時刻で、ほかの 18 件より古い。サイトマップの
+    // 2・7・12・17 番目に置く
+    const tiedAt = new Set([1, 6, 11, 16]);
+    const list = inside.map((url, i) =>
+      tiedAt.has(i)
+        ? { url, lastmod: BASE_LASTMOD }
+        : { url, lastmod: BASE_LASTMOD + HOUR + i * MINUTE },
+    );
+    world.urlset("/sitemap.xml", list);
+    const user = await createUser();
+    const feedId = await subscribed(world, user.token);
+
+    await fetchOnce(world, feedId);
+
+    const fresh = newestFirst(inside.filter((_, i) => !tiedAt.has(i)));
+    expect((await queueRows(feedId)).map((row) => row.url)).toEqual([
+      ...fresh,
+      inside[1],
+      inside[6],
+    ]);
+    expect(await seenCount(feedId)).toBe(22);
+  });
+
+  it.each([20, 19])(
+    "境界：区切りに合う URL がちょうど %i 件なら、すべてを取り込む",
+    async (count) => {
+      const world = createWorld();
+      const inside = urls(world.origin, "/inside/", count);
+      world.urlset("/sitemap.xml", datedEntries(inside));
+      const user = await createUser();
+      const feedId = await subscribed(world, user.token);
+
+      await fetchOnce(world, feedId);
+
+      expect((await queueRows(feedId)).map((row) => row.url)).toEqual(newestFirst(inside));
+      expect(await seenCount(feedId)).toBe(count);
+      expect((await feedRow(feedId)).sitemap_baseline_at).not.toBeNull();
+    },
+  );
+
+  it("1 回に入れる数の上限が 20 件より小さければ、その数まで取り込む", async () => {
+    const world = createWorld();
+    world.platform.configValues = { ...world.platform.configValues, pageFeedNewPerFetchCount: 5 };
+    const inside = urls(world.origin, "/inside/", 30);
+    world.urlset("/sitemap.xml", datedEntries(inside));
+    const user = await createUser();
+    const feedId = await subscribed(world, user.token);
+
+    await fetchOnce(world, feedId);
+
+    expect((await queueRows(feedId)).map((row) => row.url)).toEqual(
+      newestFirst(inside).slice(0, 5),
+    );
+    expect(await seenCount(feedId)).toBe(30);
+  });
+
+  it("1 件でも lastmod がない（年と月だけの形も含む）URL があれば、待ちの行は入れず、見た記録だけにして基準の印を書く", async () => {
+    const world = createWorld();
+    const inside = urls(world.origin, "/inside/", 30);
+    const [last] = inside.slice(-1);
+    world.urlset("/sitemap.xml", [...datedEntries(inside.slice(0, -1)), { url: last ?? "" }]);
+    const user = await createUser();
+    const feedId = await subscribed(world, user.token);
+
+    await fetchOnce(world, feedId);
+
+    expect(await queueRows(feedId)).toEqual([]);
+    expect(await seenGuids(feedId)).toEqual(guidsOf(inside));
+    expect((await feedRow(feedId)).sitemap_baseline_at).not.toBeNull();
+
+    // 年と月だけの lastmod は、ないものとする
+    const other = createWorld();
+    const list = urls(other.origin, "/inside/", 3);
+    other.files.set("/sitemap.xml", () =>
+      xml(
+        `<?xml version="1.0"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${list
+          .map(
+            (url, i) =>
+              `<url><loc>${url}</loc><lastmod>${i === 0 ? "2026-11" : "2026-11-30"}</lastmod></url>`,
+          )
+          .join("")}</urlset>`,
+      ),
+    );
+    const otherUser = await createUser();
+    const otherFeed = await subscribed(other, otherUser.token);
+    await fetchOnce(other, otherFeed);
+    expect(await queueRows(otherFeed)).toEqual([]);
+    expect(await seenCount(otherFeed)).toBe(3);
+  });
+
+  it("同じ URL が何度か出たら、読める lastmod のうちいちばん新しいものを使い、時差のない時刻は UTC、ミリ秒まで比べる", async () => {
+    const world = createWorld();
+    const [a, b, c] = urls(world.origin, "/inside/", 3);
+    world.files.set("/sitemap.xml", () =>
+      xml(
+        `<?xml version="1.0"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+          <url><loc>${a}</loc><lastmod>2026-11-30T10:00:00.002Z</lastmod></url>
+          <url><loc>${b}</loc><lastmod>2026-11-30T10:00:00.001Z</lastmod></url>
+          <url><loc>${c}</loc><lastmod>2026-11-30T09:00:00+09:00</lastmod></url>
+          <url><loc>${c}</loc><lastmod>2026-11-30T10:00:00.0039</lastmod></url>
+          <url><loc>${b}</loc><lastmod>2026-11</lastmod></url>
+        </urlset>`,
+      ),
+    );
+    const user = await createUser();
+    const feedId = await subscribed(world, user.token);
+
+    await fetchOnce(world, feedId);
+
+    expect((await queueRows(feedId)).map((row) => row.url)).toEqual([c, a, b]);
+  });
+
+  it("同じ時刻の URL がちょうど 5 件ならその 5 件は入れず見た記録にだけ入れ、4 件なら 4 件とも候補に残す", async () => {
+    const world = createWorld();
+    const five = urls(world.origin, "/inside/", 5);
+    const four = urls(world.origin, "/inside/", 4, 100);
+    const others = urls(world.origin, "/inside/", 3, 200);
+    world.urlset("/sitemap.xml", [
+      ...five.map((url) => ({ url, lastmod: BASE_LASTMOD + DAY })),
+      ...four.map((url) => ({ url, lastmod: BASE_LASTMOD + HOUR })),
+      ...datedEntries(others),
+    ]);
+    const user = await createUser();
+    const feedId = await subscribed(world, user.token);
+
+    await fetchOnce(world, feedId);
+
+    expect((await queueRows(feedId)).map((row) => row.url)).toEqual([
+      ...four,
+      ...newestFirst(others),
+    ]);
+    expect(await seenGuids(feedId)).toEqual(guidsOf([...five, ...four, ...others]));
+    expect((await feedRow(feedId)).sitemap_baseline_at).not.toBeNull();
+  });
+
+  it("同じ時刻の URL の一部が区切りの外にある（中 2 件、外 3 件）ときも、区切りの中の 2 件は入れない", async () => {
+    const world = createWorld();
+    const inside = urls(world.origin, "/inside/", 2);
+    const outside = urls(world.origin, "/about/", 3);
+    const others = urls(world.origin, "/inside/", 3, 100);
+    world.urlset("/sitemap.xml", [
+      ...inside.map((url) => ({ url, lastmod: BASE_LASTMOD + DAY })),
+      ...outside.map((url) => ({ url, lastmod: BASE_LASTMOD + DAY })),
+      ...datedEntries(others),
+    ]);
+    const user = await createUser();
+    const feedId = await subscribed(world, user.token);
+
+    await fetchOnce(world, feedId);
+
+    expect((await queueRows(feedId)).map((row) => row.url)).toEqual(newestFirst(others));
+    expect(await seenGuids(feedId)).toEqual(guidsOf([...inside, ...others]));
+  });
+
+  it("同じ時刻の URL を除いた残りが 0 件なら、待ちの行は入れず、基準の印は付ける", async () => {
+    const world = createWorld();
+    const inside = urls(world.origin, "/inside/", 6);
+    world.urlset(
+      "/sitemap.xml",
+      inside.map((url) => ({ url, lastmod: BASE_LASTMOD })),
+    );
+    const user = await createUser();
+    const feedId = await subscribed(world, user.token);
+
+    await fetchOnce(world, feedId);
+
+    expect(await queueRows(feedId)).toEqual([]);
+    expect(await seenCount(feedId)).toBe(6);
+    expect((await feedRow(feedId)).sitemap_baseline_at).not.toBeNull();
+  });
+
+  it("待ちの行を入れたあと、基準の印を付ける前に落ちたら、やり直した回は同じ 20 件を二重に入れず、基準の印を付ける", async () => {
+    const world = createWorld();
+    const inside = urls(world.origin, "/inside/", 30);
+    world.urlset("/sitemap.xml", datedEntries(inside));
+    const user = await createUser();
+    const feedId = await subscribed(world, user.token);
+    // 待ちの行を入れ、記事か待ちの行があるものを見た記録に足したあと、残りを見た記録にする文の直前で落とす
+    world.before(/insert into sitemap_seen/, async () => {
+      world.before(/insert into sitemap_seen/, async () => {
+        throw new Error("落ちた");
+      });
+    });
+
+    await expect(fetchOnce(world, feedId)).rejects.toThrow();
+    expect(await queueRows(feedId)).toHaveLength(20);
+    expect((await feedRow(feedId)).sitemap_baseline_at).toBeNull();
+
+    await fetchOnce(world, feedId);
+
+    expect((await queueRows(feedId)).map((row) => row.url)).toEqual(
+      newestFirst(inside).slice(0, 20),
+    );
+    expect(await seenCount(feedId)).toBe(30);
+    expect((await feedRow(feedId)).sitemap_baseline_at).not.toBeNull();
+  });
+
+  it("保存容量が上限で入らない回は、待ちの行を入れず、基準の印も付けずに storage-full にする", async () => {
+    const world = createWorld();
+    const inside = urls(world.origin, "/inside/", 30);
+    world.urlset("/sitemap.xml", datedEntries(inside));
+    const user = await createUser();
+    const feedId = await subscribed(world, user.token);
+    // 取りにいく前の確かめ（使用量が上限に届いていない）は通るが、1 行は入らない
+    setStorageLimitBytes(world.platform, (await usedBytes()) + 100);
+    const before = await usedBytes();
+
+    await fetchOnce(world, feedId);
+
+    expect(await queueRows(feedId)).toEqual([]);
+    expect(await seenCount(feedId)).toBe(0);
+    expect(await usedBytes()).toBe(before);
+    expect((await feedRow(feedId)).sitemap_baseline_at).toBeNull();
+
+    world.platform.configValues = {
+      ...world.platform.configValues,
+      storageLimitMib: defaultConfigValues().storageLimitMib,
+    };
+    await fetchOnce(world, feedId);
+
+    expect(await queueRows(feedId)).toHaveLength(20);
+    expect(await seenCount(feedId)).toBe(30);
+    expect((await feedRow(feedId)).sitemap_baseline_at).not.toBeNull();
+  });
+
+  it("誰も購読しなくなって 30 日の片付けのあとで購読し直すと、記事がすでにある URL は見た記録にだけ足し、記事のない URL だけを入れる", async () => {
+    const world = createWorld();
+    const inside = urls(world.origin, "/inside/", 25);
+    for (const url of inside) world.article(url, articleHtml("記事"));
+    world.urlset("/sitemap.xml", datedEntries(inside));
+    const user = await createUser();
+    const feedId = await subscribed(world, user.token);
+    await fetchAndDrain(world, feedId);
+    const imported = newestFirst(inside).slice(0, 20);
+    expect((await articleRows(feedId)).map((row) => row.url).sort()).toEqual([...imported].sort());
+    await unsubscribed(world, user.token, feedId);
+    world.advance(30 * DAY);
+    await cleanUp(world);
+    expect(await seenCount(feedId)).toBe(0);
+    const kept = (await articleRows(feedId)).map((row) => row.url);
+    // 見た記録の片付けは記事を消さない
+    expect(kept).toHaveLength(20);
+
+    // 購読がない間に新しい記事が 2 件載った
+    const fresh = urls(world.origin, "/inside/", 2, 100);
+    for (const url of fresh) world.article(url, articleHtml("新しい記事"));
+    world.urlset("/sitemap.xml", [
+      ...datedEntries(inside),
+      ...datedEntries(fresh, BASE_LASTMOD + DAY),
+    ]);
+    expect(await subscribed(world, user.token)).toBe(feedId);
+    let queued: string[] = [];
+    world.before(/delete from page_article_queue where id/, async () => {
+      queued = (await queueRows(feedId)).map((row) => row.url);
+    });
+    await fetchAndDrain(world, feedId);
+
+    // 選ぶ 20 件は新しい 2 件と、前に取り込んだうちの新しい 18 件。記事が残っている URL は入れない
+    const picked = [...newestFirst(fresh), ...imported.slice(0, 18)];
+    expect(queued).toEqual(picked.filter((url) => !kept.includes(url)));
+    expect(await seenGuids(feedId)).toEqual(guidsOf([...inside, ...fresh]));
+    expect((await feedRow(feedId)).sitemap_baseline_at).not.toBeNull();
+  });
+});
+
 describe("新しい URL を取り込む（docs/decisions/page-feed-sitemaps.md の 5、10〜12）", () => {
   it("次の取得で新しく載った URL だけを待ちの行にし、記事のページの仕事が記事のページのタイトルで記事にする。記事には「フィードに載っている」印を付けず、ベルで判定する", async () => {
     const world = createWorld({ push: true });

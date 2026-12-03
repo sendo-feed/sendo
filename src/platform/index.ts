@@ -153,8 +153,8 @@ export interface SitemapEntry {
   /** ページの URL（絶対の URL。フラグメントを除く。正規化していない） */
   url: string;
   /**
-   * `<lastmod>`（UNIX 時刻のミリ秒）。日付と時刻と時差がそろうときだけその時刻にし、日付だけ（時差のない時刻を
-   * 含む）ならその日の 0 時（UTC）。読めなければ null
+   * `<lastmod>`（UNIX 時刻のミリ秒。ミリ秒より細かい部分は切り捨てる）。日付だけならその日の 0 時（UTC）、時差の
+   * ない時刻は UTC とみなす。年だけ・年と月だけのものと読めないものは null（docs/decisions/page-feed-sitemaps.md の 6）
    */
   lastmod: number | null;
 }

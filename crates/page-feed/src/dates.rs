@@ -6,17 +6,27 @@
 /// `<time datetime>` の値か、カードの中の文字から日付を読む
 pub fn parse_card_date(text: &str) -> Option<i64> {
     let text = text.trim();
-    iso(text).or_else(|| find_in_text(text))
+    iso(text, Precision::Card).or_else(|| find_in_text(text))
 }
 
-/// ISO 8601 の日付か日時だけを読む（サイトマップの `<lastmod>`。docs/decisions/page-feed-sitemaps.md の 14）。
-/// 時差のない時刻はカードと同じく日付だけとして扱い、年だけ・年と月だけの形は読まない
-pub(crate) fn parse_iso(text: &str) -> Option<i64> {
-    iso(text.trim())
+/// サイトマップの `<lastmod>` を読む（docs/decisions/page-feed-sitemaps.md の 6、14）。W3C Datetime の形で、
+/// 日付（年月日）まで以上あるものだけを読み、年だけ・年と月だけの形は読まない。日付だけのものは UTC の 0 時、
+/// 時刻があって時差のないものは UTC の時刻とみなす。ミリ秒より細かい部分は切り捨てる
+pub(crate) fn parse_lastmod(text: &str) -> Option<i64> {
+    iso(text.trim(), Precision::Lastmod)
+}
+
+/// ISO 8601 の日時の読み方
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Precision {
+    /// カードの日付：時差のない時刻は日付だけとして扱い、秒より細かい部分は捨てる
+    Card,
+    /// サイトマップの `<lastmod>`：時差のない時刻は UTC とみなし、ミリ秒まで読む
+    Lastmod,
 }
 
 /// ISO 8601 の日付（`2026-11-30`）か日時（`2026-11-30T09:00:00+09:00`）。文字列の全体が日付のときだけ読む
-fn iso(text: &str) -> Option<i64> {
+fn iso(text: &str, precision: Precision) -> Option<i64> {
     let bytes = text.as_bytes();
     let mut position = 0;
     let year = digits(bytes, &mut position, 4)?;
@@ -36,22 +46,38 @@ fn iso(text: &str) -> Option<i64> {
     expect(bytes, &mut position, b':')?;
     let minute = digits(bytes, &mut position, 2)?;
     let mut second = 0;
+    let mut millis = 0;
     if bytes.get(position) == Some(&b':') {
         position += 1;
         second = digits(bytes, &mut position, 2)?;
         if matches!(bytes.get(position), Some(b'.' | b',')) {
             position += 1;
+            let start = position;
             while bytes.get(position).is_some_and(u8::is_ascii_digit) {
+                // ミリ秒より細かい桁は切り捨てる
+                if position - start < 3 {
+                    millis = millis * 10 + i64::from(bytes[position] - b'0');
+                }
                 position += 1;
             }
+            if position == start && precision == Precision::Lastmod {
+                return None;
+            }
+            for _ in (position - start)..3 {
+                millis *= 10;
+            }
         }
+    }
+    if precision == Precision::Card {
+        millis = 0;
     }
     if hour > 23 || minute > 59 || second > 59 {
         return None;
     }
     let offset_minutes = match bytes.get(position) {
-        // 時差がなければ、日付だけとして扱う
-        None => return Some(date),
+        // 時差がなければ、カードは日付だけとして扱い、サイトマップは UTC とみなす
+        None if precision == Precision::Card => return Some(date),
+        None => 0,
         Some(b'Z' | b'z') => {
             position += 1;
             0
@@ -75,7 +101,7 @@ fn iso(text: &str) -> Option<i64> {
     if position != bytes.len() {
         return None;
     }
-    Some(date + (hour * 3_600 + minute * 60 + second - offset_minutes * 60) * 1_000)
+    Some(date + (hour * 3_600 + minute * 60 + second - offset_minutes * 60) * 1_000 + millis)
 }
 
 /// 文字の中から、最初の日付の形を探す：`2026-11-30`、`2026/11/30`、`2026.11.30`、`2026年11月30日`、
@@ -309,6 +335,41 @@ mod tests {
         assert_eq!(parse_card_date(" 2026-11-30 "), Some(NOV_30));
         // 時差が読めなければ、文字の中の日付として読む
         assert_eq!(parse_card_date("2026-11-30T09:00:00+24:00"), Some(NOV_30));
+    }
+
+    #[test]
+    fn reads_sitemap_lastmod() {
+        assert_eq!(parse_lastmod("2026-11-30"), Some(NOV_30));
+        assert_eq!(parse_lastmod("2026-11-30T09:00:00+09:00"), Some(NOV_30));
+        assert_eq!(
+            parse_lastmod("2026-11-30T09:30+09:00"),
+            Some(NOV_30 + 1_800_000)
+        );
+        // ミリ秒まで読み、より細かい桁は切り捨てる
+        assert_eq!(
+            parse_lastmod("2026-11-30T12:34:56.789Z"),
+            Some(NOV_30 + 45_296_789)
+        );
+        assert_eq!(
+            parse_lastmod("2026-11-30T12:34:56.7899999Z"),
+            Some(NOV_30 + 45_296_789)
+        );
+        assert_eq!(
+            parse_lastmod("2026-11-30T12:34:56.5Z"),
+            Some(NOV_30 + 45_296_500)
+        );
+        // 時差のない時刻は UTC とみなす
+        assert_eq!(
+            parse_lastmod("2026-11-30T23:00:00"),
+            Some(NOV_30 + 23 * 3_600_000)
+        );
+        assert_eq!(parse_lastmod(" 2026-11-30 "), Some(NOV_30));
+        // 年だけ・年と月だけ・読めないものは読まない
+        assert_eq!(parse_lastmod("2026"), None);
+        assert_eq!(parse_lastmod("2026-11"), None);
+        assert_eq!(parse_lastmod("2026-11-30T12:34:56.Z"), None);
+        assert_eq!(parse_lastmod("2026-11-30T09:00:00+24:00"), None);
+        assert_eq!(parse_lastmod("昨日"), None);
     }
 
     #[test]

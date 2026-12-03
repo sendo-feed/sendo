@@ -1,5 +1,9 @@
 import { markSitemapAccepting } from "../db/feeds";
-import { insertPageArticleCandidates, MAX_CANDIDATE_URL_CHARS } from "../db/page-article-queue";
+import {
+  findUnqueuedPageArticles,
+  insertPageArticleCandidates,
+  MAX_CANDIDATE_URL_CHARS,
+} from "../db/page-article-queue";
 import type { Feed } from "../db/schema";
 import {
   findUnseenSitemapUrls,
@@ -56,6 +60,12 @@ const CUTOFF_MS = FIXED_VALUES.sitemapFetchCutoffMinutes.value * 60_000;
 /** 区切りに合う URL の数の上限（重なりを除く。決定の 4） */
 const MAX_MATCHED = FIXED_VALUES.sitemapMatchedUrlsCount.value;
 
+/** 基準を作る回に取り込む記事の数（決定の 6） */
+const BASELINE_ARTICLES = FIXED_VALUES.sitemapBaselineArticlesCount.value;
+
+/** 同じ lastmod の URL がこの数以上ある時刻を、サイトを作った時刻とみなす（決定の 6） */
+const SITE_CREATED_URLS = FIXED_VALUES.sitemapSiteCreatedUrlsCount.value;
+
 export type SitemapFeedReadResult =
   | {
       status: "fetched";
@@ -104,9 +114,11 @@ type MatchedUrl = {
 /**
  * サイトマップを読み、区切りに合う URL のうち見た記録にないもの（新しい記事の候補）を待ちの行にする。
  *
- * - 基準がない（購読して最初の取得）：待ちの行は入れず、区切りに合う URL をすべて見た記録にする（決定の 6）。全件を
- *   書けたときだけ baseline を返し、呼ぶ側が基準の印を書く。途中で落ちても、次の取得が残りを入れ、全件がそろった
- *   回に印を付ける
+ * - 基準がない（購読して最初の取得か、片付けで記録を消したあと）：区切りに合う URL をすべて見た記録にする（決定の
+ *   6）。区切りに合う URL のすべてに読める `lastmod` があれば、サイトを作った時刻の URL を除いて新しい順に 20 件を
+ *   選び、そのうち記事も待ちの行もないものを、ベルで判定しない待ちの行に入れてから見た記録にする。全件を書けたとき
+ *   だけ baseline を返し、呼ぶ側が基準の印を書く。途中で落ちても、次の取得が同じ 20 件を選び直し（記事か待ちの行が
+ *   あるものは入れ直さない）、残りを入れ、全件がそろった回に印を付ける
  * - 基準がある：新しい記事の候補を `lastmod` の新しい順（なければサイトマップの順）に、1 回の上限まで待ちの行に
  *   入れる。入れた文と同じ文で、トリガーが見た記録に足す。記事か待ちの行がすでにあるものは、見た記録にだけ足す。
  *   残りは見た記録に足さず、次の回に入れる（決定の 5）。待ちの行には、この取得が始めに読んだ前回の成功時刻を
@@ -153,7 +165,16 @@ export async function readSitemapFeed(
   ) {
     return { status: "not-modified" };
   }
-  const { matched, files } = await readMatchedUrls(platform, feed.url, prefixes, budget);
+  const baseline = feed.sitemapBaselineAt === null;
+  // サイトを作った時刻を見分けるため、基準を作る回だけ、読んだ同じホストの URL を lastmod の時刻ごとに数える
+  const lastmodCounts = baseline ? new Map<number, number>() : undefined;
+  const { matched, files } = await readMatchedUrls(
+    platform,
+    feed.url,
+    prefixes,
+    budget,
+    lastmodCounts,
+  );
   const validators = toSitemapValidators(files);
   // 区切りに合う URL が 0 件なら失敗にし、印を付けない（決定の 6）
   if (matched.size === 0) {
@@ -166,13 +187,53 @@ export async function readSitemapFeed(
     throw seenTooLarge();
   }
 
-  if (feed.sitemapBaselineAt === null) {
-    await insertSitemapSeen(db, { feedId: feed.id, guids: [...unseen] });
+  if (baseline) {
+    const picked = pickBaselineArticles(
+      matched,
+      lastmodCounts ?? new Map(),
+      Math.min(BASELINE_ARTICLES, platform.configValues.pageFeedNewPerFetchCount),
+    );
+    let inserted = 0;
+    let unqueued = new Set<string>();
+    if (picked.length > 0) {
+      // 記事も待ちの行もないものだけを入れ、入れた文と同じ文でトリガーが見た記録に足す。基準を作る前の記事なので、
+      // 前回の成功時刻を空にしてベルで判定しない（決定の 10）。記事か待ちの行がすでにあるもの（印を書く前に落ちた
+      // 回に入れたもの、片付けのあとに購読し直したときに記事が残っているもの）は、見た記録にだけ足す
+      inserted = await insertPageArticleCandidates(db, {
+        feedId: feed.id,
+        articles: picked.map((candidate) => ({
+          guid: candidate.guid,
+          url: candidate.url,
+          title: null,
+          listedAt: null,
+        })),
+        foundAt: startedAt,
+        previousSuccessAt: null,
+        limit: picked.length,
+        sitemap: true,
+      });
+      await insertQueuedSitemapSeen(db, {
+        feedId: feed.id,
+        guids: picked.map((candidate) => candidate.guid),
+      });
+      if (inserted > 0) await enqueuePageArticles(platform, feed.id);
+      unqueued = await findUnqueuedPageArticles(db, {
+        feedId: feed.id,
+        guids: picked.map((candidate) => candidate.guid),
+      });
+    }
+    // 残りを見た記録にする。選んだもののうち記事も待ちの行もないもの（保存容量で入らなかったもの）は見た記録に
+    // しない。見た記録だけが入って記事にならないことを防ぎ、印を付けずに storage-full にして、次の回に選び直す
+    const rest = await findUnseenSitemapUrls(db, { feedId: feed.id, guids });
+    await insertSitemapSeen(db, {
+      feedId: feed.id,
+      guids: [...rest.unseen].filter((guid) => !unqueued.has(guid)),
+    });
     const left = await findUnseenSitemapUrls(db, { feedId: feed.id, guids });
     if (left.unseen.size === 0)
       return {
         status: "fetched",
-        inserted: 0,
+        inserted,
         leftover: false,
         baseline: true,
         validators,
@@ -318,6 +379,27 @@ async function allUnchanged(
   return true;
 }
 
+/**
+ * 基準を作る回に取り込む記事を選ぶ（決定の 6）。区切りに合う URL のすべてに読める `lastmod` があるときだけ、見た
+ * 記録の有無によらず全体から、サイトを作った時刻（読んだ同じホストの URL で、同じ時刻が 5 件以上）の URL を除き、
+ * `lastmod` の新しい順（同じ時刻はサイトマップを読んだ順）に count 件まで選ぶ。1 つでも `lastmod` がなければ選ばない
+ */
+function pickBaselineArticles(
+  matched: ReadonlyMap<string, MatchedUrl>,
+  lastmodCounts: ReadonlyMap<number, number>,
+  count: number,
+): MatchedUrl[] {
+  const dated: (MatchedUrl & { lastmod: number })[] = [];
+  for (const entry of matched.values()) {
+    if (entry.lastmod === null) return [];
+    if ((lastmodCounts.get(entry.lastmod) ?? 0) >= SITE_CREATED_URLS) continue;
+    dated.push({ ...entry, lastmod: entry.lastmod });
+  }
+  return dated
+    .sort((a, b) => b.lastmod - a.lastmod || a.position - b.position)
+    .slice(0, Math.max(0, count));
+}
+
 function seenTooLarge(): PageFeedFetchError {
   return new PageFeedFetchError(
     "sitemap_too_large",
@@ -335,6 +417,7 @@ async function readMatchedUrls(
   listUrl: string,
   prefixes: readonly string[],
   budget: FetchBudget,
+  lastmodCounts: Map<number, number> | undefined,
 ): Promise<{ matched: Map<string, MatchedUrl>; files: SitemapFileValidator[] }> {
   const listHost = new URL(listUrl).hostname;
   const { cutoff } = budget;
@@ -395,7 +478,7 @@ async function readMatchedUrls(
       if (turnAt !== null) budget.spentMs += Math.max(0, platform.now().getTime() - turnAt);
       // 読み終えた時点で 2 分を超えていれば、その回は使わない（最後のファイルでも。ちょうど 2 分は使う）
       if (budget.spentMs > FETCH_BUDGET_MS) throw timeLimitReached();
-      countFile(files, next, result, matched, prefixes);
+      countFile(files, next, result, matched, prefixes, lastmodCounts);
       if (result.status === "read") read.push({ url: next.url, ...result.validators });
     } catch (error) {
       if (error instanceof ReadingTurnTimeout) throw timeLimitReached();
@@ -427,6 +510,7 @@ function countFile(
   result: SitemapFileResult,
   matched: Map<string, MatchedUrl>,
   prefixes: readonly string[],
+  lastmodCounts: Map<number, number> | undefined,
 ): void {
   switch (result.status) {
     case "too_large":
@@ -457,6 +541,10 @@ function countFile(
       }
       if (result.file.kind !== "urlset") return;
       for (const entry of result.file.urls) {
+        // 区切りに合わない URL も、重なりを除かずに出てきた回数で数える（決定の 6）
+        if (lastmodCounts && entry.lastmod !== null) {
+          lastmodCounts.set(entry.lastmod, (lastmodCounts.get(entry.lastmod) ?? 0) + 1);
+        }
         addMatched(matched, entry, prefixes);
       }
       return;

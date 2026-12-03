@@ -39,8 +39,9 @@ impl SitemapKind {
 pub struct SitemapUrl {
     /// ページの URL（絶対の URL。フラグメントを除く。正規化していない）
     pub url: String,
-    /// `<lastmod>`（UNIX 時刻のミリ秒）。日付と時刻と時差がそろうときだけその時刻にし、日付だけ（時差の
-    /// ない時刻を含む）ならその日の 0 時（UTC）。読めなければ None
+    /// `<lastmod>`（UNIX 時刻のミリ秒。ミリ秒より細かい部分は切り捨てる）。日付だけならその日の 0 時（UTC）、
+    /// 時差のない時刻は UTC とみなす。年だけ・年と月だけのものと読めないものは None
+    /// （docs/decisions/page-feed-sitemaps.md の 6）
     pub lastmod_ms: Option<i64>,
 }
 
@@ -243,7 +244,7 @@ impl State {
                 if let Some(url) = same_host_url(&loc, &self.host) {
                     self.sitemap.urls.push(SitemapUrl {
                         url,
-                        lastmod_ms: lastmod.as_deref().and_then(crate::dates::parse_iso),
+                        lastmod_ms: lastmod.as_deref().and_then(crate::dates::parse_lastmod),
                     });
                 }
             }
