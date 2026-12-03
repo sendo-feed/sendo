@@ -20,7 +20,7 @@ import {
 import type { PageArticleQueueRow } from "../db/schema";
 import { FetchPageError } from "../fetcher/fetch-page";
 import { GateTicket } from "../fetcher/host-gate";
-import { finishExtractedContent } from "../fetcher/page-content";
+import { finishExtractedContent, youtubeMarkerContent } from "../fetcher/page-content";
 import { MAX_SUMMARY_LENGTH, normalizeText } from "../fetcher/parse-feed";
 import { politeFetchPage } from "../fetcher/polite-fetch";
 import { youtubeVideoId } from "../fetcher/youtube";
@@ -273,8 +273,9 @@ async function advanceYoutube(
       summary: null,
       publishedAt: listedOrFound(row),
       timeKnown: false,
-      // 全文は、印のリンク 1 つだけ（docs/decisions/content.md の 24）
-      html: youtubeMarkerHtml(input.videoId),
+      // 全文は、印のリンク 1 つだけ（docs/decisions/content.md の 24）。印の画像は、ここで取った oEmbed の結果で
+      // 足し、取り直さない（取れなかったら画像なし。content.md の 25）
+      html: youtubeMarkerContent(input.videoId, oembed?.thumbnailUrl ?? null),
       thumbnailUrl: oembed?.thumbnailUrl ?? null,
       author: oembed?.authorName ?? null,
     },

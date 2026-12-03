@@ -21,7 +21,12 @@ import { enqueueArticleLanguages } from "../jobs/article-languages";
 import { enqueueArticleSearch } from "../jobs/article-search";
 import { canStoreArticles } from "../jobs/storage";
 import { enqueueDecideTranslations } from "../jobs/translations";
-import { findImgurPosts, sanitizeHtml, youtubeMarkerHtml } from "../lib/sanitize-html";
+import {
+  findImgurPosts,
+  findYoutubeVideos,
+  sanitizeHtml,
+  youtubeMarkerHtml,
+} from "../lib/sanitize-html";
 import type { ExtractedPage, PageContentExtractor, Platform } from "../platform";
 import { FIXED_VALUES } from "../platform/config-values";
 import { FetchPageError, type fetchPage } from "./fetch-page";
@@ -30,7 +35,8 @@ import { resolveImgurPosts } from "./imgur-posts";
 import { createPageFetchBudget, type PageFetchBudget, resolvePageImages } from "./page-images";
 import { htmlToText } from "./parse-feed";
 import { hostGate, politeFetchPage, robots } from "./polite-fetch";
-import { youtubeVideoId } from "./youtube";
+import { youtubeVideoId, youtubeWatchUrl } from "./youtube";
+import { resolveYoutubeThumbnails } from "./youtube-oembed";
 
 /** 返す本文。html は保存したもの（サニタイズ済み）。返す前に、もう一度サニタイズする */
 export type PageContentResult = { status: "ok"; html: string } | { status: "unavailable" };
@@ -154,9 +160,13 @@ async function extract(
   article: { id: string; url: string },
   ticket: GateTicket,
 ): Promise<string | null> {
-  // 記事の URL が YouTube の動画なら、YouTube のページを取りにいかず、印のリンク 1 つだけの全文にする（決定の 24）
+  // 記事の URL が YouTube の動画なら、YouTube のページを取りにいかず、印のリンク 1 つだけの全文にする（決定の 24）。
+  // 印には、oEmbed の画像を足す（決定の 25。下限は確かめない）
   const videoId = youtubeVideoId(article.url);
-  if (videoId !== null) return youtubeMarkerHtml(videoId);
+  if (videoId !== null) {
+    const watch = youtubeWatchUrl(videoId);
+    return (await addYoutubeThumbnails(platform, youtubeMarkerHtml(videoId), watch, ticket)).html;
+  }
   const detail = { articleId: article.id };
   let page: Awaited<ReturnType<typeof fetchPage>>;
   try {
@@ -188,8 +198,52 @@ async function extract(
 }
 
 /**
- * 抜いた本文をサニタイズし、大きさの上限と下限を確かめ、本文の外の取得（Imgur の投稿のページ、本文の画像）で
- * 画像を足す・替える（決定の 2、19〜22）。抜けなければ null（理由はログにだけ出す）。記事の一覧のページから作る
+ * 全文の中の YouTube の印に、oEmbed の thumbnail_url の画像を足す（決定の 25）。html はサニタイズした本文。
+ * 上限（budget）は 22、20、21 と分け合い、なければここで作る（期限はここから数える）。足したあとの本文が 256KB を
+ * 超えたら、足す前の本文を使う。印がなければ、取りにいかず、上限も作らない
+ */
+async function addYoutubeThumbnails(
+  platform: Pick<Platform, "fetch" | "now">,
+  html: string,
+  baseUrl: string,
+  ticket: GateTicket,
+  budget?: PageFetchBudget,
+): Promise<{ html: string; budget: PageFetchBudget | undefined }> {
+  const videos = findYoutubeVideos(html, baseUrl);
+  if (videos.length === 0) return { html, budget };
+  const shared = budget ?? createPageFetchBudget(platform.fetch);
+  const thumbnails = await resolveYoutubeThumbnails(platform, videos, ticket, shared);
+  return { html: withYoutubeThumbnails(html, baseUrl, thumbnails), budget: shared };
+}
+
+/**
+ * サニタイズした本文の YouTube の印に、取った画像（動画の ID → 画像の URL）を足す（決定の 25）。足したあとの本文が
+ * 256KB を超えたら、足す前の本文を返す
+ */
+function withYoutubeThumbnails(
+  html: string,
+  baseUrl: string,
+  thumbnails: ReadonlyMap<string, string>,
+): string {
+  if (thumbnails.size === 0) return html;
+  const withImages = sanitizeHtml(html, baseUrl, { youtubeThumbnails: thumbnails });
+  return new TextEncoder().encode(withImages).byteLength <= MAX_CONTENT_BYTES ? withImages : html;
+}
+
+/**
+ * 記事の URL が YouTube の動画の記事の、印だけの全文（決定の 24）に、すでに取った oEmbed の画像を足す（決定の 25）。
+ * 記事の一覧のページから作るフィードの記事で、記事を作るときに取った oEmbed の結果を使う（取り直さない。
+ * docs/decisions/page-feeds.md の 10）。thumbnailUrl が null（取れなかった、使えない）なら、画像なしの印のまま
+ */
+export function youtubeMarkerContent(videoId: string, thumbnailUrl: string | null): string {
+  const html = youtubeMarkerHtml(videoId);
+  if (thumbnailUrl === null) return html;
+  return withYoutubeThumbnails(html, youtubeWatchUrl(videoId), new Map([[videoId, thumbnailUrl]]));
+}
+
+/**
+ * 抜いた本文をサニタイズし、大きさの上限と下限を確かめ、本文の外の取得（Imgur の投稿のページ、YouTube の oEmbed、
+ * 本文の画像）で画像を足す・替える（決定の 2、19〜22、25）。抜けなければ null（理由はログにだけ出す）。記事の一覧のページから作る
  * フィードの記事を作る仕事も、取ったページから抜いた本文をここに通す（docs/decisions/page-feeds.md の 6）
  */
 export async function finishExtractedContent(
@@ -222,7 +276,7 @@ export async function finishExtractedContent(
     return null;
   }
   // 本文の外の取得（Imgur の投稿のページ、本文の画像）は、記事のページと同じ順番に並び、
-  // robots.txt を守る（決定の 17、18、20、22）
+  // robots.txt を守る（決定の 17、18、20、22）。YouTube の oEmbed も同じ順番に並ぶが、robots.txt は当てない（決定の 25）
   const isAllowed = (target: URL, fetcher: typeof fetch, signal: AbortSignal) =>
     robots.isAllowed(target, { fetch: fetcher, now: platform.now(), signal });
   const run = <T>(url: string, task: () => Promise<T>) => {
@@ -242,6 +296,8 @@ export async function finishExtractedContent(
       if (new TextEncoder().encode(withImages).byteLength <= MAX_CONTENT_BYTES) html = withImages;
     }
   }
+  // YouTube の印には、oEmbed の画像を足す（決定の 25）。上限は 22 のあと、20 の前に使う
+  ({ html, budget } = await addYoutubeThumbnails(platform, html, page.url, ticket, budget));
   if (extractor.images) {
     const original = html;
     html = await resolvePageImages(html, page.url, extractor.images, {

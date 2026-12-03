@@ -13,6 +13,9 @@ import { isTrackingImage } from "./tracking-image";
  * 結果は変わらない。
  */
 
+/** 全文の印に画像を足すために、記事 1 件で oEmbed を取る動画の数（docs/decisions/content.md の 25） */
+const YOUTUBE_VIDEOS_PER_ARTICLE = FIXED_VALUES.youtubeVideosPerArticleCount.value;
+
 /** 中身を持たない要素 */
 const VOID_ELEMENTS = new Set(["br", "hr", "img"]);
 
@@ -146,16 +149,37 @@ type SanitizeOptions = {
    * 公式埋め込みの引用の終わりに、この画像を足す（docs/decisions/content.md の 22）
    */
   imgurPostImages?: ReadonlyMap<string, string>;
+  /**
+   * YouTube の動画の oEmbed の `thumbnail_url`（動画の ID → 画像の URL）。印のリンクの中の先頭に、この画像を
+   * 1 枚足す。リンクの中にサニタイズのあとに残る画像がすでにあれば、足さない（docs/decisions/content.md の 25）
+   */
+  youtubeThumbnails?: ReadonlyMap<string, string>;
 };
 
 function sanitizeToParts(
   html: string,
   baseUrl: string,
   options: SanitizeOptions = {},
-): { parts: Part[]; imgurPosts: string[] } {
+): { parts: Part[]; imgurPosts: string[]; youtubeVideos: string[] } {
   const parts: Part[] = [];
   /** 投稿のページを書いた公式埋め込みの、取りにいく URL（出てきた順、重なりなし） */
   const imgurPosts: string[] = [];
+  /**
+   * 画像のない YouTube の印のリンクの、動画の ID（出てきた順、重なりなし）。取りにいくのは最初の
+   * YOUTUBE_VIDEOS_PER_ARTICLE 件だけなので、それより多くは集めない（docs/decisions/content.md の 25）
+   */
+  const youtubeVideos = new Set<string>();
+  /**
+   * 開いている YouTube の印のリンク。depth は、リンクを開いたあとの open の長さ、slot は、開きタグのすぐあとに
+   * 置いた空の部品の位置（閉じるときに、足す画像に替える）。リンクの中に画像が残れば hasImage を立てる
+   */
+  let marker: { videoId: string; depth: number; slot: number; hasImage: boolean } | null = null;
+  /** 画像のない印のリンクの動画を数え、oEmbed の画像があれば返す（決定の 25） */
+  const markerImage = (videoId: string): string | undefined => {
+    // 印がいくつあっても線形の時間で済むよう、重なりは Set で確かめる
+    if (youtubeVideos.size < YOUTUBE_VIDEOS_PER_ARTICLE) youtubeVideos.add(videoId);
+    return options.youtubeThumbnails?.get(videoId);
+  };
   /** 開いている（閉じタグを出していない）要素 */
   const open: string[] = [];
   /** 中身ごと落としている要素と、その入れ子の数 */
@@ -201,6 +225,13 @@ function sanitizeToParts(
 
   /** いちばん内側の要素を閉じる。Imgur の公式埋め込みの引用なら、閉じる前に画像を足す */
   const closeTop = () => {
+    if (marker && open.length === marker.depth) {
+      if (!marker.hasImage) {
+        const image = markerImage(marker.videoId);
+        if (image !== undefined) parts[marker.slot] = { image, rest: "" };
+      }
+      marker = null;
+    }
     if (imgur?.link && open.length === imgur.link.depth) {
       // 文字も画像もないリンクは、行き先が分かるように URL を文字にする
       if (!imgur.link.hasContent) parts.push(escapeHtml(imgur.link.href));
@@ -278,6 +309,9 @@ function sanitizeToParts(
         if (videoId !== null) {
           const watch = youtubeWatchUrl(videoId);
           pushLink(watch, youtubeLink(videoId));
+          // 印のリンクの中の先頭に、oEmbed の画像を足す（決定の 25）
+          const image = markerImage(videoId);
+          if (image !== undefined) parts.push({ image, rest: "" });
           parts.push(escapeHtml(watch), "</a>");
         } else if (src) {
           pushLink(src);
@@ -308,6 +342,7 @@ function sanitizeToParts(
         if (value !== undefined && DIGITS.test(value)) rest += ` ${key}="${value}"`;
       }
       parts.push({ image: src, rest });
+      if (marker) marker.hasImage = true;
       if (imgur) imgur.hasImage = true;
       if (imgur?.link) imgur.link.hasContent = true;
       continue;
@@ -331,6 +366,11 @@ function sanitizeToParts(
       const videoId = attributes.has(EMBED_ATTRIBUTE) ? youtubeVideoId(target) : null;
       const href = videoId === null ? target : youtubeWatchUrl(videoId);
       pushLink(href, videoId === null ? link(href) : youtubeLink(videoId));
+      if (videoId !== null) {
+        // 足す画像の場所。足さなければ空のまま
+        parts.push("");
+        marker = { videoId, depth: open.length + 1, slot: parts.length - 1, hasImage: false };
+      }
       // 当てはまるリンクがいくつもあれば、最初の 1 つを使う
       if (imgur && imgur.image === null && isImgurImageUrl(href)) imgur.image = href;
       if (imgur && imgur.post === null) imgur.post = imgurPostUrl(href);
@@ -366,7 +406,7 @@ function sanitizeToParts(
   }
 
   while (open.length > 0) closeTop();
-  return { parts, imgurPosts };
+  return { parts, imgurPosts, youtubeVideos: [...youtubeVideos] };
 }
 
 function link(href: string): string {
@@ -401,6 +441,14 @@ export function youtubeMarkerHtml(videoId: string): string {
  */
 export function findImgurPosts(html: string, baseUrl: string): string[] {
   return sanitizeToParts(html, baseUrl).imgurPosts;
+}
+
+/**
+ * サニタイズと同じ読み方で、画像のない YouTube の印のリンクを探し、動画の ID を出てきた順に、取りにいく
+ * 最初の 12 件まで返す（重なりなし。docs/decisions/content.md の 25）。サニタイズした本文に使う
+ */
+export function findYoutubeVideos(html: string, baseUrl: string): string[] {
+  return sanitizeToParts(html, baseUrl).youtubeVideos;
 }
 
 /**

@@ -2,6 +2,7 @@ import type { Platform } from "../platform";
 import { FIXED_VALUES } from "../platform/config-values";
 import { FetchPageError } from "./fetch-page";
 import type { GateTicket } from "./host-gate";
+import type { PageFetchBudget } from "./page-images";
 import { htmlToText } from "./parse-feed";
 import { politeFetchPage } from "./polite-fetch";
 import { MAX_IMAGE_URL_LENGTH } from "./thumbnail";
@@ -18,6 +19,8 @@ const OEMBED_TIMEOUT_MS = FIXED_VALUES.oembedFetchSeconds.value * 1000;
 const OEMBED_REDIRECTS = FIXED_VALUES.oembedRedirectsCount.value;
 /** title と author_name を切る長さ（記事の一覧のページのタイトルと同じ） */
 const TEXT_CHARS = FIXED_VALUES.pageArticleTitleChars.value;
+/** 全文の印に画像を足すために、記事 1 件で oEmbed を取る動画の数（content.md の 25） */
+export const YOUTUBE_CONTENT_VIDEO_LIMIT = FIXED_VALUES.youtubeVideosPerArticleCount.value;
 
 /** oEmbed から使う値。どれも、使える形でなければ null */
 export type YoutubeOembed = {
@@ -48,25 +51,39 @@ export function youtubeOembedUrl(videoId: string): string {
 /**
  * 動画の oEmbed を取る。取れなかったときも投げずに結果で返す（取り込みを失敗にしない）。
  *
- * options.signal は、順番を待つ間と、取りにいっている間の両方の打ち切り（1 回の取得の 30 秒。content.md の 26）
+ * options.signal は、順番を待つ間と、取りにいっている間の両方の打ち切り（1 回の取得の 30 秒。content.md の 26）。
+ *
+ * options.budget は、全文の印に画像を足すときの、記事 1 件の取得の上限（content.md の 20、25）。回数と本体の大きさを
+ * 上限に数え、期限で取得を打ち切る。すでに並んだ順番待ちは中断せず、順番が来ても期限切れなら取りにいかない
  */
 export async function fetchYoutubeOembed(
   platform: Pick<Platform, "fetch" | "now">,
   videoId: string,
   ticket: GateTicket,
-  options: { signal?: AbortSignal } = {},
+  options: { signal?: AbortSignal; budget?: PageFetchBudget } = {},
 ): Promise<YoutubeOembedResult> {
+  const { budget } = options;
   let bytes: Uint8Array;
   try {
-    const page = await politeFetchPage(platform, youtubeOembedUrl(videoId), ticket, {
-      accept: "application/json",
-      anyMediaType: true,
-      maxBytes: OEMBED_BYTES,
-      maxRedirects: OEMBED_REDIRECTS,
-      timeoutMs: OEMBED_TIMEOUT_MS,
-      robots: false,
-      ...(options.signal && { signal: options.signal, queueSignal: options.signal }),
-    });
+    const page = await politeFetchPage(
+      // 上限があれば、回数と本体の大きさを数える fetch で取る。期限切れなら、この fetch が取りにいかずに失敗する
+      budget ? { fetch: budget.resourceFetch, now: platform.now } : platform,
+      youtubeOembedUrl(videoId),
+      ticket,
+      {
+        accept: "application/json",
+        anyMediaType: true,
+        maxBytes: budget ? Math.min(OEMBED_BYTES, budget.remainingBytes()) : OEMBED_BYTES,
+        maxRedirects: OEMBED_REDIRECTS,
+        timeoutMs: OEMBED_TIMEOUT_MS,
+        robots: false,
+        ...(options.signal && { signal: options.signal, queueSignal: options.signal }),
+        // 上限の期限は取得だけを打ち切り、すでに並んだ順番待ちは中断しない
+        ...(budget && {
+          signal: options.signal ? AbortSignal.any([options.signal, budget.signal]) : budget.signal,
+        }),
+      },
+    );
     bytes = page.bytes;
   } catch (error) {
     if (!(error instanceof FetchPageError)) throw error;
@@ -88,6 +105,34 @@ export async function fetchYoutubeOembed(
       thumbnailUrl: imageUrl(json.thumbnail_url),
     },
   };
+}
+
+/**
+ * 全文の中の YouTube の印に足す画像を、動画ごとに oEmbed から取る（content.md の 25。動画の ID → thumbnail_url）。
+ * 本文に出る順で最初の YOUTUBE_CONTENT_VIDEO_LIMIT 件まで、1 件ずつ取る。上限（budget）を使い切ったら取りにいかない。
+ * 取れなかった動画と、thumbnail_url が使えない動画は、結果に入れない
+ */
+export async function resolveYoutubeThumbnails(
+  platform: Pick<Platform, "fetch" | "now">,
+  videoIds: readonly string[],
+  ticket: GateTicket,
+  budget: PageFetchBudget,
+): Promise<Map<string, string>> {
+  const thumbnails = new Map<string, string>();
+  for (const videoId of videoIds.slice(0, YOUTUBE_CONTENT_VIDEO_LIMIT)) {
+    if (budget.exhausted()) break;
+    const result = await fetchYoutubeOembed(platform, videoId, ticket, { budget });
+    if (!result.ok) {
+      // 非公開・削除済み、時間切れ、上限切れなどでも、印は画像なしで残す。理由はログにだけ出す
+      console.warn("could not fetch the youtube oembed of a video in the content", {
+        code: result.code,
+        httpStatus: result.httpStatus,
+      });
+      continue;
+    }
+    if (result.oembed.thumbnailUrl !== null) thumbnails.set(videoId, result.oembed.thumbnailUrl);
+  }
+  return thumbnails;
 }
 
 function isTransient(code: FetchPageError["code"], httpStatus: number | undefined): boolean {
