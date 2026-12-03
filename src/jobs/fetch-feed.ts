@@ -19,6 +19,7 @@ import { isStorageLimitError, readStorageUsage } from "../db/storage";
 import { findFeedRelocation, MAX_FEED_LINK_PAGE_BYTES } from "../fetcher/discover";
 import { type FetchedFeedPage, FetchFeedError, fetchFeed } from "../fetcher/fetch-feed";
 import { findFeedIcon, ICON_CHECK_INTERVAL_MS } from "../fetcher/find-icon";
+import { GateTicket } from "../fetcher/host-gate";
 import {
   htmlToText,
   MAX_ITEMS,
@@ -26,6 +27,8 @@ import {
   ParseFeedError,
   parseFeed,
 } from "../fetcher/parse-feed";
+import { youtubeVideoId } from "../fetcher/youtube";
+import { fetchYoutubeOembed } from "../fetcher/youtube-oembed";
 import { hasMarkupBeyondText, sanitizeHtml } from "../lib/sanitize-html";
 import type { Platform } from "../platform";
 import { FIXED_VALUES } from "../platform/config-values";
@@ -178,6 +181,9 @@ export async function runFetchFeed(
       await platform.jobs.enqueue([{ type: "clean-up" }]);
       return { status: "storage-full" };
     }
+    // YouTube の動画の新しい記事に、oEmbed のサムネイルと作者を付ける（docs/decisions/content.md の 26）。
+    // 記事の本体の一部なので、記事の行（と本文の見積もり）を作る前に付ける
+    await attachYoutubeOembeds(platform, feed.id, rows);
     // 新しい記事の本文を、記事の行を入れる前に置く（docs/decisions/content.md の 4）
     const storedContents = await storeContents(platform, {
       feedId: feed.id,
@@ -647,6 +653,54 @@ async function storeContents(
     keys: stored.map(({ key }) => key),
     deferredIds: new Set(contents.filter(({ key }) => !reserved.has(key)).map(({ row }) => row.id)),
   };
+}
+
+/**
+ * 新しく入る記事（同じ guid の記事がまだない）のうち、記事の URL が YouTube の動画で、フィードからサムネイルが
+ * 採れなかったものに、oEmbed の thumbnail_url と、フィードにない作者（author_name）を付ける（docs/decisions/content.md
+ * の 26）。フィードに並んだ順に、1 回の取得で 10 件まで（取れなかった記事も数える）、同じホストへの順番待ちを含めて
+ * 30 秒まで（最初の 1 件を始めた時点から）。30 秒になったら順番待ちから抜け、走っている取得も中断する。上限を
+ * 超えた記事と取れなかった記事は、サムネイルなしで入れる（取得の仕事は失敗にしない）。
+ *
+ * すでにある記事かどうかは、取りにいく手間を省くために読むだけ。読んだあとで別の取得が同じ記事を入れても、
+ * こちらの行が入らないだけ
+ */
+async function attachYoutubeOembeds(
+  platform: Pick<Platform, "db" | "fetch" | "now">,
+  feedId: string,
+  rows: ArticleInput[],
+): Promise<void> {
+  const videos = rows.flatMap((row) => {
+    if (row.thumbnailUrl) return [];
+    const videoId = youtubeVideoId(row.url);
+    return videoId === null ? [] : [{ row, videoId }];
+  });
+  if (videos.length === 0) return;
+  const existing = await findExistingGuids(platform.db, {
+    feedId,
+    guids: videos.map(({ row }) => row.guid),
+  });
+  const targets = videos
+    .filter(({ row }) => !existing.has(row.guid))
+    .slice(0, FIXED_VALUES.youtubeOembedPerFetchCount.value);
+  if (targets.length === 0) return;
+  const deadline = AbortSignal.timeout(FIXED_VALUES.youtubeOembedPerFetchSeconds.value * 1000);
+  const ticket = new GateTicket("background");
+  for (const { row, videoId } of targets) {
+    if (deadline.aborted) break;
+    const result = await fetchYoutubeOembed(platform, videoId, ticket, { signal: deadline });
+    if (!result.ok) {
+      console.warn("could not fetch the youtube oembed of an article", {
+        feedId,
+        videoId,
+        code: result.code,
+        httpStatus: result.httpStatus,
+      });
+      continue;
+    }
+    row.thumbnailUrl = result.oembed.thumbnailUrl;
+    row.author = row.author ?? result.oembed.authorName;
+  }
 }
 
 /** 本文の置き場の名前。置くたびに乱数で決める */

@@ -22,7 +22,14 @@ export const robots = new RobotsCache();
 /** 行儀よく取るときに、fetchPage に渡せるもの */
 export type PoliteFetchOptions = Pick<
   FetchPageOptions,
-  "conditional" | "maxBytes" | "accept" | "anyMediaType" | "allowUrl" | "discardBody"
+  | "conditional"
+  | "maxBytes"
+  | "maxRedirects"
+  | "accept"
+  | "anyMediaType"
+  | "allowUrl"
+  | "discardBody"
+  | "signal"
 > & {
   /**
    * 時間の上限。関数なら、順番が来たときに呼んで決める（順番を待つ間に減った残りの時間を、上限にするため。
@@ -34,11 +41,15 @@ export type PoliteFetchOptions = Pick<
    * 取りにいかずに timeout の失敗にする（サイトマップのプレビューの締め切り）。取りにいき始めたあとは見ない
    */
   queueSignal?: AbortSignal;
+  /**
+   * robots.txt を当てるか。省くと当てる。YouTube の oEmbed（docs/decisions/content.md の 18、23）は当てない
+   */
+  robots?: boolean;
 };
 
 /**
  * ページを取りにいく。URL のホストの順番を待ち、robots.txt の取得とリダイレクトを含めて、そのホストへの
- * 取得を 1 本にする。取りにいく URL ごとに robots.txt を確かめる
+ * 取得を 1 本にする。取りにいく URL ごとに robots.txt を確かめる（options.robots が false なら確かめない）
  */
 export function politeFetchPage(
   platform: Pick<Platform, "fetch" | "now">,
@@ -46,7 +57,7 @@ export function politeFetchPage(
   ticket: GateTicket,
   options: PoliteFetchOptions = {},
 ): Promise<FetchedPage> {
-  const { timeoutMs, queueSignal, ...rest } = options;
+  const { timeoutMs, queueSignal, robots: checkRobots = true, ...rest } = options;
   const fetchIt = () =>
     fetchPage(url, {
       ...rest,
@@ -55,8 +66,10 @@ export function politeFetchPage(
       }),
       fetch: platform.fetch,
       now: platform.now(),
-      isAllowed: async (target) =>
-        (await robots.denial(target, { fetch: platform.fetch, now: platform.now() })) ?? true,
+      ...(checkRobots && {
+        isAllowed: async (target: URL) =>
+          (await robots.denial(target, { fetch: platform.fetch, now: platform.now() })) ?? true,
+      }),
     });
   // URL として読めなければ、順番を待たずに fetchPage に断らせる（blocked_url）
   const host = URL.canParse(url) ? new URL(url).hostname : null;

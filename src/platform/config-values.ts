@@ -1408,6 +1408,22 @@ export const FIXED_VALUES = {
   pageImageBytes: { value: 26214400, unit: "bytes", decision: { file: "content.md", item: "20" } },
   pageImageSeconds: { value: 45, unit: "seconds", decision: { file: "content.md", item: "20" } },
   imgurPostsCount: { value: 12, unit: "count", decision: { file: "content.md", item: "22" } },
+  youtubeVideoIdChars: { value: 11, unit: "chars", decision: { file: "content.md", item: "23" } },
+  oembedFetchBytes: { value: 65536, unit: "bytes", decision: { file: "content.md", item: "23" } },
+  oembedFetchSeconds: { value: 10, unit: "seconds", decision: { file: "content.md", item: "23" } },
+  oembedRedirectsCount: { value: 5, unit: "times", decision: { file: "content.md", item: "23" } },
+  /** 1 回の取得で、記事のサムネイルのために oEmbed を取る記事（取れなかった記事も数える） */
+  youtubeOembedPerFetchCount: {
+    value: 10,
+    unit: "count",
+    decision: { file: "content.md", item: "26" },
+  },
+  /** 同じく、同じホストへの順番待ちを含めた長さ（最初の 1 件を始めた時点から数える） */
+  youtubeOembedPerFetchSeconds: {
+    value: 30,
+    unit: "seconds",
+    decision: { file: "content.md", item: "26" },
+  },
   // 画像の中継とサムネイル（docs/decisions/images.md）
   imageSignatureBytes: { value: 16, unit: "bytes", decision: { file: "images.md", item: "2" } },
   imageKeyBytes: { value: 32, unit: "bytes", decision: { file: "images.md", item: "2" } },
