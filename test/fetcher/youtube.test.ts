@@ -70,6 +70,27 @@ describe("動画の URL（docs/decisions/content.md の 23）", () => {
     expect(youtubeVideoId(url)).toBeNull();
   });
 
+  it("/embed/videoseries と /embed/live_stream は、5 つのホストのどれでも、パスがちょうど一致すれば動画の URL でない", () => {
+    const hosts = [
+      "youtube.com",
+      "www.youtube.com",
+      "m.youtube.com",
+      "youtube-nocookie.com",
+      "www.youtube-nocookie.com",
+    ];
+    for (const host of hosts) {
+      for (const path of ["/embed/videoseries", "/embed/live_stream"]) {
+        expect(
+          youtubeVideoId(`https://${host}${path}?list=PLxxxxxxxxxxxxxxxx`),
+          host + path,
+        ).toBeNull();
+      }
+    }
+    // パスの大文字と小文字は区別する（決定の 23）。ちょうど一致しない形は、ID の形で見る
+    expect(youtubeVideoId("https://www.youtube.com/embed/VIDEOSERIES")).toBe("VIDEOSERIES");
+    expect(youtubeVideoId("https://www.youtube.com/embed/videoseries/")).toBeNull();
+  });
+
   it("URL がなければ null", () => {
     expect(youtubeVideoId(null)).toBeNull();
     expect(youtubeVideoId("")).toBeNull();
