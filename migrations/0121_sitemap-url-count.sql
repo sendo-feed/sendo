@@ -1,0 +1,1 @@
+ALTER TABLE `feeds` ADD `sitemap_url_count` integer;

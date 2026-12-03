@@ -276,9 +276,14 @@ export async function recordFetchSuccess(
      * 保留の回数を 0 に戻し、受け入れている途中の印を消す。baseline なら、区切りに合う URL をすべて見た記録に
      * 書けた回で、基準ができた印がなければ now を書く。validators は条件付き GET の記録（決定の 8）で、undefined
      * なら今のまま、null なら消す。基準の印がない行（この回に基準を作るときを除く。片付けが印を消したあと）には
-     * 書かず、消す
+     * 書かず、消す。urlCount は今のサイトマップの件数（決定の 15）で、undefined なら今のまま。validators と同じく、
+     * 基準の印がない行（この回に基準を作るときを除く）には書かず、消す
      */
-    sitemap?: { baseline: boolean; validators?: SitemapFileValidator[] | null | undefined };
+    sitemap?: {
+      baseline: boolean;
+      validators?: SitemapFileValidator[] | null | undefined;
+      urlCount?: number | undefined;
+    };
   },
 ): Promise<Pick<Feed, "id" | "siteUrl" | "iconUrl" | "iconCheckedAt"> | undefined> {
   const sameConnection = input.discord && eq(feeds.discordConnectionId, input.discord.connectionId);
@@ -335,6 +340,12 @@ export async function recordFetchSuccess(
                 ? input.sitemap.validators
                 : sql`case when ${feeds.sitemapBaselineAt} is not null
                     then ${JSON.stringify(input.sitemap.validators)} end`,
+        }),
+        ...(input.sitemap.urlCount !== undefined && {
+          sitemapUrlCount: input.sitemap.baseline
+            ? input.sitemap.urlCount
+            : sql`case when ${feeds.sitemapBaselineAt} is not null
+                then ${input.sitemap.urlCount} end`,
         }),
       }),
     })

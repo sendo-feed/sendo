@@ -20,7 +20,14 @@ import { enqueueRejudgeAfterWrite } from "../jobs/tag-judging";
 import type { Platform } from "../platform";
 import type { AuthVariables } from "./auth";
 import { defaultHook } from "./hook";
-import { ErrorSchema, errorBody, FeedSchema, toFeedResponse } from "./schemas";
+import {
+  ErrorSchema,
+  errorBody,
+  FeedListItemSchema,
+  FeedSchema,
+  toFeedListItemResponse,
+  toFeedResponse,
+} from "./schemas";
 
 const IdParamSchema = z.object({
   id: z
@@ -217,10 +224,14 @@ const listRoute = createRoute({
   method: "get",
   path: "/feeds",
   summary: "購読しているフィードの一覧",
+  description:
+    "サイトマップの方式のフィードには、基準（sitemap）を付ける。基準は差分同期と MCP には載せない（取得のたびに件数が変わりうるため）ので、購読の管理の画面を開いたときにここで読む",
   responses: {
     200: {
       description: "購読しているフィード（登録した順）",
-      content: { "application/json": { schema: z.object({ items: z.array(FeedSchema) }) } },
+      content: {
+        "application/json": { schema: z.object({ items: z.array(FeedListItemSchema) }) },
+      },
     },
   },
 });
@@ -414,7 +425,7 @@ export function feedsApi(platform: Platform) {
       const subscriptions = await listSubscriptions(db, c.get("user").id);
       const images = imageSigner(db);
       return c.json(
-        { items: await Promise.all(subscriptions.map((s) => toFeedResponse(s, images))) },
+        { items: await Promise.all(subscriptions.map((s) => toFeedListItemResponse(s, images))) },
         200,
       );
     })
