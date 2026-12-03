@@ -354,6 +354,7 @@ describe("GET /api/v1/health：まとめ方", () => {
     expect(body.health.map((metric) => metric.metric)).toEqual([
       "subscription-fetch-failure",
       "subscription-quiet",
+      "bell-limited",
     ]);
     expect(new Set(body.health.map((metric) => metric.judgedAt))).toEqual(
       new Set([NOW.toISOString()]),
@@ -402,12 +403,12 @@ describe("GET /api/v1/health：まとめ方", () => {
     ]);
   });
 
-  it("購読が 1 つもないユーザーでは、どちらの指標も ok で、値と単位が null、対象が空", async () => {
+  it("購読もベルもないユーザーでは、すべての指標が ok で、値と単位が null、対象が空", async () => {
     const platform = setup();
     const user = await createUser();
     const body = await health(platform, user);
     expect(body.health).toEqual(
-      ["subscription-fetch-failure", "subscription-quiet"].map((metric) => ({
+      ["subscription-fetch-failure", "subscription-quiet", "bell-limited"].map((metric) => ({
         metric,
         state: "ok",
         value: null,
