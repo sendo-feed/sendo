@@ -1468,7 +1468,7 @@ export const FIXED_VALUES = {
     unit: "chars",
     decision: { file: "article-language.md", item: "2" },
   },
-  /** 判定入力の Unicode Alphabetic の文字がこれ未満なら insufficient */
+  /** 判定入力の Unicode Alphabetic の文字がこれ未満なら insufficient（かなが languageKanaLowestChars 以上なら ja） */
   languageLowestChars: {
     value: 40,
     unit: "chars",

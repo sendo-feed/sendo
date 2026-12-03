@@ -12,7 +12,8 @@ pub const DETECTOR: &str = "lingua-1.8.0-high-all75";
 pub const PIPELINE_REVISION: u32 = 2;
 const MAX_INPUT_BYTES: usize = 256 * 1024;
 const SAMPLE_CHARS: usize = 2000;
-/// 判定入力の文字（Unicode Alphabetic）がこれ未満なら insufficient（docs/decisions/article-language.md の 3）
+/// 判定入力の文字（Unicode Alphabetic）がこれ未満なら insufficient。ただしかなが MIN_KANA 以上なら ja
+/// （docs/decisions/article-language.md の 3）
 const MIN_LETTERS: usize = 40;
 /// 判定入力の文字が MIN_LETTERS 未満でも、かな（Script が Hiragana か Katakana）がこれ以上あれば
 /// Lingua に渡さず ja とする（同じく 3）。長音符「ー」や濁点の結合文字は Script が違うので数えない

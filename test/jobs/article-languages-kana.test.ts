@@ -37,7 +37,7 @@ const jsonFeed = (link: string) =>
     items: [{ id: link, url: link, title: TITLE, summary: SUMMARY }],
   });
 
-/** 増田と同じく、タイトルと要約の 2 行だけのページの本文（22 文字。100 文字に満たず、抜けなかったと記録する） */
+/** 増田と同じく、タイトルと要約の 2 行だけのページの本文（21 文字。100 文字に満たず、抜けなかったと記録する） */
 const SHORT_PAGE = `<p>${TITLE} ${SUMMARY}</p>`;
 /** 同じ 2 行に、数字と記号だけの行を足して 100 文字以上にしたページの本文（判定に使う文字は 20 字のまま） */
 const DATED_PAGE = `<p>${TITLE}</p><p>${SUMMARY}</p><p>${"2026-12-03 12:34:56 / ".repeat(4)}</p>`;
@@ -59,7 +59,7 @@ async function setUp(languageDetection: LanguageDetector, page: string) {
   // 抜いたページの本文。短すぎれば、抜く仕事が抜けなかったと記録する（content.md の 14）
   const pageContent: PageContentExtractor = {
     async extract() {
-      return { title: TITLE, html: page, textLength: [...page].length };
+      return { title: TITLE, html: page, textLength: 999 };
     },
     readArticlePage: unusedReadArticlePage,
   };
