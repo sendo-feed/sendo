@@ -2422,7 +2422,8 @@ describe("YouTube の動画の記事（docs/decisions/page-feeds.md の 10、con
     // YouTube のページと robots.txt は取りにいかず、oEmbed だけを 1 回取る
     expect(youtubeFetches(world)).toEqual([oembedUrl(VIDEO)]);
     expect(await queueRows(feedId)).toEqual([]);
-    // ほかの全文と同じく、解析を積む（抜けたと記録したときだけ積まれる）
+    // ほかの全文と同じく、言語の判定と解析を積む（解析は、抜けたと記録したときだけ積まれる）
+    expect(world.ran).toContain("detect-article-languages");
     expect(world.ran).toContain("analyze-articles");
     const content = await requestApp(
       world.platform,
