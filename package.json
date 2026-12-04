@@ -24,7 +24,7 @@
     "format": "biome check --write .",
     "test": "vitest run",
     "test:watch": "vitest",
-    "check": "pnpm typecheck && pnpm lint && node scripts/config-docs.mjs --check && pnpm check:rust && pnpm build:native && pnpm test",
+    "check": "pnpm typecheck && pnpm lint && node scripts/config-docs.mjs --check && node scripts/check-decision-refs.mjs && pnpm check:rust && pnpm build:native && pnpm test",
     "check:rust": "cargo fmt --all --check && cargo clippy --workspace --all-targets --locked -- -D warnings && cargo test --workspace --locked"
   },
   "devDependencies": {

@@ -1,0 +1,41 @@
+name: Reader decision refs
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  # sendo-reader の決定だけが変わった場合にも、最新 main とのずれに気づけるようにする。
+  # sendo-reader の項が振り直されると、関係のない PR でも落ちる。そのときは sendo の参照を直す
+  schedule:
+    - cron: "17 2 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  refs:
+    name: Sendo-reader decision refs
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # sendo の CI（pnpm check）に混ぜず、公開されている sendo-reader の main を一時ディレクトリに取る。
+      # 取れなければ、このワークフローだけが落ちる
+      - name: Checkout sendo-reader main
+        run: |
+          if ! git clone --depth 1 --branch main https://github.com/sendo-feed/sendo-reader.git "$RUNNER_TEMP/sendo-reader"; then
+            echo "::error::sendo-reader の main を取れなかった"
+            exit 1
+          fi
+          git -C "$RUNNER_TEMP/sendo-reader" rev-parse HEAD
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .node-version
+
+      - name: Check references to sendo-reader decisions
+        run: node scripts/check-decision-refs.mjs --reader "$RUNNER_TEMP/sendo-reader"
