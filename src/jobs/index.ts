@@ -4,7 +4,12 @@ import { analyzeArticles, runAnalysisBackfill } from "./article-analyses";
 import { detectArticleLanguages } from "./article-languages";
 import { indexArticleSearch } from "./article-search";
 import { runBundleBellNotification, runSendBellNotification } from "./bell-notifications";
-import { runCleanUp, sweepBellNotifications, sweepJobRuns } from "./clean-up";
+import {
+  runCleanUp,
+  sweepBellNotifications,
+  sweepJobRuns,
+  sweepPdfFetchAttempts,
+} from "./clean-up";
 import { runFetchFeed } from "./fetch-feed";
 import { runSendHealthAlert } from "./health-alerts";
 import { runImportFeeds } from "./import-feeds";
@@ -58,6 +63,10 @@ export async function runJob(platform: Platform, job: Job): Promise<void> {
     }
     case "clean-up-job-runs": {
       console.info("cleaned up", { jobRuns: await sweepJobRuns(platform) });
+      return;
+    }
+    case "clean-up-pdf-fetch-attempts": {
+      console.info("cleaned up", { pdfFetchAttempts: await sweepPdfFetchAttempts(platform) });
       return;
     }
     case "maintain-translations": {

@@ -26,6 +26,11 @@ export const jobSchema = z.discriminatedUnion("type", [
    * 片付けと、この仕事が、最後の文まで満杯に消したときに積む
    */
   z.object({ type: z.literal("clean-up-job-runs") }),
+  /**
+   * 片付けで消しきれなかった、24 時間より古い PDF の試みの記録の続き（docs/decisions/content.md の 27）。片付けと、
+   * この仕事が、最後の文まで満杯に消したときに積む
+   */
+  z.object({ type: z.literal("clean-up-pdf-fetch-attempts") }),
   z.object({ type: z.literal("index-article-search") }),
   /**
    * 未処理・古い版の言語判定を小分けに進める。定期実行と起動時に積む。articleIds があれば、その記事

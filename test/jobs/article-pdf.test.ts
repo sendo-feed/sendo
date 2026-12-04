@@ -889,6 +889,73 @@ describe("フィードごとに PDF を読みにいく試みの上限（PDF_FETC
     expect(await attemptsOf(t.article.feedId)).toBe(1);
   });
 
+  it("同じフィードの PDF を扱う仕事が並んでも、確かめてから確保するまでに上限を越えない", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const pdf = countingPdf();
+    const t = await setUp({
+      count: 3,
+      pdf: pdf.respond,
+      configValues: { pdfFetchesPerFeedPerDayCount: 1 },
+    });
+    await Promise.all(
+      t.feedArticles.map((article) =>
+        runJob(t.platform, { type: "extract-page", articleId: article.id }),
+      ),
+    );
+    expect(await attemptsOf(t.article.feedId)).toBe(1);
+    expect(pdf.counter.bodyReads).toBe(1);
+  });
+
+  it("同じ記事の PDF を読みにいった回は、仕事ごとに数える", async () => {
+    const t = await setUp({ queue: true });
+    // 取り込んだときの仕事が、PDF の本文の途中で切れる（確保した回は数える）
+    t.setRespond(() => {
+      const body = new ReadableStream<Uint8Array>(
+        {
+          pull(controller) {
+            controller.error(new Error("connection reset"));
+          },
+        },
+        { highWaterMark: 0 },
+      );
+      return new Response(body, { headers: { "content-type": "application/pdf" } });
+    });
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    await extractJob(t);
+    expect(await attemptsOf(t.article.feedId)).toBe(1);
+    // 1 日たって開くと、開いたときの仕事がもう一度読みにいき、もう 1 回数える
+    t.setRespond(() => new Response(t.bytes, { headers: { "content-type": "application/pdf" } }));
+    t.advance(FIXED_VALUES.pageContentRetryDays.value * 24 * 60 * 60 * 1000 + 60_000);
+    await requestApp(t.platform, t.contentPath, { token: t.user.token });
+    await t.runExtractJobs();
+    await expectStoredOnce(t);
+    expect(await attemptsOf(t.article.feedId)).toBe(2);
+  });
+
+  it("消しきれないほど古い試みの記録があれば、片付けは続きの仕事を積み、続きの仕事が消す", async () => {
+    const t = await setUp();
+    const platform = {
+      ...t.platform,
+      configValues: { ...t.platform.configValues, cleanUpRowsPerStatementCount: 100 },
+    };
+    const feedId = `feed-${crypto.randomUUID()}`;
+    // 1 回で消せる 400 行（4 回 × 100 行）を超える古い記録
+    await testDb
+      .prepare(
+        "INSERT INTO pdf_fetch_attempts (id, feed_id, attempted_at) SELECT lower(hex(randomblob(16))), ?, cast(unixepoch('subsec') * 1000 as integer) - 90000000 FROM json_each(?)",
+      )
+      .bind(feedId, JSON.stringify(Array.from({ length: 450 }, (_, i) => i)))
+      .run();
+    t.enqueued.length = 0;
+    expect((await runCleanUp(platform)).pdfFetchAttempts).toBe(400);
+    expect(t.enqueued).toContainEqual({ type: "clean-up-pdf-fetch-attempts" });
+    // 続きの仕事は、残りを消して満杯にならなければ、もう積まない
+    t.enqueued.length = 0;
+    await runJob(platform, { type: "clean-up-pdf-fetch-attempts" });
+    expect(await attemptsOf(feedId)).toBe(0);
+    expect(t.enqueued).toEqual([]);
+  });
+
   it("1 日 1 回の片付けが、24 時間より古い試みの記録を消す", async () => {
     const t = await setUp();
     await extractJob(t);

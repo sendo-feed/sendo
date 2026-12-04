@@ -1,6 +1,6 @@
 import { ACTIVITY_RETENTION_MS, collectExpiredArticleActivity } from "../db/activity";
 import { collectStaleCandidates, STALE_CANDIDATE_GRACE_MS } from "../db/article-analyses";
-import { collectOldPdfFetchAttempts, PDF_FETCH_WINDOW_MS } from "../db/article-pdfs";
+import { collectOldPdfFetchAttempts } from "../db/article-pdfs";
 import { ARTICLE_TAG_REMOVAL_RETENTION_MS, collectRemovedArticleTags } from "../db/article-tags";
 import { collectOldBellNotifications } from "../db/bell-notifications";
 import { BELL_REMOVAL_RETENTION_MS, collectRemovedBells } from "../db/bells";
@@ -49,8 +49,9 @@ export const SWEEP_ROUNDS = {
   bellNotifications: 4,
   contents: 2,
   candidates: 2,
-  // PDF の試みの記録は、1 つのフィードに 24 時間で上限の回数（既定 20）まで
-  pdfFetchAttempts: 2,
+  // PDF の試みの記録は、1 つのフィードに 24 時間で上限の回数（既定 20）までだが、フィードの数だけ増える。消しきれなければ
+  // 続きの仕事に回す（sweepPdfFetchAttempts）
+  pdfFetchAttempts: 4,
   // 実行の記録は 1 日に数千行増える（本番で購読 75 のとき）。消しきれなければ続きの仕事に回す
   // （sweepJobRuns。docs/decisions/system-status.md の 4）
   jobRuns: 20,
@@ -159,6 +160,23 @@ export async function sweepJobRuns(
   );
   if (removed === SWEEP_ROUNDS.jobRuns * batch) {
     await platform.jobs.enqueue([{ type: "clean-up-job-runs" }]);
+  }
+  return removed;
+}
+
+/**
+ * 24 時間より古い、PDF を読みにいった試みの記録を消す（docs/decisions/content.md の 27）。1 回の上限まで満杯に消したら、
+ * 続きの仕事を積む（1 つの仕事が扱う量に上限を置く。docs/decisions/jobs.md の 4）。消した数を返す
+ */
+export async function sweepPdfFetchAttempts(
+  platform: Pick<Platform, "db" | "jobs" | "configValues">,
+): Promise<number> {
+  const batch = platform.configValues.cleanUpRowsPerStatementCount;
+  const removed = await repeat(SWEEP_ROUNDS.pdfFetchAttempts, batch, () =>
+    collectOldPdfFetchAttempts(platform.db, { limit: batch }),
+  );
+  if (removed === SWEEP_ROUNDS.pdfFetchAttempts * batch) {
+    await platform.jobs.enqueue([{ type: "clean-up-pdf-fetch-attempts" }]);
   }
   return removed;
 }
@@ -276,10 +294,8 @@ export async function runCleanUp(
     }),
   );
 
-  // 24 時間より古い、PDF を読みにいった試みの記録（docs/decisions/content.md の 27）。数えるのは直前の 24 時間だけ
-  const pdfFetchAttempts = await repeat(SWEEP_ROUNDS.pdfFetchAttempts, batch, () =>
-    collectOldPdfFetchAttempts(db, { before: new Date(now - PDF_FETCH_WINDOW_MS), limit: batch }),
-  );
+  // 24 時間より古い、PDF を読みにいった試みの記録（docs/decisions/content.md の 27）。消しきれなければ、続きの仕事を積む
+  const pdfFetchAttempts = await sweepPdfFetchAttempts(platform);
 
   // 残す日数より古い仕事の実行の記録。消しきれなければ、続きの仕事を積む
   const jobRuns = await sweepJobRuns(platform);

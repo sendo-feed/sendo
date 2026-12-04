@@ -96,15 +96,18 @@ export async function reservePdfFetch(
   return reserved.length > 0;
 }
 
-/** 24 時間より古い試みの記録を、limit 行まで消す（1 日 1 回の片付け。docs/decisions/jobs.md の 12）。消した数を返す */
+/**
+ * 24 時間より古い試みの記録を、limit 行まで消す（1 日 1 回の片付け。docs/decisions/jobs.md の 12）。古さは、記録と同じく
+ * DB の時計で比べる（数えるのは 24 時間より新しいもの）。消した数を返す
+ */
 export async function collectOldPdfFetchAttempts(
   db: Database,
-  input: { before: Date; limit: number },
+  input: { limit: number },
 ): Promise<number> {
   const rows = await db.all<{ id: string }>(sql`
     delete from pdf_fetch_attempts
     where id in (
-      select id from pdf_fetch_attempts where attempted_at <= ${input.before.getTime()}
+      select id from pdf_fetch_attempts where attempted_at <= ${DB_NOW_MS} - ${PDF_FETCH_WINDOW_MS}
       order by attempted_at limit ${input.limit}
     )
     returning id

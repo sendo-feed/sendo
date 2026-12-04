@@ -204,7 +204,7 @@ export async function fetchPage(url: string, options: FetchPageOptions): Promise
           await res.body?.cancel().catch(() => {});
           return { url: current.href, contentType, bytes: new Uint8Array(), pdf: true };
         }
-        if (pdfLimits.beforeRead && !(await pdfLimits.beforeRead())) {
+        if (pdfLimits.beforeRead && !(await beforeRead(pdfLimits.beforeRead, res))) {
           await res.body?.cancel().catch(() => {});
           throw new FetchPageError("pdf_limit", "no pdf fetches left for the feed");
         }
@@ -242,11 +242,28 @@ export async function fetchPage(url: string, options: FetchPageOptions): Promise
     }
   } catch (error) {
     if (error instanceof FetchPageError) throw error;
+    // 確保（DB）の失敗は、取得の失敗にせず、そのまま投げる（仕事のやり直しに回す）
+    if (error instanceof BeforeReadError) throw error.cause;
     if (error instanceof TooLargeError) throw new FetchPageError("too_large", error.message);
     if (signal.aborted) {
       throw new FetchPageError("timeout", `timed out after ${deadline.currentMs}ms`);
     }
     throw new FetchPageError("network", error instanceof Error ? error.message : String(error));
+  }
+}
+
+/** beforeRead が投げた例外。取得の失敗（network）に変えないために包む */
+class BeforeReadError extends Error {
+  override readonly name = "BeforeReadError";
+}
+
+/** beforeRead を呼ぶ。投げたら、読み始めていない本文を閉じてから、包んで投げる */
+async function beforeRead(run: () => Promise<boolean>, res: Response): Promise<boolean> {
+  try {
+    return await run();
+  } catch (error) {
+    await res.body?.cancel().catch(() => {});
+    throw new BeforeReadError("beforeRead failed", { cause: error });
   }
 }
 

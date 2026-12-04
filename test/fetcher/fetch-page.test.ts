@@ -130,4 +130,32 @@ describe("PDF の応答の時間の上限", () => {
     ).rejects.toMatchObject({ code: "timeout" });
     expect(reserved).toBe(1);
   });
+
+  it("beforeRead が投げた例外（DB の失敗）は、本文を閉じてから、取得の失敗に変えずにそのまま投げる", async () => {
+    const failure = new Error("database is locked");
+    let cancelled = false;
+    const error = await fetchPage(url, {
+      fetch: (async () =>
+        new Response(
+          new ReadableStream<Uint8Array>(
+            {
+              cancel() {
+                cancelled = true;
+              },
+            },
+            { highWaterMark: 0 },
+          ),
+          { headers: { "content-type": "application/pdf" } },
+        )) as typeof fetch,
+      pdf: {
+        maxBytes: 1024,
+        timeoutMs: 1000,
+        beforeRead: async () => {
+          throw failure;
+        },
+      },
+    }).catch((e: unknown) => e);
+    expect(error).toBe(failure);
+    expect(cancelled).toBe(true);
+  });
 });
