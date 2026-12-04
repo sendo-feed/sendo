@@ -295,7 +295,7 @@ describe("取り込んだときに抜く", () => {
   it("DevelopersIO の登壇資料の記事のページの Speaker Deck の埋め込みは、本物の抜く処理を通しても、スライドの印を付けて置き、返す", async () => {
     // 2026-12-04 に https://dev.classmethod.jp/articles/aws-devops-agent-athena-cross-account-opsmethod/ から
     // 取ったページ。記事の文（見出し、要約、本文、本文の中の画像の alt と図の中身）は、長さをそろえた検証用の文に
-    // 置き換え、記事のデータを持つインラインの script の中身は空にした。サイトの枠とマークアップは取ったときのまま
+    // 置き換え、書き手の名前と著者のページ・画像の URL も検証用のものにし、記事のデータを持つインラインの script の中身は空にした。サイトの枠とマークアップは取ったときのまま
     const page = readFileSync(
       new URL("../fixtures/devio-speakerdeck-article.html", import.meta.url),
       "utf8",
