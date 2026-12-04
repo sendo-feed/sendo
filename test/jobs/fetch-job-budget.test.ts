@@ -1,6 +1,7 @@
-import { eq } from "drizzle-orm";
+import { and, eq, like } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { articles, jobQueue, jobRuns } from "../../src/db/schema";
+import { insertFeed } from "../../src/db/feeds";
+import { articles, feeds, jobQueue, jobRuns } from "../../src/db/schema";
 import { countJobQueue } from "../../src/db/system-status";
 import { hostGate } from "../../src/fetcher/polite-fetch";
 import { rustWorkArea } from "../../src/fetcher/rust-work-area";
@@ -64,6 +65,8 @@ type World = {
   releaseAll: () => void;
   /** 待たせている応答のうち、いちばん古いものを 404 で返す */
   releaseOne: () => void;
+  /** 待たせている応答を返し、これからの取得も待たせない */
+  close: () => void;
   /** 時計を進める */
   advance: (ms: number) => void;
   /** 動かした仕事の種類 */
@@ -142,19 +145,18 @@ async function createWorld(options: {
   const releaseAll = () => {
     for (const done of [...waiting]) done();
   };
-  worlds.push({
-    queue,
-    releaseAll: () => {
-      closed = true;
-      releaseAll();
-    },
-  });
+  const close = () => {
+    closed = true;
+    releaseAll();
+  };
+  worlds.push({ queue, releaseAll: close });
   return {
     platform,
     queue,
     feedId: feed.id,
     hanging: () => waiting.size,
     releaseAll,
+    close,
     releaseOne: () => {
       const [first] = waiting;
       first?.();
@@ -272,6 +274,10 @@ describe("外の仕事のメモリの予算（ちょうどまでは入り、超�
     const large = readConfigValues({ FETCH_JOBS_MEMORY_MIB: "560" }).fetchJobsMemoryMib;
     const a = await createWorld({ links: distinctLinks(30), fetchJobsMemoryMib: small });
     await vi.waitFor(() => expect(runningOf(a.queue, "extract-page")).toBe(5));
+    // 同じ DB の仕事を取り合わないように、前の世界を止めて片付けてから動かす
+    a.close();
+    await a.queue.stop();
+    await testDb.exec("DELETE FROM job_queue");
     const b = await createWorld({ links: distinctLinks(30), fetchJobsMemoryMib: large });
     await vi.waitFor(() => expect(runningOf(b.queue, "extract-page")).toBe(20));
   });
@@ -330,7 +336,7 @@ describe("同じホストの順番を待つ外の仕事", () => {
         firstRunAt: jobQueue.firstRunAt,
       })
       .from(jobQueue)
-      .where(eq(jobQueue.attempts, 0))
+      .where(and(eq(jobQueue.attempts, 0), like(jobQueue.job, '%"extract-page"%')))
       .all();
     expect(rows).toHaveLength(2);
     for (const row of rows) {
@@ -363,7 +369,7 @@ describe("同じホストの順番を待つ外の仕事", () => {
           attempts: jobQueue.attempts,
         })
         .from(jobQueue)
-        .where(eq(jobQueue.attempts, 0))
+        .where(and(eq(jobQueue.attempts, 0), like(jobQueue.job, '%"extract-page"%')))
         .all();
       expect(again).toEqual([
         { runAt: new Date(START.getTime() + 2000), firstRunAt: START, attempts: 0 },
@@ -397,8 +403,8 @@ describe("途中でプロセスが落ちたとき", () => {
     let clock = new Date(START.getTime() + 1);
     const restarted = createSqliteJobQueue(world.platform.db, { now: () => clock });
     const ran: Job["type"][] = [];
-    expect(await restarted.runDue(async (job) => void ran.push(job.type))).toBe(0);
-    expect(ran).toEqual([]);
+    await restarted.runDue(async (job) => void ran.push(job.type));
+    expect(ran.filter((type) => type === "extract-page")).toEqual([]);
 
     clock = new Date(START.getTime() + LEASE_MS);
     await restarted.runDue(async (job) => void ran.push(job.type));
@@ -481,5 +487,130 @@ describe("Rust の作業の領域", () => {
       .where(eq(articles.feedId, world.feedId))
       .all();
     expect(extracted).toHaveLength(2);
+  });
+});
+
+describe("取り出しの途中で失敗したとき", () => {
+  it("同じ回に取り出した仕事は動かし、予算と予約を返す。次の回で残りを取り出す", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const { platform } = createTestPlatform();
+    const clock = START;
+    let calls = 0;
+    const released: number[] = [];
+    const queue = createSqliteJobQueue(platform.db, {
+      now: () => clock,
+      fetchJobsMemoryMib: 140,
+      // 2 本目の確かめで文が失敗する
+      sameHostCheck: async () => {
+        calls++;
+        if (calls === 2) throw new Error("database is locked");
+        const index = calls;
+        return { release: () => void released.push(index) };
+      },
+    });
+    await queue.enqueue(
+      Array.from({ length: 3 }, () => ({ type: "extract-page" as const, articleId: "a" })),
+    );
+    const ran: Job["type"][] = [];
+    expect(await queue.runDue(async (job) => void ran.push(job.type))).toBe(1);
+    expect(released).toEqual([1]);
+    // 予算は返っていて、残りの 2 本を次の回で取り出せる
+    expect(await queue.runDue(async (job) => void ran.push(job.type))).toBe(2);
+    expect(ran).toEqual(["extract-page", "extract-page", "extract-page"]);
+    expect(released).toEqual([1, 3, 4]);
+  });
+});
+
+describe("取り出しの順", () => {
+  it("同じホストの順番を待つ行が候補の数より多く並んでも、取り出しは区切られ、後ろの別のホストの仕事と内の仕事が動く", async () => {
+    const { platform } = createTestPlatform();
+    const clock = new Date(START.getTime() + 1);
+    let checks = 0;
+    const queue = createSqliteJobQueue(platform.db, {
+      now: () => clock,
+      // 同じホストの行は、いつも取得中で積み直す
+      sameHostCheck: async (job) => {
+        checks++;
+        return job.type === "extract-page" && job.articleId.startsWith("same-")
+          ? { requeueMs: 1000 }
+          : { release: () => {} };
+      },
+    });
+    await queue.enqueue(
+      Array.from({ length: 100 }, (_, i) => ({
+        type: "extract-page" as const,
+        articleId: `same-${i}`,
+      })),
+      { runAt: START },
+    );
+    await queue.enqueue([{ type: "extract-page", articleId: "other" }], { runAt: clock });
+    await queue.enqueue([{ type: "clean-up-job-runs" }]);
+    const ran: Job[] = [];
+    // 1 回の取り出しは、候補を読む回数の上限で区切る（100 件を確かめ終える前に戻る）
+    expect(await queue.runDue(async (job) => void ran.push(job))).toBe(1);
+    expect(checks).toBeLessThan(100);
+    // 取り出しのループは寝ずに続きを読み、後ろの仕事に届く
+    queue.start(async (job) => void ran.push(job));
+    worlds.push({ queue, releaseAll: () => {} });
+    await vi.waitFor(() =>
+      expect(ran).toContainEqual({ type: "extract-page", articleId: "other" }),
+    );
+    expect(ran.filter((job) => job.type === "extract-page")).toHaveLength(1);
+    expect(ran).toContainEqual({ type: "clean-up-job-runs" });
+  });
+
+  it("取り分に満たない区分の先頭が予算の残りに収まらなければ、後ろの収まる仕事も動かさずに待つ", async () => {
+    const { platform } = createTestPlatform();
+    const { db } = platform;
+    let clock = START;
+    // 150MiB の予算。取り分は 37.5MiB
+    const queue = createSqliteJobQueue(db, { now: () => clock, fetchJobsMemoryMib: 150 });
+    const gates: (() => void)[] = [];
+    const running: Job[] = [];
+    queue.start(async (job) => {
+      running.push(job);
+      await new Promise<void>((resolve) => gates.push(resolve));
+      running.splice(running.indexOf(job), 1);
+    });
+    worlds.push({
+      queue,
+      releaseAll: () => {
+        for (const resolve of gates.splice(0)) resolve();
+      },
+    });
+    // フィードの取得に待ちがないので、記事の中身の仕事が 5 本（140MiB）借りて動き、残りは 10MiB
+    await queue.enqueue(
+      Array.from({ length: 5 }, (_, i) => ({ type: "extract-page" as const, articleId: `a${i}` })),
+    );
+    await vi.waitFor(() => expect(running).toHaveLength(5));
+
+    // サイトマップの方式のフィード（20MiB）のあとに、ふつうのフィード（10MiB）を積む
+    const sitemap = crypto.randomUUID();
+    await insertFeed(db, { id: sitemap, url: `https://${sitemap}.example.com/`, now: START });
+    await db
+      .update(feeds)
+      .set({ pageKey: sitemap, sitemapPrefixes: ["/blog/"] })
+      .where(eq(feeds.id, sitemap))
+      .run();
+    const plain = crypto.randomUUID();
+    await insertFeed(db, { id: plain, url: `https://${plain}.example.com/feed.xml`, now: START });
+    clock = new Date(START.getTime() + 1);
+    await queue.enqueue([{ type: "fetch-feed", feedId: sitemap }]);
+    clock = new Date(START.getTime() + 2);
+    await queue.enqueue([{ type: "fetch-feed", feedId: plain }]);
+    await queue.enqueue([{ type: "clean-up-job-runs" }]);
+    // 内の仕事は動くが、フィードの取得はどちらも動かない（後ろのふつうのフィードは 10MiB に収まるが、先頭を待つ）
+    await vi.waitFor(() => expect(running).toContainEqual({ type: "clean-up-job-runs" }));
+    expect(running.filter((job) => job.type === "fetch-feed")).toEqual([]);
+
+    // 記事の中身が 1 本終わって 38MiB 空くと、先頭のサイトマップ、続いてふつうのフィードが動く
+    const first = running.findIndex((job) => job.type === "extract-page");
+    gates.splice(first, 1)[0]?.();
+    await vi.waitFor(() =>
+      expect(running.filter((job) => job.type === "fetch-feed")).toEqual([
+        { type: "fetch-feed", feedId: sitemap },
+        { type: "fetch-feed", feedId: plain },
+      ]),
+    );
   });
 });

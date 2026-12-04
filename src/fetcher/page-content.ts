@@ -116,8 +116,8 @@ function extractOnce(
     return running.task;
   }
   const ticket = new GateTicket(priority);
-  // 抜く仕事（外の仕事）だけが Rust の作業の領域を使う。あとから読者の位置へ並び直しても、外の仕事のまま
-  // （docs/decisions/jobs.md の 2）
+  // 抜く仕事（外の仕事）だけが Rust の作業の領域を使う（docs/decisions/jobs.md の 2）。抜く仕事が動いている記事を読者が
+  // 開くと、読者はその仕事に合流するので、照合は外の仕事として作業の領域の順を待つ
   const workArea = priority === "background" ? rustWorkArea : undefined;
   const task = extractAndRecord(platform, extractor, article, ticket, workArea).finally(() =>
     inflight.delete(article.id),

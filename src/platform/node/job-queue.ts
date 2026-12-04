@@ -91,6 +91,13 @@ export const INNER_CONCURRENCY = FIXED_VALUES.innerJobConcurrencyCount.value;
 /** 外の仕事の候補を、区分ごとに 1 回で読む数。外の仕事は同時にこれより多くは動かない */
 const FETCH_CANDIDATES_PER_CATEGORY = FETCH_JOB_CONCURRENCY;
 
+/**
+ * 1 回の取り出しで候補を読む回数の上限。同じホストの順番を待つ行が多いと、読んだ候補を積み直しで使い切るたびに
+ * 読み直すことになり、1 回の取り出しが長くなって内の仕事も取り出せなくなる。上限で区切ったときは、ループを寝かせず
+ * にすぐ次の回で続きを読む（積み直した行は時期が先へ送られているので、次の回はその後ろから読める）
+ */
+const FETCH_CANDIDATE_READS_PER_CLAIM = 2;
+
 /** 積まれた知らせがなくても、表を見に行く間隔（やり直しの時期や、指定した時刻が来た仕事を拾う） */
 const POLL_INTERVAL_MS = FIXED_VALUES.jobPollIntervalSeconds.value * 1000;
 
@@ -190,6 +197,8 @@ type Claimed = { row: JobRow; release: () => void };
 function pickNext(
   pending: Record<FetchJobCategory, FetchCandidate[]>,
   budget: FetchJobBudget,
+  /** この回で、動かせずに飛ばした候補がある区分（そのあとの候補は、もう順の先頭ではない） */
+  skipped: Record<FetchJobCategory, boolean>,
 ): { candidate: FetchCandidate; head: boolean } | null {
   const feedUnder = budget.underShare("feed");
   const contentUnder = budget.underShare("content");
@@ -197,7 +206,7 @@ function pickNext(
     const first: FetchJobCategory = feedUnder ? "feed" : "content";
     const second: FetchJobCategory = feedUnder ? "content" : "feed";
     const candidate = pending[first].shift();
-    if (candidate) return { candidate, head: true };
+    if (candidate) return { candidate, head: !skipped[first] };
     const rest = pending[second].shift();
     return rest ? { candidate: rest, head: false } : null;
   }
@@ -207,7 +216,7 @@ function pickNext(
   const category: FetchJobCategory =
     !content || (feed && earlier(feed, content)) ? "feed" : "content";
   const candidate = pending[category].shift();
-  return candidate ? { candidate, head: feedUnder } : null;
+  return candidate ? { candidate, head: feedUnder && !skipped[category] } : null;
 }
 
 function earlier(a: FetchCandidate, b: FetchCandidate): boolean {
@@ -421,6 +430,26 @@ export function createSqliteJobQueue(
         ),
       )
       .run();
+    wakeAfter(delayMs);
+  }
+
+  /**
+   * 積み直した行の時期が来たら、5 秒の見回りを待たずに取り出しのループを起こす（同じホストの記事を、前の取得が
+   * 終わって間隔が空いたらすぐに流す）。いちばん早いものだけを覚える
+   */
+  let wakeTimer: { at: number; timer: ReturnType<typeof setTimeout> } | undefined;
+  function wakeAfter(delayMs: number): void {
+    if (stopped) return;
+    const at = Date.now() + delayMs;
+    if (wakeTimer !== undefined && wakeTimer.at <= at) return;
+    if (wakeTimer !== undefined) clearTimeout(wakeTimer.timer);
+    wakeTimer = {
+      at,
+      timer: setTimeout(() => {
+        wakeTimer = undefined;
+        notify();
+      }, delayMs),
+    };
   }
 
   /** 確かめて通った外の仕事を、その行の ID で取り出す。取り出す文の中で、まだ取り出せることを確かめる */
@@ -449,9 +478,22 @@ export function createSqliteJobQueue(
    * 外の仕事を、予算と取り分の中で limit 個まで取り出し、確保する（docs/decisions/jobs.md の 2）。同じホストの順番を
    * 待つ行は積み直し、読んだ候補を積み直しで使い切ったら読み直す
    */
-  async function claimFetchJobs(limit: number): Promise<Claimed[]> {
+  async function claimFetchJobs(limit: number): Promise<{ claimed: Claimed[]; unread: boolean }> {
     const claimed: Claimed[] = [];
-    while (claimed.length < limit) {
+    let unread = false;
+    try {
+      unread = await claimFetchJobsInto(claimed, limit);
+    } catch (error) {
+      // 途中で文が失敗しても、取り出した分は動かす（動かせば、終わったときに予算と予約を返す）。残りは次の回で拾う
+      console.error("could not claim fetch jobs", loggableError(error));
+    }
+    return { claimed, unread };
+  }
+
+  /** 読む回数の上限で区切り、読んでいない待ちが残っていれば true を返す */
+  async function claimFetchJobsInto(claimed: Claimed[], limit: number): Promise<boolean> {
+    for (let reads = 0; claimed.length < limit; reads++) {
+      if (reads >= FETCH_CANDIDATE_READS_PER_CLAIM) return true;
       const at = now();
       const pending: Record<FetchJobCategory, FetchCandidate[]> = {
         feed: await fetchCandidates("feed", at),
@@ -466,8 +508,9 @@ export function createSqliteJobQueue(
       const waiting = { feed: pending.feed.length, content: pending.content.length };
       let requeued = false;
       let blocked = false;
+      const skipped = { feed: false, content: false };
       while (claimed.length < limit) {
-        const next = pickNext(pending, budget);
+        const next = pickNext(pending, budget, skipped);
         if (next === null) break;
         const { candidate, head } = next;
         const { category } = candidate;
@@ -479,6 +522,7 @@ export function createSqliteJobQueue(
             blocked = true;
             break;
           }
+          skipped[category] = true;
           continue;
         }
         const decision =
@@ -499,6 +543,7 @@ export function createSqliteJobQueue(
         }
         waiting[category]--;
         if (row === undefined) continue;
+        // 確保と予約を、取り出した行と一緒に返す（ここから先で投げないので、返し漏れない）
         const releaseBudget = budget.reserve(category, candidate.bytes);
         claimed.push({
           row,
@@ -509,9 +554,9 @@ export function createSqliteJobQueue(
         });
       }
       // 積み直しで時期の来た行が減ったときだけ、読んでいない待ちを読み直す
-      if (blocked || !requeued || !(more.feed || more.content)) break;
+      if (blocked || !requeued || !(more.feed || more.content)) return false;
     }
-    return claimed;
+    return false;
   }
 
   async function remove(id: string): Promise<void> {
@@ -639,13 +684,21 @@ export function createSqliteJobQueue(
   }
 
   /** 内の仕事を innerLimit 個まで、外の仕事を予算と取り分の中で fetchLimit 個まで取り出す */
-  async function claim(innerLimit: number, fetchLimit: number): Promise<Claimed[]> {
+  /**
+   * 内の仕事を innerLimit 個まで、外の仕事を予算と取り分の中で fetchLimit 個まで取り出す。unread は、外の仕事の候補を
+   * 読む回数の上限で区切り、読んでいない待ちが残っていること
+   */
+  async function claim(
+    innerLimit: number,
+    fetchLimit: number,
+  ): Promise<{ claimed: Claimed[]; unread: boolean }> {
     const inner = (await claimInner(innerLimit)).map((row) => ({ row, release: noop }));
-    return [...inner, ...(await claimFetchJobs(fetchLimit))];
+    const fetched = await claimFetchJobs(fetchLimit);
+    return { claimed: [...inner, ...fetched.claimed], unread: fetched.unread };
   }
 
   async function runDue(run: JobRunner, limit?: number): Promise<number> {
-    const claimed = await claim(limit ?? innerConcurrency, limit ?? FETCH_JOB_CONCURRENCY);
+    const { claimed } = await claim(limit ?? innerConcurrency, limit ?? FETCH_JOB_CONCURRENCY);
     await Promise.all(claimed.map((item) => process(item, run)));
     return claimed.length;
   }
@@ -678,12 +731,17 @@ export function createSqliteJobQueue(
   async function runLoop(run: JobRunner): Promise<void> {
     while (!stopped) {
       let claimed = 0;
+      let unread = false;
       // ここから先に来た知らせは、取り出したあとに見落とさないように覚えておく
       pending = false;
       try {
         // 内の仕事は空いている本数だけ、外の仕事は予算と本数の中で取り出す（互いの枠と予算は使わない）
-        const rows = await claim(innerConcurrency - innerActive, FETCH_JOB_CONCURRENCY);
+        const { claimed: rows, unread: more } = await claim(
+          innerConcurrency - innerActive,
+          FETCH_JOB_CONCURRENCY,
+        );
         claimed = rows.length;
+        unread = more;
         for (const item of rows) {
           const inner = item.release === noop;
           if (inner) innerActive++;
@@ -705,7 +763,8 @@ export function createSqliteJobQueue(
         console.error("could not claim jobs", loggableError(error));
       }
       // 取り出せるものがなければ（手がいっぱいか、予算が空くのを待つときも）、知らせを待つ
-      if (!stopped && claimed === 0) await sleep();
+      // 読んでいない待ちが残るときは、寝ずに次の回で続きを読む
+      if (!stopped && claimed === 0 && !unread) await sleep();
     }
   }
 
@@ -793,6 +852,8 @@ export function createSqliteJobQueue(
     },
     async stop() {
       stopped = true;
+      if (wakeTimer !== undefined) clearTimeout(wakeTimer.timer);
+      wakeTimer = undefined;
       notify();
       await loop;
       await Promise.allSettled(active.keys());

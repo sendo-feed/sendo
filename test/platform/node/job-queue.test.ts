@@ -77,17 +77,19 @@ describe("仕事の表", () => {
       await queue.enqueue([BACKFILL], { onlyIfIdle: true });
       expect(await rows()).toHaveLength(1);
 
-      let release: () => void = () => {};
+      let release: (() => void) | undefined;
       const running = queue.runDue(
         () =>
           new Promise<void>((resolve) => {
             release = resolve;
           }),
       );
-      await vi.waitFor(async () => expect((await rows())[0]?.attempts).toBe(1));
+      // 取り出して、動き始めるまで待つ（内の仕事を取り出したあと、外の仕事も確かめてから動かす）
+      await vi.waitFor(() => expect(release).toBeDefined());
+      expect((await rows())[0]?.attempts).toBe(1);
       await queue.enqueue([BACKFILL], { onlyIfIdle: true });
       expect(await rows()).toHaveLength(1);
-      release();
+      release?.();
       await running;
       await queue.enqueue([BACKFILL], { onlyIfIdle: true });
       expect(await rows()).toHaveLength(1);
