@@ -1,7 +1,7 @@
 # ユーザーと認証
 
 - 状態：提案中
-- 関連：[テックスタック](tech-stack.md)、[インセプションデッキ](../inception-deck.md)、[技術構成](../tech-deck.md)、[裏の仕事の実行状況](system-status.md)（管理者）
+- 関連：[テックスタック](tech-stack.md)、[インセプションデッキ](../inception-deck.md)、[技術構成](../tech-deck.md)、[裏の仕事の実行状況](system-status.md)（管理者）、[攻撃者の想定](security.md)（許可した利用者と外の人の扱い）
 
 ## 決定
 

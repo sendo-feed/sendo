@@ -1,7 +1,7 @@
 # 記事の本文
 
 - 状態：提案中
-- 関連：[画像の中継とサムネイル](images.md)、[差分同期](sync.md)、[記事の一覧のページからのフィード](page-feeds.md)、[古い記事の片付け](retention.md)、[仕事の流し方](jobs.md)、[テックスタック](tech-stack.md)（Rust）、[コンテナ版](container.md)（1 つのプロセスで動かす）、[MCP サーバー](mcp.md)、[Discord チャンネルの購読](discord.md)、[設定できる値の一覧](config-values.md)
+- 関連：[画像の中継とサムネイル](images.md)、[差分同期](sync.md)、[記事の一覧のページからのフィード](page-feeds.md)、[古い記事の片付け](retention.md)、[仕事の流し方](jobs.md)、[テックスタック](tech-stack.md)（Rust）、[コンテナ版](container.md)（1 つのプロセスで動かす）、[MCP サーバー](mcp.md)、[Discord チャンネルの購読](discord.md)、[設定できる値の一覧](config-values.md)、[攻撃者の想定](security.md)
 
 本文の出どころは、**A：フィードに入っている本文**と、**B：記事のページから抜いた本文**の 2 つ。どちらも扱う。記事の URL が PDF のときは、PDF を保管して配り、PDF から抜いた文字を B にする（27〜31）。保管する PDF の合計と、フィードごとに PDF を読みにいく回数には上限を置き、PDF を取る・抜くのは裏の仕事だけにする（27、28）。PDF を配る応答には、同時の数と送り終えるまでの期限の上限を置く（29）。本文の中の YouTube の動画と Speaker Deck のスライドの埋め込みには、クライアントが読む共通の印を付ける（2、23〜26、32〜35）。
 
