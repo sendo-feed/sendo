@@ -65,7 +65,10 @@ const ACCEPT = [
   "*/*;q=0.5",
 ].join(", ");
 
-const DEFAULTS = { timeoutMs: 15_000, maxBytes: 5 * 1024 * 1024, maxRedirects: 5 };
+/** フィードの本体の大きさの上限（docs/decisions/fetch.md の 2 の「フィード」） */
+export const FEED_MAX_BYTES = 5 * 1024 * 1024;
+
+const DEFAULTS = { timeoutMs: 15_000, maxBytes: FEED_MAX_BYTES, maxRedirects: 5 };
 
 /**
  * フィードを取得する。

@@ -37,6 +37,7 @@ import { resolveImgurPosts } from "./imgur-posts";
 import { createPageFetchBudget, type PageFetchBudget, resolvePageImages } from "./page-images";
 import { htmlToText } from "./parse-feed";
 import { hostGate, politeFetchPage, robots } from "./polite-fetch";
+import { type RustWorkArea, rustWorkArea } from "./rust-work-area";
 import { speakerdeckSlidePageUrl } from "./speakerdeck";
 import { fetchSpeakerdeckCover, speakerdeckCoverFromSlidePage } from "./speakerdeck-cover";
 import { fetchSpeakerdeckSlideId } from "./speakerdeck-oembed";
@@ -115,7 +116,10 @@ function extractOnce(
     return running.task;
   }
   const ticket = new GateTicket(priority);
-  const task = extractAndRecord(platform, extractor, article, ticket).finally(() =>
+  // 抜く仕事（外の仕事）だけが Rust の作業の領域を使う。あとから読者の位置へ並び直しても、外の仕事のまま
+  // （docs/decisions/jobs.md の 2）
+  const workArea = priority === "background" ? rustWorkArea : undefined;
+  const task = extractAndRecord(platform, extractor, article, ticket, workArea).finally(() =>
     inflight.delete(article.id),
   );
   inflight.set(article.id, { task, ticket });
@@ -127,9 +131,10 @@ async function extractAndRecord(
   extractor: PageContentExtractor,
   article: { id: string; url: string },
   ticket: GateTicket,
+  workArea: RustWorkArea | undefined,
 ): Promise<PageContentResult> {
   if (!(await canStoreArticles(platform))) return { status: "unavailable" };
-  const html = await extract(platform, extractor, article, ticket);
+  const html = await extract(platform, extractor, article, ticket, workArea);
   if (html === null) {
     await recordFailedPageContent(platform.db, { articleId: article.id, now: platform.now() });
     // ページの判定を待たずに、訳すかどうかを決める（docs/decisions/jobs.md の 13）
@@ -164,6 +169,7 @@ async function extract(
   extractor: PageContentExtractor,
   article: { id: string; url: string },
   ticket: GateTicket,
+  workArea: RustWorkArea | undefined,
 ): Promise<string | null> {
   // 記事の URL が YouTube の動画なら、YouTube のページを取りにいかず、印のリンク 1 つだけの全文にする（決定の 24）。
   // 印には、oEmbed の画像を足す（決定の 25。下限は確かめない）
@@ -204,6 +210,7 @@ async function extract(
     page,
     extracted,
     ticket,
+    workArea,
     detail,
   });
 }
@@ -357,11 +364,16 @@ export async function finishExtractedContent(
     page: { url: string; bytes: Uint8Array };
     extracted: ExtractedPage | null;
     ticket: GateTicket;
+    /**
+     * 本文の画像の照合で使う Rust の作業の領域（docs/decisions/jobs.md の 2）。外の仕事（抜く仕事、記事の一覧のページ
+     * から作るフィードの記事のページの仕事）だけが渡す。読者が開いたときの抜き取りは渡さない
+     */
+    workArea?: RustWorkArea | undefined;
     /** ログに添える情報 */
     detail: Record<string, unknown>;
   },
 ): Promise<string | null> {
-  const { page, extracted, ticket, detail } = input;
+  const { page, extracted, ticket, workArea, detail } = input;
   if (extracted === null) {
     console.warn("no readable content in the article page", detail);
     return null;
@@ -422,6 +434,7 @@ export async function finishExtractedContent(
       isAllowed,
       run,
       budget,
+      workArea,
     });
     html = sanitizeHtml(html, page.url);
     if (new TextEncoder().encode(html).byteLength > MAX_CONTENT_BYTES) html = original;

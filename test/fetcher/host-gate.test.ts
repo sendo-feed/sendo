@@ -283,3 +283,49 @@ describe("HostGate", () => {
     });
   });
 });
+
+describe("ジョブの表が取り出す前の確かめ（docs/decisions/jobs.md の 2）", () => {
+  it("記録のないホストと、前の取得から間隔が空いたホストは待たない。取得中と間隔の途中は、前の取得の長さ ＋ 間隔を返し、上限で切る", async () => {
+    const clock = fakeClock();
+    const gate = new HostGate({ intervalMs: 1000, ...clock });
+    expect(gate.waitBeforeStart("a.example", 11_000)).toBeNull();
+
+    // 取得中（まだ終えた取得がない）なら、間隔だけ
+    const first = deferred();
+    const running = gate.run("a.example", "background", () => first.promise);
+    await Promise.resolve();
+    expect(gate.waitBeforeStart("a.example", 11_000)).toBe(1000);
+
+    // 3 秒かかって終わった直後は、3 秒 ＋ 1 秒。ちょうど間隔が過ぎたら待たない
+    clock.advance(3000);
+    first.resolve();
+    await running;
+    expect(gate.waitBeforeStart("a.example", 11_000)).toBe(4000);
+    clock.advance(999);
+    expect(gate.waitBeforeStart("a.example", 11_000)).toBe(4000);
+    clock.advance(1);
+    expect(gate.waitBeforeStart("a.example", 11_000)).toBeNull();
+
+    // 20 秒かかった取得のあとは、上限の 11 秒で切る
+    await gate.run("a.example", "background", async () => clock.advance(20_000));
+    expect(gate.waitBeforeStart("a.example", 11_000)).toBe(11_000);
+  });
+
+  it("予約したホストは、取りにいき始めるか予約を返すまで取得中とみなす", async () => {
+    const clock = fakeClock();
+    const gate = new HostGate({ intervalMs: 1000, ...clock });
+    const release = gate.reserve("b.example");
+    expect(gate.waitBeforeStart("b.example", 11_000)).toBe(1000);
+    release();
+    release();
+    expect(gate.waitBeforeStart("b.example", 11_000)).toBeNull();
+
+    // 取りにいき始めたら予約は外れ、終えて間隔が過ぎれば待たない
+    gate.reserve("b.example");
+    await gate.run("b.example", "background", async () => {
+      expect(gate.waitBeforeStart("b.example", 11_000)).toBe(1000);
+    });
+    clock.advance(1000);
+    expect(gate.waitBeforeStart("b.example", 11_000)).toBeNull();
+  });
+});

@@ -17,7 +17,9 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { createApp } from "../../app";
+import { hostGate } from "../../fetcher/polite-fetch";
 import { runJob } from "../../jobs";
+import { createSameHostCheck } from "../../jobs/fetch-host";
 import { enqueueLanguageDetection, runScheduled } from "../../jobs/schedule";
 import { prepareTagJudging } from "../../jobs/tag-judging";
 import { createSystemSampler } from "../../system-status/sampler";
@@ -150,7 +152,12 @@ async function runServer(env: NodeEnv): Promise<void> {
     invalidPublicOrigin: publicOrigin === null,
   });
   // ジョブの表が変わったら、今の状態が変わったことを知らせる（docs/decisions/system-status.md の 15）
-  const jobs = createSqliteJobQueue(database.db, { onChange: () => status.updates.notify() });
+  // 外の仕事は、メモリの予算の中で動かし、取り出す前に同じホストの順番を確かめる（docs/decisions/jobs.md の 2）
+  const jobs = createSqliteJobQueue(database.db, {
+    fetchJobsMemoryMib: configValues.fetchJobsMemoryMib,
+    sameHostCheck: createSameHostCheck(database.db, hostGate),
+    onChange: () => status.updates.notify(),
+  });
   // 重い読み取りは、別のスレッドで同じファイルを開いて流す（決定の 5）
   const heavyRead = createWorkerHeavyRead(database.url);
   const platform = createNodePlatform({

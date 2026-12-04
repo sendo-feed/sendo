@@ -412,11 +412,18 @@ describe("今の状態（docs/decisions/system-status.md の 3、6）", () => {
           attempts: 2,
           runAt: at(-MINUTE),
         },
+        // 内の仕事は 1 本ずつ取り出すので、時期のあとのこの行は取り出されずに残る
+        {
+          id: "due-later",
+          job: JSON.stringify({ type: "maintain-translations" }),
+          attempts: 1,
+          runAt: at(-MINUTE / 2),
+        },
         { id: "broken", job: "{", attempts: 0, runAt: at(HOUR) },
       ])
       .run();
 
-    // 時期の来た仕事を 1 つ動かしている間に読む（取り出すのは時期の古いものから）
+    // 時期の来た内の仕事と外の仕事を 1 つずつ動かしている間に読む（取り出すのは、それぞれ時期の古いものから）
     let release: () => void = () => {};
     const running = queue.runDue(
       () =>
@@ -425,24 +432,29 @@ describe("今の状態（docs/decisions/system-status.md の 3、6）", () => {
         }),
       1,
     );
-    await vi.waitFor(() => expect(queue.running()).toHaveLength(1));
+    await vi.waitFor(() => expect(queue.running()).toHaveLength(2));
 
     const response = await requestApp(platform, "/api/v1/admin/status");
     const text = await response.text();
     const body = JSON.parse(text) as StatusJson;
     expect(body.collectedAt).toBe(now().toISOString());
-    expect(body.running).toEqual([
-      { type: "fetch-feed", attempt: 1, startedAt: now().toISOString() },
-    ]);
+    expect(body.running).toEqual(
+      expect.arrayContaining([
+        { type: "clean-up", attempt: 3, startedAt: now().toISOString() },
+        { type: "fetch-feed", attempt: 1, startedAt: now().toISOString() },
+      ]),
+    );
+    expect(body.running).toHaveLength(2);
     expect(body.jobQueue).toEqual([
       {
+        // 動いている 1 つは、借りの途中として数える
         type: "clean-up",
         unclaimedDue: 0,
         oldestUnclaimedDueAt: null,
         oldestRunnableDueAt: null,
         unclaimedScheduled: 0,
-        claimedPending: 0,
-        claimedDue: 1,
+        claimedPending: 1,
+        claimedDue: 0,
       },
       {
         // 動いている 1 つは、借りの途中として数える
@@ -471,6 +483,15 @@ describe("今の状態（docs/decisions/system-status.md の 3、6）", () => {
         unclaimedScheduled: 0,
         claimedPending: 1,
         claimedDue: 0,
+      },
+      {
+        type: "maintain-translations",
+        unclaimedDue: 0,
+        oldestUnclaimedDueAt: null,
+        oldestRunnableDueAt: null,
+        unclaimedScheduled: 0,
+        claimedPending: 0,
+        claimedDue: 1,
       },
     ]);
     for (const hidden of ["feed-secret", "other-user-id"]) {
@@ -540,7 +561,7 @@ describe("今の状態（docs/decisions/system-status.md の 3、6）", () => {
           release = resolve;
         }),
     );
-    await vi.waitFor(() => expect(queue.running()).toHaveLength(1));
+    await vi.waitFor(() => expect(queue.running()).toHaveLength(2));
     const started = await status();
     expect(started.collectedAt).toBe(before.collectedAt);
     expect(started.running.map((job) => job.type)).toEqual(["clean-up"]);
