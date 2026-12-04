@@ -11,7 +11,7 @@ Sendo は、オープンソースのフィード集約サーバーです。
 - **自分で持てる**：セルフホストして、データも設定も手元に置ける
 
 > [!NOTE]
-> Phase 1（MVP）は完了し、Feedly の OPML を移して sendo-reader で毎日読む段階に入りました。いまは Phase 2 を進めています。記事のページからの全文抽出は実装済みです。[機能と達成状況](docs/features.md)
+> Phase 1（MVP）は完了し、Feedly の OPML を移して sendo-reader で毎日読む段階に入りました。いまは Phase 2 と Phase 3 を並べて進めています。Phase 2 は、全文抽出（PDF を除く）、全文検索、通知（Web Push）、RSS のないサイトのフィード化（記事の一覧のページとサイトマップ）が実装済みで、Phase 3 は、翻訳、自動のタグ付け、閲覧の記録が実装済みです。[機能と達成状況](docs/features.md)
 
 ## 動かす
 
@@ -142,7 +142,17 @@ Google Reader 互換 API は[廃止しました](docs/decisions/greader.md)。�
 
 ### AI エージェントからつなぐ（MCP）
 
-`/mcp` にリモート MCP サーバーがあります（[決定](docs/decisions/mcp.md)）。ツールは `list_feeds`、`list_folders`、`list_articles`、`get_unread`、`get_article`（読む）と、`subscribe`、`move_feed`、`unsubscribe`、`mark_read`、`star`（変える）です。
+`/mcp` にリモート MCP サーバーがあります（[決定](docs/decisions/mcp.md)）。ツールは次のとおりです。変えるツールには `write` の範囲が要ります。
+
+| 対象 | 読む | 変える（`write`） |
+|---|---|---|
+| 購読 | `list_feeds`、`preview_subscription` | `subscribe`、`unsubscribe`、`rename_feed`、`move_feed` |
+| フォルダ | `list_folders` | `create_folder`、`rename_folder`、`delete_folder` |
+| ワークスペース | `list_workspaces`、`preview_workspace_move` | `create_workspace`、`rename_workspace`、`delete_workspace`、`move_workspace_subscriptions` |
+| 記事 | `list_articles`、`get_unread`、`search_articles`、`get_article` | `mark_read`、`star` |
+| 閲覧の記録 | `list_activity`、`summarize_activity` | — |
+| 通知のベル | `list_bells` | `add_bell`、`remove_bell` |
+| タグの候補 | `list_tag_candidates`、`list_tag_rejections` | `reject_tag_candidate`、`restore_tag_candidate` |
 
 `subscribe` はフィードかサイトの URL を受けます。購読先を指定するには、`list_workspaces` で調べた `workspaceId` を渡します。所属先の扱いは[ワークスペースの決定](docs/decisions/workspaces.md)に記載しています。
 
@@ -227,16 +237,25 @@ sendo/
 │   ├── mcp/            # リモート MCP サーバー（/mcp）
 │   ├── oauth/          # OAuth の認可サーバー（MCP 用。メタデータ、トークン、クライアントの登録）
 │   ├── jobs/           # 仕事の表と定期実行で動く処理
+│   ├── lib/            # 共通の部品（HTML のサニタイズなど）
+│   ├── notify/         # Web Push（通知のベルの言葉、暗号化、送り方）
 │   ├── opml/           # OPML の読み書き
+│   ├── system-status/  # 裏の仕事の実行状況と健全性の指標（管理者向け）
+│   ├── tags/           # タグの候補と、タグの語の照らし方
+│   ├── translation/    # 記事の翻訳（Claude API）
+│   ├── user-health/    # 利用者の健全性の指標
 │   └── platform/       # 緩衝層（実行環境の入出力）のインターフェース
-│       └── node/       # 緩衝層の実装と入口（SQLite、ファイル、ジョブの表、Rust の読み込み）
+│       ├── node/       # 緩衝層の実装と入口（SQLite、ファイル、ジョブの表、Rust の読み込み）
+│       └── sqlite/     # SQLite に固有の処理（検索の索引）
 ├── crates/             # Rust（重い処理と、napi-rs の結び）
 ├── models/             # 埋め込みのモデルの版と SHA-256（pnpm model:prepare で、ここにモデルを用意する）
 ├── migrations/         # マイグレーション（pnpm db:generate で作る。起動時に当たる）
 ├── spec/openapi.json   # API の定義（pnpm openapi:generate で書き出す。sendo-reader が型を作る）
 ├── test/               # テスト（Vitest）
+├── scripts/            # 手元と CI で動かす道具（pnpm dev、設定の表の作り直し、モデルの用意など）
 ├── docs/
 │   ├── decisions/      # 今の決定
+│   ├── research/       # 決める前に調べたこと
 │   ├── self-hosting.md # セルフホストの手引き
 │   ├── development-flow.md # 開発の流れ（Issue からマージまでの図）
 │   ├── inception-deck.md
@@ -257,7 +276,7 @@ Node.js の組み込みモジュール（`node:*`）と `process` を使って�
 
 - [セルフホストの手引き](docs/self-hosting.md)：自分のサーバーで動かす、設定する、更新する
 - [インセプションデッキ](docs/inception-deck.md)：なぜ作るのか、何をやらないか
-- [機能一覧](docs/features.md)：何を作るか
+- [機能一覧](docs/features.md)：何を作るか、どこまでできたか
 - [技術構成](docs/tech-deck.md)：どう作るか
 - [決定の一覧](docs/decisions/README.md)：今の決定とその理由
 - [開発の流れ](docs/development-flow.md)：Issue を作ってからマージするまでの流れと、人間が判断する場所
