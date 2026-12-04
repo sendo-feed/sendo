@@ -12,6 +12,11 @@ const SLIDE_ID = new RegExp(
 
 const PLAYER_PATH = "/player/";
 
+/** スライドの ID の形（小文字の 16 進の 24 文字か 32 文字）か */
+export function isSpeakerdeckSlideId(id: string): boolean {
+  return SLIDE_ID.test(id);
+}
+
 /**
  * URL が Speaker Deck のプレイヤーの URL なら、スライドの ID を返す。そうでなければ null。
  *
@@ -27,7 +32,7 @@ export function speakerdeckPlayerId(url: string | null | undefined): string | nu
   if (parsed.port !== "" || hasExplicitPort(url)) return null;
   if (!parsed.pathname.startsWith(PLAYER_PATH)) return null;
   const id = parsed.pathname.slice(PLAYER_PATH.length);
-  return SLIDE_ID.test(id) ? id : null;
+  return isSpeakerdeckSlideId(id) ? id : null;
 }
 
 /** プレイヤーの URL をそろえた形（印のリンク） */
