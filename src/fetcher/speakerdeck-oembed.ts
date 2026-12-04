@@ -33,6 +33,8 @@ export async function fetchSpeakerdeckSlideId(
   platform: Pick<Platform, "fetch" | "now">,
   slidePageUrl: string,
   ticket: GateTicket,
+  /** ログに添える情報 */
+  detail: Record<string, unknown> = {},
 ): Promise<string | null> {
   const url = speakerdeckOembedUrl(slidePageUrl);
   let bytes: Uint8Array;
@@ -49,15 +51,19 @@ export async function fetchSpeakerdeckSlideId(
   } catch (error) {
     if (!(error instanceof FetchPageError)) throw error;
     console.warn("could not fetch the speaker deck oembed", {
+      ...detail,
       code: error.code,
       httpStatus: error.detail?.stage === "article_http" ? error.detail.httpStatus : undefined,
     });
     return null;
   }
   const json = parseObject(bytes);
-  const id =
-    json !== null && typeof json.html === "string" ? firstIframePlayerId(json.html, url) : null;
-  if (id === null) console.warn("the speaker deck oembed has no player iframe");
+  if (json === null || typeof json.html !== "string") {
+    console.warn("the speaker deck oembed is not an object with html", detail);
+    return null;
+  }
+  const id = firstIframePlayerId(json.html, url);
+  if (id === null) console.warn("the speaker deck oembed has no player iframe", detail);
   return id;
 }
 

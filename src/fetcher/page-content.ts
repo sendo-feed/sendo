@@ -261,10 +261,11 @@ async function addSpeakerdeckMarker(
   articleUrl: string,
   baseUrl: string,
   ticket: GateTicket,
+  detail: Record<string, unknown>,
 ): Promise<string> {
   const slidePage = speakerdeckSlidePageUrl(articleUrl);
   if (slidePage === null) return html;
-  const slideId = await fetchSpeakerdeckSlideId(platform, slidePage, ticket);
+  const slideId = await fetchSpeakerdeckSlideId(platform, slidePage, ticket, detail);
   if (slideId === null) return html;
   const withMarker = sanitizeHtml(`${speakerdeckMarkerHtml(slideId)}\n${html}`, baseUrl);
   return new TextEncoder().encode(withMarker).byteLength <= MAX_CONTENT_BYTES ? withMarker : html;
@@ -329,7 +330,7 @@ export async function finishExtractedContent(
     }
   }
   // 記事の URL が Speaker Deck のスライドのページなら、先頭にスライドの印を足す（決定の 33）。20 の上限には数えない
-  html = await addSpeakerdeckMarker(platform, html, input.articleUrl, page.url, ticket);
+  html = await addSpeakerdeckMarker(platform, html, input.articleUrl, page.url, ticket, detail);
   // YouTube の印には、oEmbed の画像を足す（決定の 25）。上限は 22 のあと、20 の前に使う
   ({ html, budget } = await addYoutubeThumbnails(platform, html, page.url, ticket, budget));
   if (extractor.images) {
