@@ -585,13 +585,40 @@ describe("取り出しの順", () => {
     const ran: Job[] = [];
     queue.start(async (job) => void ran.push(job));
     worlds.push({ queue, releaseAll: () => {} });
-    await vi.waitFor(() =>
-      expect(ran).toContainEqual({ type: "extract-page", articleId: "other" }),
+    // 起きるたび（積み直した行の時期が来て起こすのは、1 秒ごと）に、続きを読む
+    await vi.waitFor(
+      () => expect(ran).toContainEqual({ type: "extract-page", articleId: "other" }),
+      { timeout: 15_000 },
     );
     // ループが回っている間に積んだ内の仕事も動く
     await queue.enqueue([{ type: "clean-up-job-runs" }]);
     await vi.waitFor(() => expect(ran).toContainEqual({ type: "clean-up-job-runs" }));
     expect(ran.filter((job) => job.type === "extract-page")).toHaveLength(1);
+  }, 20_000);
+
+  it("候補を読む回数で区切ったあとは寝て、フィードを出す側が積ませた行の数だけ確かめを続けない", async () => {
+    const { platform } = createTestPlatform();
+    const clock = START;
+    let checks = 0;
+    const queue = createSqliteJobQueue(platform.db, {
+      now: () => clock,
+      sameHostCheck: async () => {
+        checks++;
+        return { requeueMs: 1000 };
+      },
+    });
+    await queue.enqueue(
+      Array.from({ length: 1000 }, (_, i) => ({
+        type: "extract-page" as const,
+        articleId: `same-${i}`,
+      })),
+    );
+    queue.start(async () => {});
+    worlds.push({ queue, releaseAll: () => {} });
+    await vi.waitFor(() => expect(checks).toBeGreaterThan(0));
+    // 1 回の取り出しで読むのは 2 回（32 件ずつ）まで。積み直した行の時期（1 秒後）か見回りまで寝る
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(checks).toBe(64);
   });
 
   it("取り分に満たない区分の先頭が予算の残りに収まらなければ、後ろの収まる仕事も動かさずに待つ", async () => {

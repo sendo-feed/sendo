@@ -22,8 +22,9 @@
  *   （予算も確保せず）、時期だけを先へ送る。最初に積み直す前の時期を first_run_at に残し、取り出す順と遅れに使う。
  *   取り出した回数、やり直しの回数、実行の記録には数えない
  * - 1 回の取り出しで外の仕事の候補を読む回数には上限を置く。同じホストの順番を待つ行が多く、上限で区切ったときは、
- *   取り出しのループを寝かせず、次の回で読んだ位置の続きから読む（積み直しで 1 周が長くなっても、後ろの行と内の仕事に
- *   届くように）。積み直した行の時期が来たら、見回りを待たずにループを起こす
+ *   次に起きたときに読んだ位置の続きから読む（積み直しで 1 周が長くなっても、後ろの行に届くように。区切ったあとも寝て、
+ *   フィードを出す側が積ませた行の数で、積み直しの書き込みを休みなく続けさせない）。積み直した行の時期が来たら、
+ *   見回りを待たずにループを起こす
  * - 取り出しの途中で文が失敗しても、同じ回に取り出した分は動かす（終わったときに予算と予約を返す）。残りは次の回で拾う
  * - 外への取得の時間の予算を使い切ったもとの仕事の後回し（docs/decisions/fetch.md の 4）は、外の仕事を選ぶ順（pickNext）
  *   に足す
@@ -97,8 +98,8 @@ const FETCH_CANDIDATES_PER_CATEGORY = FETCH_JOB_CONCURRENCY;
 
 /**
  * 1 回の取り出しで候補を読む回数の上限。同じホストの順番を待つ行が多いと、読んだ候補を積み直しで使い切るたびに
- * 読み直すことになり、1 回の取り出しが長くなって内の仕事も取り出せなくなる。上限で区切ったときは、ループを寝かせず
- * にすぐ次の回で続きを読む（積み直した行は時期が先へ送られているので、次の回はその後ろから読める）
+ * 読み直すことになり、1 回の取り出しが長くなって内の仕事も取り出せなくなる。上限で区切ったときは、次に起きたときに
+ * 読んだ位置の続きから読む
  */
 const FETCH_CANDIDATE_READS_PER_CLAIM = 2;
 
@@ -518,16 +519,15 @@ export function createSqliteJobQueue(
    * 外の仕事を、予算と取り分の中で limit 個まで取り出し、確保する（docs/decisions/jobs.md の 2）。同じホストの順番を
    * 待つ行は積み直し、読んだ候補を積み直しで使い切ったら読み直す
    */
-  async function claimFetchJobs(limit: number): Promise<{ claimed: Claimed[]; unread: boolean }> {
+  async function claimFetchJobs(limit: number): Promise<Claimed[]> {
     const claimed: Claimed[] = [];
-    let unread = false;
     try {
-      unread = await claimFetchJobsInto(claimed, limit);
+      await claimFetchJobsInto(claimed, limit);
     } catch (error) {
       // 途中で文が失敗しても、取り出した分は動かす（動かせば、終わったときに予算と予約を返す）。残りは次の回で拾う
       console.error("could not claim fetch jobs", loggableError(error));
     }
-    return { claimed, unread };
+    return claimed;
   }
 
   /** 読む回数の上限で区切り、読んでいない待ちが残っていれば true を返す */
@@ -744,21 +744,14 @@ export function createSqliteJobQueue(
     await remove(row.id);
   }
 
-  /**
-   * 内の仕事を innerLimit 個まで、外の仕事を予算と取り分の中で fetchLimit 個まで取り出す。unread は、外の仕事の候補を
-   * 読む回数の上限で区切り、読んでいない待ちが残っていること
-   */
-  async function claim(
-    innerLimit: number,
-    fetchLimit: number,
-  ): Promise<{ claimed: Claimed[]; unread: boolean }> {
+  /** 内の仕事を innerLimit 個まで、外の仕事を予算と取り分の中で fetchLimit 個まで取り出す */
+  async function claim(innerLimit: number, fetchLimit: number): Promise<Claimed[]> {
     const inner = (await claimInner(innerLimit)).map((row) => ({ row, release: noop }));
-    const fetched = await claimFetchJobs(fetchLimit);
-    return { claimed: [...inner, ...fetched.claimed], unread: fetched.unread };
+    return [...inner, ...(await claimFetchJobs(fetchLimit))];
   }
 
   async function runDue(run: JobRunner, limit?: number): Promise<number> {
-    const { claimed } = await claim(limit ?? innerConcurrency, limit ?? FETCH_JOB_CONCURRENCY);
+    const claimed = await claim(limit ?? innerConcurrency, limit ?? FETCH_JOB_CONCURRENCY);
     await Promise.all(claimed.map((item) => process(item, run)));
     return claimed.length;
   }
@@ -791,17 +784,12 @@ export function createSqliteJobQueue(
   async function runLoop(run: JobRunner): Promise<void> {
     while (!stopped) {
       let claimed = 0;
-      let unread = false;
       // ここから先に来た知らせは、取り出したあとに見落とさないように覚えておく
       pending = false;
       try {
         // 内の仕事は空いている本数だけ、外の仕事は予算と本数の中で取り出す（互いの枠と予算は使わない）
-        const { claimed: rows, unread: more } = await claim(
-          innerConcurrency - innerActive,
-          FETCH_JOB_CONCURRENCY,
-        );
+        const rows = await claim(innerConcurrency - innerActive, FETCH_JOB_CONCURRENCY);
         claimed = rows.length;
-        unread = more;
         for (const item of rows) {
           const inner = item.release === noop;
           if (inner) innerActive++;
@@ -823,8 +811,9 @@ export function createSqliteJobQueue(
         console.error("could not claim jobs", loggableError(error));
       }
       // 取り出せるものがなければ（手がいっぱいか、予算が空くのを待つときも）、知らせを待つ
-      // 読んでいない待ちが残るときは、寝ずに次の回で続きを読む
-      if (!stopped && claimed === 0 && !unread) await sleep();
+      // 取り出せるものがなければ寝る。読んでいない待ちが残っていても寝て、起きたら読んだ位置の続きから読む（同じホストの
+      // 行が多くても、積み直しの書き込みを、起きるごと（積み直した行の時期か、仕事の終わりか、見回り）に区切る）
+      if (!stopped && claimed === 0) await sleep();
     }
   }
 
