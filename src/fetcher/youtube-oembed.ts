@@ -152,7 +152,7 @@ function isTransient(code: FetchPageError["code"], httpStatus: number | undefine
 }
 
 /** JSON のオブジェクト（配列と null を除く）なら、そのオブジェクト */
-function parseObject(bytes: Uint8Array): Record<string, unknown> | null {
+export function parseObject(bytes: Uint8Array): Record<string, unknown> | null {
   let value: unknown;
   try {
     value = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));

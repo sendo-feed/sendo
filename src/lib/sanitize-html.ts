@@ -458,6 +458,15 @@ export function youtubeMarkerHtml(videoId: string): string {
 }
 
 /**
+ * 記事の URL が Speaker Deck のスライドのページの記事の全文の先頭に足す、スライドの印の段落（docs/decisions/content.md
+ * の 33）。そろえたプレイヤーの URL へのリンク 1 つの段落に、埋め込みの印を付けたもの。サニタイズを通した形で返す
+ */
+export function speakerdeckMarkerHtml(slideId: string): string {
+  const player = speakerdeckPlayerUrl(slideId);
+  return sanitizeHtml(`<p>${speakerdeckLink(slideId)}${escapeHtml(player)}</a></p>`, player);
+}
+
+/**
  * サニタイズと同じ読み方で、投稿やアルバムのページを書いた Imgur の公式埋め込みを探し、取りにいく
  * URL を出てきた順に返す（docs/decisions/content.md の 22）。見分ける手掛かりの class は、保存した
  * 本文には残らないので、抜いた HTML（最初のサニタイズの前）に使う

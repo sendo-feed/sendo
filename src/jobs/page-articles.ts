@@ -212,6 +212,7 @@ async function advance(platform: Platform, id: string): Promise<StepOutcome> {
   const title = normalizeText(row.title ?? read.metadata.title ?? undefined, TITLE_CHARS);
   if (title === null) return giveUp(platform, row, attempt);
   const html = await finishExtractedContent(platform, platform.pageContent, {
+    articleUrl: row.url,
     page,
     extracted: read.content,
     ticket,
