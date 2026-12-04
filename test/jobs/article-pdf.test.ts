@@ -4,7 +4,7 @@ import { getArticlePdfKey } from "../../src/db/article-pdfs";
 import { CONTENT_NOTE_GRACE_MS, noteContentKeys } from "../../src/db/content";
 import { getPageContent } from "../../src/db/page-contents";
 import { articles } from "../../src/db/schema";
-import { readStorageUsage } from "../../src/db/storage";
+import { readEvictionCandidates, readStorageUsage } from "../../src/db/storage";
 import { runJob } from "../../src/jobs";
 import { runCleanUp } from "../../src/jobs/clean-up";
 import { runFetchFeed } from "../../src/jobs/fetch-feed";
@@ -534,5 +534,73 @@ describe("抜く仕事と開いたときの抜き取りが重なったとき", (
     t.advance(CONTENT_NOTE_GRACE_MS + 60_000);
     await runCleanUp(t.platform);
     expect(await t.platform.content.getBytes(loser)).toBeNull();
+  });
+});
+
+describe("容量が圧迫したときの片付け", () => {
+  const PDF_SIZE = 256 * 1024;
+  const largePdf = () => () =>
+    new Response(pdfBytes(PDF_SIZE), { headers: { "content-type": "application/pdf" } });
+  /** フィードから外れた記事にする（容量による片付けの候補になる） */
+  const dropFromFeed = (articleId: string) =>
+    testDb.prepare("UPDATE articles SET in_current_feed = 0 WHERE id = ?").bind(articleId).run();
+
+  it("PDF のある記事は、PDF の大きさの分だけ大きい候補として数える", async () => {
+    const withPdf = await setUp({ pdf: largePdf() });
+    await extractJob(withPdf);
+    expect(await getArticlePdfKey(withPdf.platform.db, withPdf.article.id)).toBeDefined();
+    const without = await setUp({
+      pdf: () => new Response("<html></html>", { headers: { "content-type": "text/html" } }),
+    });
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    await extractJob(without);
+    await dropFromFeed(withPdf.article.id);
+    await dropFromFeed(without.article.id);
+    try {
+      // PDF の分を数えれば、古い PDF の記事 1 件で足りる
+      expect(await readEvictionCandidates(withPdf.platform.db, 100, PDF_SIZE / 2)).toEqual([
+        withPdf.article.id,
+      ]);
+    } finally {
+      await withPdf.platform.db.delete(articles).where(eq(articles.id, withPdf.article.id)).run();
+      await without.platform.db.delete(articles).where(eq(articles.id, without.article.id)).run();
+    }
+  });
+
+  it("定期の片付けが PDF のある記事を消し、行に入った PDF の書き留めは回収待ちに数えない。PDF も片付けが消す", async () => {
+    const t = await setUp({ pdf: largePdf() });
+    await extractJob(t);
+    const key = (await getArticlePdfKey(t.platform.db, t.article.id)) ?? "";
+    // ほかのテストが残した、行のない書き留め（回収待ち）を先に片付けておく
+    t.advance(CONTENT_NOTE_GRACE_MS + 60_000);
+    await runCleanUp(t.platform);
+    // 行に入っている名前の書き留め（行を入れたあと、書き留めを消す前に落ちた分）。回収待ちに数えると、消す量を
+    // 少なく見積もって、片付けを始めない
+    await noteContentKeys(t.platform.db, [key]);
+    await dropFromFeed(t.article.id);
+
+    // 使用量を、片付けを始める 90% より少し上にする。目標の 80% までに消す量は、PDF の大きさより小さい
+    const limit = 2 * MIB;
+    const original = (await readStorageUsage(t.platform.db)).bytes;
+    const fake = Math.ceil(limit * FIXED_VALUES.storageReclaimStartRatio.value) + 10 * 1024;
+    await testDb.exec(
+      `UPDATE storage_usage SET bytes = ${fake}, reclaiming = 0, eviction_batches = 0, eviction_day = -1, reclaim_token = null, reclaim_until = 0 WHERE id = 1`,
+    );
+    setStorageLimitBytes(t.platform, limit);
+    try {
+      const outcome = await runCleanUp(t.platform);
+      expect(outcome.articles).toBe(1);
+      expect(
+        await t.platform.db.select().from(articles).where(eq(articles.id, t.article.id)).get(),
+      ).toBeUndefined();
+      // PDF の行は連鎖で消え、トリガーが書き留めた名前を、同じ片付けの回収が見て PDF と容量の確保を消す
+      // （時計は書き留めの猶予より先に進めてある）
+      expect(await t.platform.content.getBytes(key)).toBeNull();
+      expect(await reservedBytes(key)).toBeUndefined();
+      expect(await notes([key])).toEqual([]);
+    } finally {
+      await testDb.exec(`UPDATE storage_usage SET bytes = bytes - ${fake - original} WHERE id = 1`);
+      setStorageLimitBytes(t.platform, 10240 * MIB);
+    }
   });
 });
