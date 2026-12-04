@@ -1,3 +1,7 @@
+/**
+ * 1 日 1 回の片付け（docs/decisions/jobs.md の 12、docs/decisions/retention.md の 3、5）。定期実行（schedule.ts）が、既定で日本時間 3:00
+ * （CLEAN_UP_UTC_HOUR）に積む。
+ */
 import { ACTIVITY_RETENTION_MS, collectExpiredArticleActivity } from "../db/activity";
 import { collectStaleCandidates, STALE_CANDIDATE_GRACE_MS } from "../db/article-analyses";
 import { collectOldPdfFetchAttempts } from "../db/article-pdfs";

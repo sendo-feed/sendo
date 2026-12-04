@@ -1,7 +1,13 @@
 /**
  * 裏の仕事の実行状況（docs/decisions/system-status.md）。仕事の実行の記録（1）と、ジョブの表の種類ごとの
  * 数（3）を読み書きする。人ごとのデータではないので、ユーザーでは絞らない。対象を表す値（フィードや記事、
- * ユーザーの ID）は持たず、返さない
+ * ユーザーの ID）は持たず、返さない。
+ *
+ * ジョブの表が仕事を 1 回動かすごとに、実行の記録（job_runs）を 1 行残す。入れるのは platform/node/job-queue.ts で、
+ * 仕事の行を消すかやり直しに回す前に入れ、失敗しても仕事の結果は変えない。失敗のメッセージは残さず、失敗の種類は
+ * lib/error-kind.ts で例外の code か名前だけにする。実行の記録と標本の行（system_samples）は保存容量に含めず、1 日
+ * 1 回の片付けが残す日数より古い行を消す（実行の記録は利用者の操作でも増えるので、消しきれなければ続きの仕事
+ * clean-up-job-runs を積んで流入に追いつく）。集計とジョブの表の数は重い読み取りで流す
  */
 import { type SQL, sql } from "drizzle-orm";
 import type { HeavyRead } from "../platform";
@@ -339,17 +345,24 @@ export async function countJobQueue(
             then json_extract(job, '$.type') end,
           'invalid'
         ) as type,
-        sum(attempts = 0 and run_at <= ${time}) as unclaimed_due,
-        min(case when attempts = 0 and run_at <= ${time} then run_at end) as oldest_unclaimed_due_at,
-        min(case when attempts = 0 and run_at <= ${time} and not exists (
+        sum(attempts = 0 and due) as unclaimed_due,
+        min(case when attempts = 0 and due then due_at end) as oldest_unclaimed_due_at,
+        min(case when attempts = 0 and due and not exists (
           select 1 from feeds
-          where feeds.id = job_queue.discord_feed_id and feeds.discord_connection_id is not null
+          where feeds.id = q.discord_feed_id and feeds.discord_connection_id is not null
             and feeds.last_error_code is not null and ${discordDueAt} > ${time}
-        ) then run_at end) as oldest_runnable_due_at,
-        sum(attempts = 0 and run_at > ${time}) as unclaimed_scheduled,
-        sum(attempts > 0 and run_at > ${time}) as claimed_pending,
-        sum(attempts > 0 and run_at <= ${time}) as claimed_due
-      from job_queue
+        ) then due_at end) as oldest_runnable_due_at,
+        sum(attempts = 0 and not due) as unclaimed_scheduled,
+        sum(attempts > 0 and not due) as claimed_pending,
+        sum(attempts > 0 and due) as claimed_due
+      from (
+        -- 同じホストの順番で積み直した行は、積み直す前の時期で、時期の来た行として数える
+        -- （docs/decisions/jobs.md の 2。取り出したことがあるかの分け方は変えない）
+        select job, attempts, discord_feed_id,
+          coalesce(first_run_at, run_at) as due_at,
+          (first_run_at is not null or run_at <= ${time}) as due
+        from job_queue
+      ) q
       group by 1
       order by 1
     `;

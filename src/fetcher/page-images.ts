@@ -1,12 +1,14 @@
 /**
  * 本文として残した画像のリンク先だけを、上限付きで 1 段調べる（docs/decisions/content.md の 20）。
  * そのあとで、同じ上限の残りの中で、導入の画像があとの画像と同じ写真かを調べる（同じく 21）。
+ * 外の仕事では、1 回の照合ごとに Rust の作業の領域を取る（docs/decisions/jobs.md の 2。rust-work-area.ts）。
  */
 import { readLimited } from "../lib/read-limited";
 import type { PageImageProcessor } from "../platform";
 import { FIXED_VALUES } from "../platform/config-values";
 import type { FetchImageOptions } from "./fetch-image";
 import { fetchImageOrPage } from "./fetch-image";
+import type { RustWorkArea } from "./rust-work-area";
 
 export const PAGE_IMAGE_LIMITS = {
   links: FIXED_VALUES.pageImageLinksCount.value,
@@ -104,6 +106,11 @@ type Options = {
   run: <T>(url: string, task: () => Promise<T>) => Promise<T>;
   /** 先に使った上限の残り（Imgur の投稿のページを調べたとき）。なければ、ここで作る */
   budget?: PageFetchBudget | undefined;
+  /**
+   * 照合（画像のデコード）の前に取る Rust の作業の領域（docs/decisions/jobs.md の 2）。外の仕事だけが渡す。なければ
+   * 取らずに照合する（読者が開いたとき）
+   */
+  workArea?: RustWorkArea | undefined;
 };
 
 export async function resolvePageImages(
@@ -114,6 +121,10 @@ export async function resolvePageImages(
 ): Promise<string> {
   const budget = options.budget ?? createPageFetchBudget(options.fetch);
   const { signal } = budget;
+  // 1 回の照合ごとに領域を取り、Rust の処理が終わったら返す（照合の Promise は、Rust の処理が終わるまで決まらない）
+  const { workArea } = options;
+  const decode = <T>(task: () => Promise<T>): Promise<T> =>
+    workArea ? workArea.run(task) : task();
   const fetched = new Map<string, Resource | null>();
   async function resource(target: string): Promise<Resource | null> {
     if (fetched.has(target)) return fetched.get(target) ?? null;
@@ -146,7 +157,10 @@ export async function resolvePageImages(
       if (budget.exhausted()) break;
       try {
         const thumbnail = await resource(link.thumbnail);
-        if (thumbnail?.kind !== "image" || !(await images.compare(thumbnail.bytes, null)).eligible)
+        if (
+          thumbnail?.kind !== "image" ||
+          !(await decode(() => images.compare(thumbnail.bytes, null))).eligible
+        )
           continue;
         const target = await resource(link.target);
         if (!target) continue;
@@ -160,7 +174,7 @@ export async function resolvePageImages(
         for (const candidate of candidates) {
           const full = await resource(candidate);
           if (full?.kind !== "image") continue;
-          if ((await images.compare(thumbnail.bytes, full.bytes)).matches) {
+          if ((await decode(() => images.compare(thumbnail.bytes, full.bytes))).matches) {
             html = await images.replace(html, link, candidate);
             break;
           }
@@ -196,7 +210,7 @@ export async function resolvePageImages(
       )) {
         if (exhausted() && !fetched.has(other)) break;
         const otherBytes = await picture(other);
-        if (otherBytes && (await images.samePicture(bytes, otherBytes))) {
+        if (otherBytes && (await decode(() => images.samePicture(bytes, otherBytes)))) {
           html = await images.removeImage(html, src, url);
           break;
         }

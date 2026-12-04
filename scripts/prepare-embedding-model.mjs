@@ -9,6 +9,10 @@
  * 用意したディレクトリには、変換したファイルの SHA-256 を書いた印（.prepared.json）を置く。pnpm dev は
  * これを固定ファイルと比べ、版が古ければ止める。
  *
+ * 用意したモデルは、pnpm dev と、本物のモデルを読み込むテスト（test/platform/node/analysis-model.test.ts）が
+ * 使う。CI も同じ道具で用意し、取ってきた元のファイルをキャッシュする。Rust のテスト（crates/analysis）は
+ * これを使わず、小さなモデルを組み立てる。
+ *
  *   pnpm model:prepare                        # models/potion-multilingual-128m に用意する
  *   node scripts/prepare-embedding-model.mjs --out /models/potion-multilingual-128m
  */

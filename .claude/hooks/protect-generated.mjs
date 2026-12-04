@@ -1,5 +1,5 @@
 // PreToolUse（Edit / Write）：生成物と、もう当たったマイグレーションを手で直させない。
-// マイグレーションと OpenAPI の定義は、CI が生成し直して食い違いを検査している（AGENTS.md の「開発コマンド」）
+// マイグレーションと OpenAPI の定義は、CI が生成し直して食い違いを検査している（README の「コマンド」）
 import { spawnSync } from "node:child_process";
 import { locate, readInput } from "./lib.mjs";
 

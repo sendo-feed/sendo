@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "5cc8ab39-efb5-4913-9aed-0b155247abe9",
+  "id": "8c21bb7a-e667-4867-862f-d6cc5003ed37",
   "prevId": "bf5c3e24-0c7f-4b06-9ef2-43eacc18ae52",
   "tables": {
     "access_tokens": {
@@ -690,59 +690,6 @@
           "name": "article_languages_article_id_source_pk"
         }
       },
-      "uniqueConstraints": {},
-      "checkConstraints": {}
-    },
-    "article_pdfs": {
-      "name": "article_pdfs",
-      "columns": {
-        "article_id": {
-          "name": "article_id",
-          "type": "text",
-          "primaryKey": true,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "key": {
-          "name": "key",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "created_at": {
-          "name": "created_at",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        }
-      },
-      "indexes": {
-        "article_pdfs_key_unique": {
-          "name": "article_pdfs_key_unique",
-          "columns": [
-            "key"
-          ],
-          "isUnique": true
-        }
-      },
-      "foreignKeys": {
-        "article_pdfs_article_id_articles_id_fk": {
-          "name": "article_pdfs_article_id_articles_id_fk",
-          "tableFrom": "article_pdfs",
-          "tableTo": "articles",
-          "columnsFrom": [
-            "article_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {},
       "uniqueConstraints": {},
       "checkConstraints": {}
     },
@@ -2821,6 +2768,13 @@
           "type": "integer",
           "primaryKey": false,
           "notNull": true,
+          "autoincrement": false
+        },
+        "first_run_at": {
+          "name": "first_run_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
           "autoincrement": false
         }
       },

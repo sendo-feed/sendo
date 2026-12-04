@@ -1,8 +1,8 @@
 /**
- * 記事のページの本文（docs/decisions/content.md の 10〜18）。取り込んだときに抜く仕事（extract-page）が
- * 抜き、読者が開いたときにまだ抜いていなければ、そのリクエストの中で抜く（PDF は、そのリクエストでは取らず抜かず、
- * 抜く仕事を積む。決定の 14）。
- * サニタイズした本文は、DB の行に入れる（置き場には置かない）。結果は全員で共有する。
+ * 記事のページの本文（docs/decisions/content.md の 10〜21）。取得の仕事が新しい記事ごとに積む、取り込んだときに
+ * 抜く仕事（extract-page）が、fetch-page.ts でページを取って抜き、読者が開いたときにまだ抜いていなければ、
+ * そのリクエストの中で抜く（PDF は、そのリクエストでは取らず抜かず、抜く仕事を積む。決定の 14）。
+ * サニタイズした本文は、DB の行（db/page-contents.ts の表）に入れる（置き場には置かない）。結果は全員で共有する。
  *
  * 抜く処理は緩衝層（platform.pageContent。Rust）が持つ。
  *
@@ -41,6 +41,7 @@ import { resolveImgurPosts } from "./imgur-posts";
 import { createPageFetchBudget, type PageFetchBudget, resolvePageImages } from "./page-images";
 import { htmlToText } from "./parse-feed";
 import { hostGate, politeFetchPage, robots } from "./polite-fetch";
+import { type RustWorkArea, rustWorkArea } from "./rust-work-area";
 import { speakerdeckSlidePageUrl } from "./speakerdeck";
 import { fetchSpeakerdeckCover, speakerdeckCoverFromSlidePage } from "./speakerdeck-cover";
 import { fetchSpeakerdeckSlideId } from "./speakerdeck-oembed";
@@ -181,7 +182,10 @@ function extractOnce(
   const running = inflight.get(key);
   if (running) return running.task;
   const ticket = new GateTicket(mode === "request" ? "interactive" : "background");
-  const task = extractAndRecord(platform, extractor, article, ticket, mode).finally(() =>
+  // 抜く仕事（外の仕事）だけが Rust の作業の領域を使う（docs/decisions/jobs.md の 2）。抜く仕事が動いている記事を読者が
+  // 開くと、読者はその仕事に合流する（loadPageContent）ので、照合は外の仕事として作業の領域の順を待つ
+  const workArea = mode === "job" ? rustWorkArea : undefined;
+  const task = extractAndRecord(platform, extractor, article, ticket, mode, workArea).finally(() =>
     inflight.delete(key),
   );
   inflight.set(key, { task, ticket });
@@ -194,13 +198,14 @@ async function extractAndRecord(
   article: { id: string; url: string },
   ticket: GateTicket,
   mode: ExtractMode,
+  workArea: RustWorkArea | undefined,
 ): Promise<PageContentResult> {
   // PDF の行がある記事は、取りにいき直さない（決定の 14、31）。抜く仕事だけがここに来る
   const storedPdf = (await getArticlePdfKey(platform.db, article.id)) !== undefined;
   if (!storedPdf && !(await canStoreArticles(platform))) return { status: "unavailable" };
   const { html, pdf, pdfDetected }: ExtractOutcome = storedPdf
     ? { html: null, pdf: true }
-    : await extract(platform, extractor, article, ticket, mode);
+    : await extract(platform, extractor, article, ticket, mode, workArea);
   if (pdfDetected) {
     // 開いたときに PDF が返った。抜けなかったと記録せず、抜く仕事に任せる（決定の 14）
     await enqueueInteractiveExtract(platform, article.id);
@@ -244,6 +249,7 @@ async function extract(
   article: { id: string; url: string },
   ticket: GateTicket,
   mode: ExtractMode,
+  workArea: RustWorkArea | undefined,
 ): Promise<ExtractOutcome> {
   const failed: ExtractOutcome = { html: null, pdf: false };
   // 記事の URL が YouTube の動画なら、YouTube のページを取りにいかず、印のリンク 1 つだけの全文にする（決定の 24）。
@@ -312,6 +318,7 @@ async function extract(
     page,
     extracted,
     ticket,
+    workArea,
     detail,
   });
   return { html, pdf: false };
@@ -466,11 +473,16 @@ export async function finishExtractedContent(
     page: { url: string; bytes: Uint8Array };
     extracted: ExtractedPage | null;
     ticket: GateTicket;
+    /**
+     * 本文の画像の照合で使う Rust の作業の領域（docs/decisions/jobs.md の 2）。外の仕事（抜く仕事、記事の一覧のページ
+     * から作るフィードの記事のページの仕事）だけが渡す。読者が開いたときの抜き取りは渡さない
+     */
+    workArea?: RustWorkArea | undefined;
     /** ログに添える情報 */
     detail: Record<string, unknown>;
   },
 ): Promise<string | null> {
-  const { page, extracted, ticket, detail } = input;
+  const { page, extracted, ticket, workArea, detail } = input;
   if (extracted === null) {
     console.warn("no readable content in the article page", detail);
     return null;
@@ -531,6 +543,7 @@ export async function finishExtractedContent(
       isAllowed,
       run,
       budget,
+      workArea,
     });
     html = sanitizeHtml(html, page.url);
     if (new TextEncoder().encode(html).byteLength > MAX_CONTENT_BYTES) html = original;

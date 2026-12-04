@@ -28,8 +28,9 @@ jobs:
           fetch-depth: 2
           persist-credentials: false
 
-      # PR で変わったのが Markdown だけなら、決定の文書の検査と、設定できる値の一覧から作る文書の
-      # 検査だけを動かし、残りの段は飛ばす（docs/decisions/container.md の 12）。
+      # PR で変わったのが Markdown だけなら、Markdown を読む 4 つの検査（決定の文書、決定への参照、
+      # AGENTS.md、設定できる値の一覧から作る文書の食い違い）だけを動かし、残りの段は飛ばす
+      # （docs/decisions/container.md の 12）。
       # ジョブごと飛ばさないのは、Check をマージに必須の検査にしても、成功として残すため。
       # main への push では、いつもすべてを動かす
       - name: Detect docs-only change
@@ -41,8 +42,21 @@ jobs:
             echo "docs_only=false" >> "$GITHUB_OUTPUT"
           else
             echo "docs_only=true" >> "$GITHUB_OUTPUT"
-            echo "::notice::変わったのは Markdown だけなので、決定の文書と、一覧から作る文書の検査だけを動かす"
+            echo "::notice::変わったのは Markdown だけなので、Markdown を読む検査（決定の文書、決定への参照、AGENTS.md、一覧から作る文書）だけを動かす"
           fi
+
+      # AGENTS.md の全体と「ディレクトリ」の節の 1 項目が上限以下か、地図のパスが実在するか。
+      # Markdown だけの PR でも、どの PR と main への push でも動かす。検査の道具に依存の読み込みを
+      # 足した PR をその PR で落とすよう、pnpm と依存を入れる前に、Node の組み込みと git だけで動かす
+      # （docs/decisions/container.md の 12）。Node は、ほかの検査と同じ .node-version の版にそろえる。
+      # pnpm のキャッシュは pnpm を入れたあとでないと使えないので、ここではキャッシュを付けず、
+      # pnpm を入れたあとの setup-node でキャッシュを付ける
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .node-version
+
+      - name: Check AGENTS.md
+        run: node scripts/check-agents.mjs
 
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         if: steps.changes.outputs.docs_only != 'true'
@@ -55,6 +69,11 @@ jobs:
 
       - name: Check decision docs
         run: node scripts/check-decisions.mjs
+
+      # 決定への参照（ファイルと「## 決定」の項の番号）が実在するか。sendo-reader の決定への参照は、
+      # 別のワークフロー（decision-refs.yml）で確かめる
+      - name: Check decision references
+        run: node scripts/check-decision-refs.mjs
 
       # .env.example の数の値の節と、セルフホストの手引きの表が、設定できる値の一覧と合っているか。
       # 一覧のファイルがほかのモジュールを読み込んだら、この PR で落ちるよう、依存を入れる前に

@@ -9,7 +9,7 @@ import { hostGate, politeFetchPage, robots } from "./polite-fetch";
  * サイトマップの取得（docs/decisions/page-feed-sitemaps.md の 2、4、14）。サイトマップと、その中の記事は、
  * 一覧のページと同じホストのものだけを使う。取得には記事のページと同じ守り（toFetchableUrl、リダイレクトごとの
  * 確かめと回数の上限）、robots.txt、同じホストへの順番を当てる。gzip は大きさの上限つきで伸ばし、XML は
- * 緩衝層の pageFeed（Rust）で読む。
+ * 緩衝層の pageFeed（Rust）で読む。robots.txt の `Sitemap:` の行は robots.ts（RobotsCache）が覚える。
  */
 
 /** 1 つのファイルの、取る量（gzip のまま）と伸ばしたあとの大きさの上限（決定の 4） */

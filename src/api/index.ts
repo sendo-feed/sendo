@@ -1,3 +1,11 @@
+/**
+ * REST API（src/api/）の入口。入力は zod のスキーマで検証し、OpenAPI の定義も同じスキーマから作る。
+ *
+ * - 翻訳や Discord のように設定で有無が分かれる機能は、その機能の API で伝える。機能の有無をまとめて返す API は
+ *   持たない。新しい機能に対応する前の Sendo と組み合わさる間は、クライアントが呼んで失敗したら使わない形で扱う
+ *   （docs/decisions/container.md の 3）
+ * - 認証は auth.ts のミドルウェア（アクセストークンか、ブラウザのセッションのクッキー）
+ */
 import { createRoute, OpenAPIHono, z } from "@hono/zod-openapi";
 import { MCP_ICON_PATH, MCP_ICON_PNG, MCP_ICON_TYPE } from "../mcp/icon";
 import type { Platform } from "../platform";

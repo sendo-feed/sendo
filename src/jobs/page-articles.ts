@@ -23,6 +23,7 @@ import { GateTicket } from "../fetcher/host-gate";
 import { finishExtractedContent, youtubeMarkerContent } from "../fetcher/page-content";
 import { MAX_SUMMARY_LENGTH, normalizeText } from "../fetcher/parse-feed";
 import { politeFetchPage } from "../fetcher/polite-fetch";
+import { rustWorkArea } from "../fetcher/rust-work-area";
 import { youtubeVideoId } from "../fetcher/youtube";
 import { fetchYoutubeOembed } from "../fetcher/youtube-oembed";
 import { loggableError } from "../lib/log-error";
@@ -216,6 +217,8 @@ async function advance(platform: Platform, id: string): Promise<StepOutcome> {
     page,
     extracted: read.content,
     ticket,
+    // 記事のページの仕事は外の仕事なので、照合で Rust の作業の領域を使う（docs/decisions/jobs.md の 2）
+    workArea: rustWorkArea,
     detail,
   });
   // 公開日時は記事のページの日時、一覧の日付、見つけた時刻の順。印は記事のページの日時のときだけ（決定の 3）

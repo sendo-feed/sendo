@@ -1587,6 +1587,12 @@ export const jobQueue = sqliteTable(
     attempts: integer("attempts").notNull().default(0),
     /** この時刻を過ぎたら取り出してよい */
     runAt: integer("run_at", { mode: "timestamp_ms" }).notNull(),
+    /**
+     * 同じホストの順番を待って積み直した行の、最初に積み直す前の時期（docs/decisions/jobs.md の 2）。何度積み直しても
+     * 上書きしない。取り出す順と、ジョブの表の遅れ（docs/decisions/system-status.md の 3、12）にだけ使う。取り出したら
+     * 消す。積み直していない行は null
+     */
+    firstRunAt: integer("first_run_at", { mode: "timestamp_ms" }),
   },
   (table) => [
     index("job_queue_run_at_idx").on(table.runAt),

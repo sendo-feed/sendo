@@ -7,7 +7,8 @@ import { nextSeq } from "./seq";
 
 /*
  * 通知のベル（docs/decisions/notifications.md の 1〜7）。購読だけ、言葉だけ、購読 AND 言葉の 3 つを、
- * 購読と言葉の組で表す。言葉の正規化と当て方は notify/words.ts。
+ * 購読と言葉の組で表す。言葉の正規化と当て方は notify/words.ts。購読をやめると、トリガーがその購読のベルにも
+ * 消した印を付ける。
  */
 
 /** 1 人が持てる有効なベルの数 */

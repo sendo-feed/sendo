@@ -1,3 +1,6 @@
+/**
+ * 人ごとのフォルダ。行は物理的に消さず、消した印（deleted_at）を付ける（docs/decisions/sync.md）
+ */
 import { and, asc, eq, inArray, isNull, type SQL, sql } from "drizzle-orm";
 import { truncateUtf16 } from "../lib/text";
 import { FIXED_VALUES } from "../platform/config-values";

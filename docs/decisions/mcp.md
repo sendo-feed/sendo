@@ -1,7 +1,7 @@
 # MCP サーバー
 
 - 状態：提案中
-- 関連：[ユーザーと認証](accounts.md)（6 の「AI エージェント（リモート MCP）」、7 のアクセストークン）、[テックスタック](tech-stack.md)、[ワークスペース](workspaces.md)、[通知](notifications.md)（ベル）、[記事のタグ](tags.md)（候補と却下）、[機能一覧](../features.md)（MCP のイメージ）
+- 関連：[ユーザーと認証](accounts.md)（6 の「AI エージェント（リモート MCP）」、7 のアクセストークン）、[テックスタック](tech-stack.md)、[ワークスペース](workspaces.md)、[通知](notifications.md)（ベル）、[記事のタグ](tags.md)（候補と却下）、[機能一覧](../features.md)（MCP のイメージ）、[攻撃者の想定](security.md)
 
 AI エージェント（Claude、ChatGPT、Claude Code など）から、Sendo の購読や記事をツールとして使えるようにする。MCP の仕様は 2026-07-28 版に合わせる。
 

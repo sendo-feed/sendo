@@ -30,7 +30,7 @@ describe("仕事の表", () => {
   beforeEach(async () => {
     database = await openTestDatabase();
     clock = new Date("2026-11-16T00:00:00Z");
-    queue = createSqliteJobQueue(database.db, { now: () => clock, concurrency: 4 });
+    queue = createSqliteJobQueue(database.db, { now: () => clock, innerConcurrency: 4 });
   });
 
   afterEach(async () => {
@@ -77,17 +77,19 @@ describe("仕事の表", () => {
       await queue.enqueue([BACKFILL], { onlyIfIdle: true });
       expect(await rows()).toHaveLength(1);
 
-      let release: () => void = () => {};
+      let release: (() => void) | undefined;
       const running = queue.runDue(
         () =>
           new Promise<void>((resolve) => {
             release = resolve;
           }),
       );
-      await vi.waitFor(async () => expect((await rows())[0]?.attempts).toBe(1));
+      // 取り出して、動き始めるまで待つ（内の仕事を取り出したあと、外の仕事も確かめてから動かす）
+      await vi.waitFor(() => expect(release).toBeDefined());
+      expect((await rows())[0]?.attempts).toBe(1);
       await queue.enqueue([BACKFILL], { onlyIfIdle: true });
       expect(await rows()).toHaveLength(1);
-      release();
+      release?.();
       await running;
       await queue.enqueue([BACKFILL], { onlyIfIdle: true });
       expect(await rows()).toHaveLength(1);
@@ -132,7 +134,10 @@ describe("仕事の表", () => {
       await queue.enqueue([BACKFILL]);
       advance(LEASE_MS + 1);
       const seen: number[] = [];
-      const restarted = createSqliteJobQueue(database.db, { now: () => clock, concurrency: 4 });
+      const restarted = createSqliteJobQueue(database.db, {
+        now: () => clock,
+        innerConcurrency: 4,
+      });
       const claimed = await restarted.runDue(async () => {
         seen.push((await rows()).filter((row) => row.attempts > 0).length);
       });
@@ -573,8 +578,8 @@ describe("仕事の表", () => {
         ])
         .run();
       expect(await watchedQueue.runDue(async () => {})).toBe(2);
-      // 取り出したのは 1 つの文で 1 回、終えたのは仕事ごとに 1 回
-      expect(watchedQueue.revision()).toBe(3);
+      // 取り出したのは、内の仕事（中身の読めない行）の文と外の仕事（取得の仕事）の文で 1 回ずつ、終えたのは仕事ごとに 1 回
+      expect(watchedQueue.revision()).toBe(4);
       expect(await rows()).toEqual([]);
     });
 

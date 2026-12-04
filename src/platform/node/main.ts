@@ -7,14 +7,19 @@
  *
  * 設定は環境変数で受ける（ALLOWED_EMAILS、PUBLIC_URL など。.env.example）。動かし方の設定は、
  * PORT（既定 8787）、HOST（既定 0.0.0.0）、DATA_DIR（既定 /data）、MIGRATIONS_DIR、NATIVE_MODULE、
- * EMBEDDING_MODEL_DIR（埋め込みのモデルの置き場）。
+ * EMBEDDING_MODEL_DIR（埋め込みのモデルの置き場。既定はイメージの models/potion-multilingual-128m）。
+ *
+ * 埋め込みのモデルのファイルはここで読み、バイト列を Rust に渡す。モデルの版を上げるときは、固定ファイル
+ * （models/potion-multilingual-128m.json）の SHA-256 と、変換したファイルの SHA-256 を両方直す。
  */
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { createApp } from "../../app";
+import { hostGate } from "../../fetcher/polite-fetch";
 import { runJob } from "../../jobs";
+import { createSameHostCheck } from "../../jobs/fetch-host";
 import { enqueueLanguageDetection, runScheduled } from "../../jobs/schedule";
 import { prepareTagJudging } from "../../jobs/tag-judging";
 import { createSystemSampler } from "../../system-status/sampler";
@@ -147,7 +152,13 @@ async function runServer(env: NodeEnv): Promise<void> {
     invalidPublicOrigin: publicOrigin === null,
   });
   // ジョブの表が変わったら、今の状態が変わったことを知らせる（docs/decisions/system-status.md の 15）
-  const jobs = createSqliteJobQueue(database.db, { onChange: () => status.updates.notify() });
+  // 外の仕事は、メモリの予算の中で動かし、取り出す前に同じホストの順番を確かめる（docs/decisions/jobs.md の 2）
+  const jobs = createSqliteJobQueue(database.db, {
+    fetchJobsMemoryMib: configValues.fetchJobsMemoryMib,
+    pdfMaxMib: configValues.pdfMaxMib,
+    sameHostCheck: createSameHostCheck(database.db, hostGate),
+    onChange: () => status.updates.notify(),
+  });
   // 重い読み取りは、別のスレッドで同じファイルを開いて流す（決定の 5）
   const heavyRead = createWorkerHeavyRead(database.url);
   const platform = createNodePlatform({
