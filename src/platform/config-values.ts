@@ -1430,6 +1430,12 @@ export const FIXED_VALUES = {
     unit: "seconds",
     decision: { file: "content.md", item: "26" },
   },
+  /** Speaker Deck のスライドの ID の長さ（古いスライド、新しいスライド） */
+  speakerdeckIdChars: {
+    value: [24, 32],
+    unit: "chars",
+    decision: { file: "content.md", item: "32" },
+  },
   // 画像の中継とサムネイル（docs/decisions/images.md）
   imageSignatureBytes: { value: 16, unit: "bytes", decision: { file: "images.md", item: "2" } },
   imageKeyBytes: { value: 32, unit: "bytes", decision: { file: "images.md", item: "2" } },

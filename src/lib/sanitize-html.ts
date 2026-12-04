@@ -1,4 +1,5 @@
 import { decodeHTML } from "entities";
+import { speakerdeckPlayerId, speakerdeckPlayerUrl } from "../fetcher/speakerdeck";
 import { youtubeVideoId, youtubeWatchUrl } from "../fetcher/youtube";
 import { FIXED_VALUES } from "../platform/config-values";
 import { escapeHtml, parseAttributes, tokenizeHtml } from "./html";
@@ -134,13 +135,18 @@ function xPostId(href: string): string | null {
 
 /**
  * 埋め込みの印（docs/decisions/content.md の 2）。sendo が `a` に付け、出力に残る。値は `<サービス>:<ID>` の形で、
- * 今は YouTube の動画（`youtube:<ID>`）だけ
+ * 今は YouTube の動画（`youtube:<ID>`）と Speaker Deck のスライド（`speakerdeck:<ID>`）だけ
  */
 const EMBED_ATTRIBUTE = "data-embed";
 
 /** YouTube の動画の印を付けたリンクの開きタグ。href と文字は、そろえた URL にする（決定の 2、23） */
 function youtubeLink(videoId: string): string {
   return `<a href="${escapeHtml(youtubeWatchUrl(videoId))}" rel="noopener noreferrer nofollow" ${EMBED_ATTRIBUTE}="youtube:${videoId}">`;
+}
+
+/** Speaker Deck のスライドの印を付けたリンクの開きタグ。href と文字は、そろえた URL にする（決定の 2、32） */
+function speakerdeckLink(slideId: string): string {
+  return `<a href="${escapeHtml(speakerdeckPlayerUrl(slideId))}" rel="noopener noreferrer nofollow" ${EMBED_ATTRIBUTE}="speakerdeck:${slideId}">`;
 }
 
 type SanitizeOptions = {
@@ -303,9 +309,12 @@ function sanitizeToParts(
       let linked = false;
       if (REPLACED_WITH_LINK.has(name)) {
         const src = toUrl(parseAttributes(token.attributes).get("src"), baseUrl, HTTP);
-        // YouTube の動画の iframe は、そろえた URL へのリンクにして印を付ける（決定の 2）。深さの上限のところで
-        // 替えたリンクは、もう一度通すと落ちるので、印を付けない（X の印と同じく、冪等に保つ）
-        const videoId = name === "iframe" && open.length < MAX_DEPTH ? youtubeVideoId(src) : null;
+        // YouTube の動画と Speaker Deck のスライドの iframe は、そろえた URL へのリンクにして印を付ける
+        // （決定の 2、32）。深さの上限のところで替えたリンクは、もう一度通すと落ちるので、印を付けない
+        // （X の印と同じく、冪等に保つ）
+        const marks = name === "iframe" && open.length < MAX_DEPTH;
+        const videoId = marks ? youtubeVideoId(src) : null;
+        const slideId = marks && videoId === null ? speakerdeckPlayerId(src) : null;
         if (videoId !== null) {
           const watch = youtubeWatchUrl(videoId);
           pushLink(watch, youtubeLink(videoId));
@@ -313,6 +322,10 @@ function sanitizeToParts(
           const image = markerImage(videoId);
           if (image !== undefined) parts.push({ image, rest: "" });
           parts.push(escapeHtml(watch), "</a>");
+        } else if (slideId !== null) {
+          const player = speakerdeckPlayerUrl(slideId);
+          pushLink(player, speakerdeckLink(slideId));
+          parts.push(escapeHtml(player), "</a>");
         } else if (src) {
           pushLink(src);
           parts.push(escapeHtml(src), "</a>");
@@ -361,11 +374,21 @@ function sanitizeToParts(
       // 行き先のないリンクは、タグを落として中身だけ残す
       if (!target) continue;
       // 埋め込みの印は出力に残るので、保存した本文をもう一度通したときは、印のあるリンクとして調べ直す。
-      // 印の値は使わず、href から作り直し、href もそろえた URL にする（文字は変えない）。合わなければ印を
-      // 落とす（決定の 2）
-      const videoId = attributes.has(EMBED_ATTRIBUTE) ? youtubeVideoId(target) : null;
-      const href = videoId === null ? target : youtubeWatchUrl(videoId);
-      pushLink(href, videoId === null ? link(href) : youtubeLink(videoId));
+      // 印の値は使わず、どのサービスの印にするかも含めて href から作り直し、href もそろえた URL にする
+      // （文字は変えない）。合わなければ印を落とす（決定の 2、32）
+      const marked = attributes.has(EMBED_ATTRIBUTE);
+      const videoId = marked ? youtubeVideoId(target) : null;
+      const slideId = marked && videoId === null ? speakerdeckPlayerId(target) : null;
+      let href = target;
+      let tag = link(target);
+      if (videoId !== null) {
+        href = youtubeWatchUrl(videoId);
+        tag = youtubeLink(videoId);
+      } else if (slideId !== null) {
+        href = speakerdeckPlayerUrl(slideId);
+        tag = speakerdeckLink(slideId);
+      }
+      pushLink(href, tag);
       if (videoId !== null) {
         // 足す画像の場所。足さなければ空のまま
         parts.push("");

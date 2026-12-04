@@ -1041,6 +1041,206 @@ describe("sanitizeHtml の YouTube の動画の埋め込みの印", () => {
   });
 });
 
+describe("sanitizeHtml の Speaker Deck のスライドの埋め込みの印", () => {
+  const A = 'rel="noopener noreferrer nofollow"';
+  const ID = "0ad3af9f92b446c99a7a2f63a69e3907";
+  const OLD_ID = "4f8e2a9c1b7d3e5f6a0b1c2d";
+  const PLAYER = `https://speakerdeck.com/player/${ID}`;
+  const marked = (id = ID) =>
+    `<a href="https://speakerdeck.com/player/${id}" ${A} data-embed="speakerdeck:${id}">https://speakerdeck.com/player/${id}</a>`;
+  const plain = (href: string) => `<a href="${href}" ${A}>${href}</a>`;
+
+  it("プレイヤーの URL の iframe は、そろえた URL へのリンクにして印を付ける", () => {
+    expect(
+      clean(
+        `<p>前<span class="embed-block embed-speakerdeck"><iframe src="${PLAYER}" scrolling="no" allowfullscreen loading="lazy"><p>中</p></iframe></span>後</p>`,
+      ),
+    ).toBe(`<p>前${marked()}後</p>`);
+  });
+
+  it("クエリとハッシュの付いた URL、大文字のホスト、既定のポート、スキームを書かない URL も同じ。クエリは残さない", () => {
+    for (const src of [
+      `${PLAYER}?slide=3`,
+      `${PLAYER}?slide=3&amp;hide_share=1`,
+      `${PLAYER}#slide=2`,
+      `https://SpeakerDeck.com/player/${ID}`,
+      `https://speakerdeck.com:443/player/${ID}`,
+      // スキームを書かない埋め込みは、https の記事の URL を基準に絶対の URL にしてから見る
+      `//speakerdeck.com/player/${ID}`,
+    ]) {
+      expect(clean(`<iframe src="${src}"></iframe>`), src).toBe(marked());
+    }
+  });
+
+  it("24 文字の ID（古いスライド）にも付ける", () => {
+    expect(clean(`<iframe src="https://speakerdeck.com/player/${OLD_ID}"></iframe>`)).toBe(
+      marked(OLD_ID),
+    );
+  });
+
+  it("http、ID の形が違う、ほかのパス、ほかのホストの iframe は、印を付けずに今までどおりリンクにする", () => {
+    for (const src of [
+      `http://speakerdeck.com/player/${ID}`,
+      // 大文字の ID、33 文字・31 文字・25 文字・23 文字の ID、16 進でない文字
+      `https://speakerdeck.com/player/${ID.toUpperCase()}`,
+      `https://speakerdeck.com/player/${ID}a`,
+      `https://speakerdeck.com/player/${ID.slice(1)}`,
+      `https://speakerdeck.com/player/${OLD_ID}a`,
+      `https://speakerdeck.com/player/${OLD_ID.slice(1)}`,
+      `https://speakerdeck.com/player/${ID.slice(1)}g`,
+      // ID のあとに何かが続く、ほかのパス
+      `https://speakerdeck.com/player/${ID}/`,
+      `https://speakerdeck.com/player/${ID}/embed`,
+      `https://speakerdeck.com/player/`,
+      `https://speakerdeck.com/embed/${ID}`,
+      `https://speakerdeck.com/example_user/example-slide`,
+      `https://speakerdeck.com/Player/${ID}`,
+      // ほかのホスト、ポート、認証情報
+      `https://www.speakerdeck.com/player/${ID}`,
+      `https://files.speakerdeck.com/player/${ID}`,
+      `https://example.com/player/${ID}`,
+      `https://speakerdeck.com:8443/player/${ID}`,
+      `https://user@speakerdeck.com/player/${ID}`,
+    ]) {
+      expect(clean(`<iframe src="${src}"></iframe>`), src).toBe(plain(new URL(src).href));
+    }
+    // http の記事の、スキームを書かない埋め込みは http になる
+    expect(
+      sanitizeHtml(
+        `<iframe src="//speakerdeck.com/player/${ID}"></iframe>`,
+        "http://blog.example/",
+      ),
+    ).toBe(plain(`http://speakerdeck.com/player/${ID}`));
+  });
+
+  it("iframe でない埋め込みと、ふつうのリンク（スライドのページへのリンクを含む）には付けない", () => {
+    expect(clean(`<embed src="${PLAYER}">`)).toBe(plain(PLAYER));
+    expect(clean(`<a href="${PLAYER}">スライド</a>`)).toBe(`<a href="${PLAYER}" ${A}>スライド</a>`);
+    expect(clean('<a href="https://speakerdeck.com/example_user/example-slide">スライド</a>')).toBe(
+      `<a href="https://speakerdeck.com/example_user/example-slide" ${A}>スライド</a>`,
+    );
+    // script に data-id を書く古い形の埋め込みは扱わない（script ごと落ちる）
+    expect(
+      clean(
+        `<p>前</p><script async class="speakerdeck-embed" data-id="${ID}" src="//speakerdeck.com/assets/embed.js"></script><p>後</p>`,
+      ),
+    ).toBe("<p>前</p><p>後</p>");
+  });
+
+  it("もう一度通しても、印も値も変わらない", () => {
+    const once = clean(
+      `<iframe src="${PLAYER}?slide=3"></iframe><p><iframe src="https://speakerdeck.com/player/${OLD_ID}"></iframe></p>`,
+    );
+    expect(once).toBe(`${marked()}<p>${marked(OLD_ID)}</p>`);
+    expect(clean(once)).toBe(once);
+  });
+
+  it("入力に書かれた印は、href から値を作り直し、href もそろえる。文字は変えない。合わなければ落とす", () => {
+    // 値が違う、空、ほかのサービスを名乗る、属性を抜け出そうとする
+    for (const value of [
+      `speakerdeck:${OLD_ID}`,
+      "",
+      `youtube:xm6jNMSFT7g`,
+      "x-post:1",
+      `speakerdeck:${ID}" onclick="alert(1)`,
+    ]) {
+      expect(
+        clean(`<a href="${PLAYER}" data-embed="${value.replaceAll('"', "&quot;")}">スライド</a>`),
+        value,
+      ).toBe(`<a href="${PLAYER}" ${A} data-embed="speakerdeck:${ID}">スライド</a>`);
+    }
+    expect(clean(`<a href="${PLAYER}" data-embed>スライド</a>`)).toBe(
+      `<a href="${PLAYER}" ${A} data-embed="speakerdeck:${ID}">スライド</a>`,
+    );
+    // href はそろえた URL に書き換える（クエリとハッシュを残さない）
+    expect(clean(`<a href="${PLAYER}?slide=3#x" data-embed="speakerdeck:${ID}">見る</a>`)).toBe(
+      `<a href="${PLAYER}" ${A} data-embed="speakerdeck:${ID}">見る</a>`,
+    );
+    // どのサービスの印にするかは、値ではなく href で決める
+    expect(
+      clean('<a href="https://youtu.be/xm6jNMSFT7g" data-embed="speakerdeck:x">動画</a>'),
+    ).toBe(
+      `<a href="https://www.youtube.com/watch?v=xm6jNMSFT7g" ${A} data-embed="youtube:xm6jNMSFT7g">動画</a>`,
+    );
+    // href がプレイヤーの URL でなければ、印を落とす
+    for (const href of [
+      `http://speakerdeck.com/player/${ID}`,
+      `https://speakerdeck.com/player/${ID.toUpperCase()}`,
+      `https://speakerdeck.com/player/${ID}a`,
+      `https://speakerdeck.com/player/${ID}/`,
+      "https://speakerdeck.com/example_user/example-slide",
+      "https://example.com/",
+      "mailto:a@example.com",
+    ]) {
+      expect(clean(`<a href="${href}" data-embed="speakerdeck:${ID}">スライド</a>`), href).toBe(
+        `<a href="${href}" ${A}>スライド</a>`,
+      );
+    }
+    // 行き先のないリンクは、印ごと落とす
+    expect(clean(`<a data-embed="speakerdeck:${ID}">スライド</a>`)).toBe("スライド");
+  });
+
+  it("a でない要素の印は落とす", () => {
+    expect(clean(`<p data-embed="speakerdeck:${ID}">文</p>`)).toBe("<p>文</p>");
+    expect(clean(`<img src="https://img.example.com/a.png" data-embed="speakerdeck:${ID}">`)).toBe(
+      '<img src="https://img.example.com/a.png">',
+    );
+    expect(
+      clean(
+        `<blockquote data-embed="speakerdeck:${ID}"><a href="${PLAYER}">スライド</a></blockquote>`,
+      ),
+    ).toBe(`<blockquote><a href="${PLAYER}" ${A}>スライド</a></blockquote>`);
+  });
+
+  it("リンクの中の iframe は、先にリンクを閉じてから印のリンクにする", () => {
+    const once = clean(
+      `<a href="https://example.com/page">前<iframe src="${PLAYER}"></iframe>後</a>`,
+    );
+    expect(once).toBe(`<a href="https://example.com/page" ${A}>前</a>${marked()}後`);
+    expect(clean(once)).toBe(once);
+  });
+
+  it("深さの上限のところで替えたリンクには、印を付けない（2 回目に落ちるので、印が変わらない）", () => {
+    const deep = (divs: number) => `${"<div>".repeat(divs)}<iframe src="${PLAYER}"></iframe>`;
+    // 99 段の中なら付く。100 段（上限ちょうど）の中なら付けない
+    expect(clean(deep(99))).toContain('data-embed="speakerdeck:');
+    const once = clean(deep(100));
+    expect(once).not.toContain("data-embed");
+    expect(once).toContain(plain(PLAYER));
+  });
+
+  it("印のリンクの中の画像は、そのまま残し、足さない（表紙の画像は対象外）", () => {
+    const html = `<a href="${PLAYER}" data-embed="speakerdeck:${ID}"><img src="https://img.example.com/a.png">${PLAYER}</a>`;
+    expect(clean(html)).toBe(
+      `<a href="${PLAYER}" ${A} data-embed="speakerdeck:${ID}"><img src="https://img.example.com/a.png">${PLAYER}</a>`,
+    );
+    expect(
+      sanitizeHtml(marked(), BASE, {
+        youtubeThumbnails: new Map([[ID, "https://i.example/x.jpg"]]),
+      }),
+    ).toBe(marked());
+  });
+
+  it("YouTube の印と並んでも、それぞれの印になる", () => {
+    const once = clean(
+      `<iframe src="https://www.youtube.com/embed/xm6jNMSFT7g"></iframe><iframe src="${PLAYER}"></iframe>`,
+    );
+    expect(once).toBe(
+      `<a href="https://www.youtube.com/watch?v=xm6jNMSFT7g" ${A} data-embed="youtube:xm6jNMSFT7g">https://www.youtube.com/watch?v=xm6jNMSFT7g</a>${marked()}`,
+    );
+    expect(clean(once)).toBe(once);
+  });
+
+  it("返すとき（画像の差し替え）も、印を作り直して残す", async () => {
+    const out = await sanitizeHtmlWithImages(
+      `<p><a href="${PLAYER}?slide=2" data-embed="speakerdeck:${OLD_ID}">${PLAYER}</a><img src="https://img.example.com/a.png"></p>`,
+      BASE,
+      async () => "/api/v1/images?x",
+    );
+    expect(out).toBe(`<p>${marked()}<img src="/api/v1/images?x"></p>`);
+  });
+});
+
 describe("sanitizeHtmlWithImages", () => {
   it("画像の URL を差し替え、差し替え先のない画像は落とす", async () => {
     const out = await sanitizeHtmlWithImages(

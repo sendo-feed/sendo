@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { eq } from "drizzle-orm";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -283,6 +284,40 @@ describe("取り込んだときに抜く", () => {
     const row = await getPageContent(platform.db, t.article.id);
     expect(row?.status).toBe("extracted");
     expect(row?.html).toContain(marked);
+
+    const res = await requestApp(platform, `/api/v1/articles/${t.article.id}/content?source=page`, {
+      token: t.user.token,
+    });
+    const body = (await res.json()) as { html: string };
+    expect(body.html).toContain(marked);
+  });
+
+  it("DevelopersIO の登壇資料の記事のページの Speaker Deck の埋め込みは、本物の抜く処理を通しても、スライドの印を付けて置き、返す", async () => {
+    // 2026-12-04 に https://dev.classmethod.jp/articles/aws-devops-agent-athena-cross-account-opsmethod/ から
+    // 取ったページ。記事の文（見出し、要約、本文、本文の中の画像の alt と図の中身）は、長さをそろえた検証用の文に
+    // 置き換え、記事のデータを持つインラインの script の中身は空にした。サイトの枠とマークアップは取ったときのまま
+    const page = readFileSync(
+      new URL("../fixtures/devio-speakerdeck-article.html", import.meta.url),
+      "utf8",
+    );
+    const t = await setUp({ pageHtml: page });
+    const platform = {
+      ...t.platform,
+      pageContent: createPageContentExtractor(loadNativeModule(NATIVE_MODULE)),
+    };
+    await runJob(platform, { type: "extract-page", articleId: t.article.id });
+
+    const player = "https://speakerdeck.com/player/0ad3af9f92b446c99a7a2f63a69e3907";
+    const marked = `<a href="${player}" rel="noopener noreferrer nofollow" data-embed="speakerdeck:0ad3af9f92b446c99a7a2f63a69e3907">${player}</a>`;
+    const row = await getPageContent(platform.db, t.article.id);
+    expect(row?.status).toBe("extracted");
+    // 本文の段落のあいだに、印の付いたリンクとして残る
+    expect(row?.html).toContain(
+      `検証用の文7。検証用に置き換えた文章です。もとの記事</p>\n${marked}\n<p>検証用の文8。`,
+    );
+    expect(row?.html?.split("data-embed=").length).toBe(2);
+    // 本文の中のほかの埋め込み（図とリンクのカード）は、今までどおり印のないリンク
+    expect(row?.html).toContain('<a href="https://embed.zenn.studio/mermaid#zenn-embedded__0"');
 
     const res = await requestApp(platform, `/api/v1/articles/${t.article.id}/content?source=page`, {
       token: t.user.token,
