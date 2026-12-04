@@ -1,0 +1,1 @@
+ALTER TABLE `job_queue` ADD `first_run_at` integer;

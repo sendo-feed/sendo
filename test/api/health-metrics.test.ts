@@ -228,23 +228,23 @@ describe("メモリ（memory）", () => {
   it("RSS がちょうど目安なら ok、1 バイト超えると critical。値は MiB の切り捨て。目安は環境変数で変わる", async () => {
     const { platform, clock, memory } = admin();
     const slot = slots();
-    memory.rssBytes = 1536 * MIB;
+    memory.rssBytes = 2560 * MIB;
     await sample(platform, clock, slot(0));
     expect(await events("memory")).toEqual([]);
 
-    memory.rssBytes = 1536 * MIB + 1;
+    memory.rssBytes = 2560 * MIB + 1;
     await sample(platform, clock, slot(1));
     expect(await events("memory")).toEqual([
       expect.objectContaining({
         target: "",
         state: "critical",
-        worst_value: 1536,
+        worst_value: 2560,
         unit: "mebibytes",
       }),
     ]);
 
-    const raised = admin({ configValues: defaultConfigValues({ memoryRssCriticalMib: 2048 }) });
-    raised.memory.rssBytes = 2000 * MIB;
+    const raised = admin({ configValues: defaultConfigValues({ memoryRssCriticalMib: 3072 }) });
+    raised.memory.rssBytes = 3000 * MIB;
     await sample(raised.platform, raised.clock, slot(2));
     expect((await events("memory"))[0]?.ended_at).toBe(slot(2).getTime());
   });

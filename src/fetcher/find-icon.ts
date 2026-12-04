@@ -14,8 +14,8 @@ import { MAX_IMAGE_URL_LENGTH } from "./thumbnail";
 /** サイトのページのうち、<link> を探す範囲（<head> は先頭にある） */
 const MAX_SCAN_LENGTH = 512 * 1024;
 const MAX_TAG_LENGTH = 4096;
-/** サイトのページの大きさの上限 */
-const MAX_PAGE_BYTES = 2 * 1024 * 1024;
+/** サイトのページの大きさの上限（docs/decisions/fetch.md の 2 の「アイコンのページ」） */
+export const ICON_PAGE_MAX_BYTES = 2 * 1024 * 1024;
 /** 1 つの取得にかける時間の上限。取得のジョブのついでに探すので、短くする */
 const TIMEOUT_MS = 5_000;
 /** 確かめる候補の数の上限 */
@@ -88,7 +88,7 @@ async function findPageIcons(siteUrl: string, fetcher: typeof fetch): Promise<st
     const page = await fetchFeed(siteUrl, {
       fetch: fetcher,
       timeoutMs: TIMEOUT_MS,
-      maxBytes: MAX_PAGE_BYTES,
+      maxBytes: ICON_PAGE_MAX_BYTES,
     });
     return page.status === "ok" ? findIconLinks(page.body, page.url) : [];
   } catch (error) {

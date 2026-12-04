@@ -286,6 +286,20 @@ export const CONFIG_VALUES = {
     whenToChange:
       "一度に多くの記事を出す一覧のページで、新しい記事が次の取得まで待たされるときは増やす",
   },
+  fetchJobsMemoryMib: {
+    env: "FETCH_JOBS_MEMORY_MIB",
+    default: 256,
+    min: 134,
+    max: 1048576,
+    unit: "mib",
+    decision: { file: "jobs.md", item: "2" },
+    summary:
+      "外へ取りにいく仕事が、取ってきた応答の本体を持つためのメモリの予算。仕事ごとに持ちうる最大の量を確保し、収まる分だけ重ねて動かす",
+    reason:
+      "ふつうのフィードの取得なら 25 本ほど、記事の中身の仕事なら 9 本ほど（フィードの取得に待ちがあり、その取り分を残すときは 6 本ほど）が重なる。常駐、Rust の作業の領域 1 つ分、開いたときの抜き取りの分と足しても、3GB のサーバーに OS と reader の分が残る（container.md の 2）",
+    whenToChange:
+      "遅い相手が多く、外の仕事が予算を待って取得や記事の本文が遅れるときに、コンテナのメモリの割り当てに余裕があれば増やす。目安は、割り当てから、sendo の常駐の約 1.2GiB、Rust の作業の領域 1 つ分の 400MiB、開いたときの抜き取りの分（1 つにつき約 430MiB）、reader と OS の分を引いた残りの半分まで。メモリが小さいときは減らす（最小の 134 は、PDF_MAX_MIB の最大の PDF を持つ仕事が、相手の区分の取り分を残しても 1 本動ける量。減らすと、フィードの取得と記事の中身の仕事が重なる本数が減る）",
+  },
   searchIndexPerJobCount: {
     env: "SEARCH_INDEX_PER_JOB_COUNT",
     default: 50,
@@ -525,14 +539,14 @@ export const CONFIG_VALUES = {
   },
   memoryRssCriticalMib: {
     env: "MEMORY_RSS_CRITICAL_MIB",
-    default: 1536,
+    default: 2560,
     min: 1280,
     max: 1048576,
     unit: "mib",
     decision: { file: "system-status.md", item: "12" },
     summary: "メモリ（memory）を危険とする RSS。これを超えたら critical",
     reason:
-      "計測では、sendo はふだん約 870MiB〜1.2GiB を使う（container.md の 2）。その最大に余裕を足し、2GB のサーバーで OS と reader のコンテナの分を残せる量",
+      "計測では、sendo はふだん約 870MiB〜1.2GiB を使い、外の仕事の予算、Rust の作業の領域 1 つ分、開いたときの抜き取り 1 つ分を足すと約 2.3GiB になる（container.md の 2）。それに余裕を足し、3GB のサーバーで OS と reader のコンテナの分（約 512MiB）を残せる量",
     whenToChange:
       "メモリの大きいサーバーで、余裕があるときは増やす。ほかのコンテナを多く並べて、早く気づきたいときは減らす（ふだんの量より小さくすると、いつも危険になる）",
   },
@@ -768,7 +782,18 @@ export interface FixedValueDefinition {
 export const FIXED_VALUES = {
   // 仕事の流し方（docs/decisions/jobs.md）
   jobPollIntervalSeconds: { value: 5, unit: "seconds", decision: { file: "jobs.md", item: "1" } },
-  jobConcurrencyCount: { value: 4, unit: "count", decision: { file: "jobs.md", item: "2" } },
+  /** 内の仕事を同時に動かす本数 */
+  innerJobConcurrencyCount: { value: 2, unit: "count", decision: { file: "jobs.md", item: "2" } },
+  /** 外の仕事（外へ取りにいく仕事）を同時に動かす本数の上限。予算に収まっても、これを超えない */
+  fetchJobConcurrencyCount: { value: 32, unit: "count", decision: { file: "jobs.md", item: "2" } },
+  /** 外の仕事の区分（フィードの取得、記事の中身）ごとに、予算のうち最低限持たせる取り分 */
+  fetchJobShareRatio: { value: 0.25, unit: "ratio", decision: { file: "jobs.md", item: "2" } },
+  /** Rust の作業の領域（本文の画像の照合のデコード、PDF の中の伸ばし）を、外の仕事の全体で同時に使える数 */
+  rustWorkAreaConcurrencyCount: {
+    value: 1,
+    unit: "count",
+    decision: { file: "jobs.md", item: "2" },
+  },
   jobRetryDelayMinutes: { value: 1, unit: "minutes", decision: { file: "jobs.md", item: "5" } },
   jobMaxAttemptsCount: { value: 3, unit: "times", decision: { file: "jobs.md", item: "5" } },
   /** 仕事の借りと、取得の借り（同じ長さ） */

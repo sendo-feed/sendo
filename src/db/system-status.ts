@@ -345,17 +345,24 @@ export async function countJobQueue(
             then json_extract(job, '$.type') end,
           'invalid'
         ) as type,
-        sum(attempts = 0 and run_at <= ${time}) as unclaimed_due,
-        min(case when attempts = 0 and run_at <= ${time} then run_at end) as oldest_unclaimed_due_at,
-        min(case when attempts = 0 and run_at <= ${time} and not exists (
+        sum(attempts = 0 and due) as unclaimed_due,
+        min(case when attempts = 0 and due then due_at end) as oldest_unclaimed_due_at,
+        min(case when attempts = 0 and due and not exists (
           select 1 from feeds
-          where feeds.id = job_queue.discord_feed_id and feeds.discord_connection_id is not null
+          where feeds.id = q.discord_feed_id and feeds.discord_connection_id is not null
             and feeds.last_error_code is not null and ${discordDueAt} > ${time}
-        ) then run_at end) as oldest_runnable_due_at,
-        sum(attempts = 0 and run_at > ${time}) as unclaimed_scheduled,
-        sum(attempts > 0 and run_at > ${time}) as claimed_pending,
-        sum(attempts > 0 and run_at <= ${time}) as claimed_due
-      from job_queue
+        ) then due_at end) as oldest_runnable_due_at,
+        sum(attempts = 0 and not due) as unclaimed_scheduled,
+        sum(attempts > 0 and not due) as claimed_pending,
+        sum(attempts > 0 and due) as claimed_due
+      from (
+        -- 同じホストの順番で積み直した行は、積み直す前の時期で、時期の来た行として数える
+        -- （docs/decisions/jobs.md の 2。取り出したことがあるかの分け方は変えない）
+        select job, attempts, discord_feed_id,
+          coalesce(first_run_at, run_at) as due_at,
+          (first_run_at is not null or run_at <= ${time}) as due
+        from job_queue
+      ) q
       group by 1
       order by 1
     `;

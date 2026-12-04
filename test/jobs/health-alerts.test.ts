@@ -531,7 +531,7 @@ describe("言葉のファイルで書く知らせ（docs/decisions/system-status
     const { memoryMetric } = await import("../../src/system-status/health");
     const world = await createWorld({
       metrics: [memoryMetric],
-      overrides: { memory: () => ({ rssBytes: 1600 * 1024 * 1024, heapUsedBytes: 0 }) },
+      overrides: { memory: () => ({ rssBytes: 2600 * 1024 * 1024, heapUsedBytes: 0 }) },
     });
     const phone = await world.register();
     for (const i of [0, 1]) await world.sample(i);
@@ -541,7 +541,7 @@ describe("言葉のファイルで書く知らせ（docs/decisions/system-status
     expect(payloads(world.service, phone).map((payload) => payload.notification)).toEqual([
       expect.objectContaining({
         title: "[要対応] sendo のメモリの使用量が多すぎます",
-        body: "sendo が落ちるおそれがあります。使用量（RSS）は 1,600 MiB です。この状態が 20 分続いています。",
+        body: "sendo が落ちるおそれがあります。使用量（RSS）は 2,600 MiB です。この状態が 20 分続いています。",
       }),
     ]);
   });
