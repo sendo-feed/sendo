@@ -12,6 +12,9 @@
 // - 「## ディレクトリ」の節がバッククォートで挙げるパスのうち、PATH_PREFIXES のどれかから始まるものが、
 //   git の追っているファイルかディレクトリとして実在するか
 //
+// CI は Markdown だけの PR でも、pnpm と依存を入れる前にこれを動かす（docs/decisions/container.md の 12）。
+// そのため、読み込むのは Node の組み込みだけにし、外のコマンドは git だけを使う。
+//
 // 上限を上げるときは、PR の説明に理由を書く（AGENTS.md の「AGENTS.md に書くもの」）。
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
