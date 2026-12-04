@@ -30,8 +30,12 @@ import {
 const SLIDE_PAGE = "https://speakerdeck.com/tascript/jmap-is-game-changer";
 const SLIDE_ID = "34fdb086664c4af3b97c5694903700fa";
 const PLAYER = `https://speakerdeck.com/player/${SLIDE_ID}`;
-/** 全文の先頭に足す印の段落 */
+/** 全文の先頭に足す印の段落（画像なし） */
 const MARKER = `<p><a href="${PLAYER}" rel="noopener noreferrer nofollow" data-embed="speakerdeck:${SLIDE_ID}">${PLAYER}</a></p>`;
+/** 表紙の画像。下のスライドのページの og:image（決定の 34） */
+const COVER = `https://files.speakerdeck.com/presentations/${SLIDE_ID}/slide_0.jpg?41470359`;
+/** 全文の先頭に足す印の段落に、スライドのページの og:image を足したもの */
+const MARKER_WITH_COVER = `<p><a href="${PLAYER}" rel="noopener noreferrer nofollow" data-embed="speakerdeck:${SLIDE_ID}"><img src="${COVER}">${PLAYER}</a></p>`;
 const ARTICLE_TEXT = "抜いた本文には、スライドの文字起こしが段落ごとに書かれています。".repeat(6);
 
 /**
@@ -97,6 +101,8 @@ async function setUp(options: {
   pageHtml?: string;
   extractor?: PageContentExtractor;
   oembed?: Oembed;
+  /** プレイヤーのページの応答。省くと、スライドのページと同じ HTML */
+  player?: () => Response;
   robotsTxt?: string;
 }) {
   const user = await createUser();
@@ -113,6 +119,7 @@ async function setUp(options: {
         init?.signal ?? undefined,
       );
     }
+    if (options.player && url.pathname.startsWith("/player/")) return options.player();
     if (url.hostname.endsWith("speakerdeck.com")) {
       return new Response(options.pageHtml ?? SLIDE_PAGE_HTML, {
         headers: { "content-type": "text/html; charset=utf-8" },
@@ -142,6 +149,11 @@ async function setUp(options: {
     oembedFetches: () =>
       after()
         .filter((url) => url.pathname === "/oembed.json")
+        .map((url) => url.href),
+    /** 記事を取り込んだあとに取ったプレイヤーのページの URL（取った順） */
+    playerFetches: () =>
+      after()
+        .filter((url) => url.pathname.startsWith("/player/"))
         .map((url) => url.href),
     /** 記事を取り込んだあとに取った記事のページの数 */
     pageFetches: () => after().filter((url) => url.href === new URL(link).href).length,
@@ -205,6 +217,16 @@ async function pageContent(t: Setup): Promise<{ status: number; html?: string }>
   return { status: 200, html: ((await res.json()) as { html: string }).html };
 }
 
+/** 中継の URL にした画像の正規表現 */
+const relay = (url: string) =>
+  `<img src="/api/v1/images\\?url=${escapeRegExp(encodeURIComponent(url))}&amp;sig=[\\w-]{22}">`;
+const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+/** 返すときの、先頭の印の段落の正規表現。image は画像の正規表現 */
+const markerPattern = (image: string, id = SLIDE_ID) => {
+  const player = escapeRegExp(`https://speakerdeck.com/player/${id}`);
+  return `<p><a href="${player}" rel="noopener noreferrer nofollow" data-embed="speakerdeck:${id}">${image}${player}</a></p>`;
+};
+
 const oembedUrl = (page: string) =>
   `https://speakerdeck.com/oembed.json?url=${encodeURIComponent(page)}`;
 
@@ -216,7 +238,7 @@ describe("記事の URL が Speaker Deck のスライドのページ（docs/deci
     const row = await getPageContent(t.platform.db, t.article.id);
     expect(row?.status).toBe("extracted");
     const html = row?.html ?? "";
-    expect(html.startsWith(`${MARKER}\n`)).toBe(true);
+    expect(html.startsWith(`${MARKER_WITH_COVER}\n`)).toBe(true);
     expect(html.split("data-embed=").length).toBe(2);
     // ページから抜いた文字起こしは残る
     expect(html).toContain("検証用のスライドの文1。");
@@ -225,8 +247,11 @@ describe("記事の URL が Speaker Deck のスライドのページ（docs/deci
     expect(t.oembedFetches()).toEqual([oembedUrl(SLIDE_PAGE)]);
     expect(t.pageFetches()).toBe(1);
 
-    // 返すときのサニタイズを通しても、印が残る
-    expect((await pageContent(t)).html?.startsWith(`${MARKER}\n`)).toBe(true);
+    // 表紙の画像は、抜くために取ったスライドのページの og:image で、プレイヤーのページは取らない（決定の 34）
+    expect(t.playerFetches()).toEqual([]);
+
+    // 返すときのサニタイズを通しても、印と画像が残る（画像は中継の URL になる）
+    expect((await pageContent(t)).html).toMatch(new RegExp(`^${markerPattern(relay(COVER))}\n`));
   });
 
   it("開いたときの抜き取りも、同じ全文を作る", async () => {
@@ -234,11 +259,11 @@ describe("記事の URL が Speaker Deck のスライドのページ（docs/deci
     const opened = await pageContent(t);
 
     expect(opened.status).toBe(200);
-    expect(opened.html?.startsWith(`${MARKER}\n`)).toBe(true);
+    expect(opened.html).toMatch(new RegExp(`^${markerPattern(relay(COVER))}\n`));
     expect(opened.html).toContain("検証用のスライドの文1。");
     const row = await getPageContent(t.platform.db, t.article.id);
     expect(row?.status).toBe("extracted");
-    expect(row?.html?.startsWith(`${MARKER}\n`)).toBe(true);
+    expect(row?.html?.startsWith(`${MARKER_WITH_COVER}\n`)).toBe(true);
     expect(t.oembedFetches()).toEqual([oembedUrl(SLIDE_PAGE)]);
   });
 
@@ -269,7 +294,7 @@ describe("記事の URL が Speaker Deck のスライドのページ（docs/deci
 
     expect(t.oembedFetches()).toEqual([oembedUrl(SLIDE_PAGE)]);
     expect((await getPageContent(t.platform.db, t.article.id))?.html).toBe(
-      `${MARKER}\n<p>${ARTICLE_TEXT}</p>`,
+      `${MARKER_WITH_COVER}\n<p>${ARTICLE_TEXT}</p>`,
     );
   });
 
@@ -349,7 +374,7 @@ describe("記事の URL が Speaker Deck のスライドのページ（docs/deci
     await extract(t);
 
     expect((await getPageContent(t.platform.db, t.article.id))?.html).toBe(
-      `${MARKER}\n<p>${ARTICLE_TEXT}</p>`,
+      `${MARKER_WITH_COVER}\n<p>${ARTICLE_TEXT}</p>`,
     );
   });
 
@@ -361,7 +386,7 @@ describe("記事の URL が Speaker Deck のスライドのページ（docs/deci
     await extract(t);
 
     expect((await getPageContent(t.platform.db, t.article.id))?.html).toBe(
-      `${MARKER}\n<p>${ARTICLE_TEXT}</p>`,
+      `${MARKER_WITH_COVER}\n<p>${ARTICLE_TEXT}</p>`,
     );
   });
 
@@ -379,8 +404,56 @@ describe("記事の URL が Speaker Deck のスライドのページ（docs/deci
     await extract(t);
 
     const html = (await getPageContent(t.platform.db, t.article.id))?.html ?? "";
-    expect(html.startsWith(`${MARKER}\n<p>${ARTICLE_TEXT}</p>`)).toBe(true);
+    expect(html.startsWith(`${MARKER_WITH_COVER}\n<p>${ARTICLE_TEXT}</p>`)).toBe(true);
     expect(html.split(`data-embed="speakerdeck:${SLIDE_ID}"`).length - 1).toBe(2);
+    // 本文の中の同じ ID の印にも、スライドのページの og:image を足し、プレイヤーのページは取らない（決定の 34）
+    expect(html.split(`<img src="${COVER}">`).length - 1).toBe(2);
+    expect(t.playerFetches()).toEqual([]);
+  });
+
+  describe("表紙の画像（決定の 34）", () => {
+    const withOgImage = (value: string | null) =>
+      SLIDE_PAGE_HTML.replace(
+        /<meta property="og:image" content="[^"]*">/,
+        value === null ? "" : `<meta property="og:image" content="${value}">`,
+      );
+
+    it.each<[string, string | null]>([
+      ["og:image がない", null],
+      ["og:image がほかのスライドの画像", COVER.replace(SLIDE_ID, "0".repeat(32))],
+      ["og:image がほかのホスト", COVER.replace("files.speakerdeck.com", "files.example.com")],
+    ])("%s なら足さず、プレイヤーのページも取らない", async (_, ogImage) => {
+      const embedded = `<iframe src="${PLAYER}?slide=2"></iframe>`;
+      const t = await setUp({
+        pageHtml: withOgImage(ogImage),
+        extractor: fakeExtractor(`<p>${ARTICLE_TEXT}</p>${embedded}`),
+      });
+      await extract(t);
+
+      const html = (await getPageContent(t.platform.db, t.article.id))?.html ?? "";
+      expect(html.startsWith(`${MARKER}\n<p>${ARTICLE_TEXT}</p>`)).toBe(true);
+      expect(html).not.toContain("<img");
+      expect(t.playerFetches()).toEqual([]);
+    });
+
+    it("本文の中のほかのスライドの印は、プレイヤーのページを取って足す", async () => {
+      const other = "0123456789abcdef01234567";
+      const otherPlayer = `https://speakerdeck.com/player/${other}`;
+      const otherCover = `https://files.speakerdeck.com/presentations/${other}/slide_0.jpg`;
+      const t = await setUp({
+        extractor: fakeExtractor(`<p>${ARTICLE_TEXT}</p><iframe src="${otherPlayer}"></iframe>`),
+        player: () =>
+          new Response(`<div class="js-sd-slide" data-url="${otherCover}"></div>`, {
+            headers: { "content-type": "text/html; charset=utf-8" },
+          }),
+      });
+      await extract(t);
+
+      expect((await getPageContent(t.platform.db, t.article.id))?.html).toBe(
+        `${MARKER_WITH_COVER}\n<p>${ARTICLE_TEXT}</p><a href="${otherPlayer}" rel="noopener noreferrer nofollow" data-embed="speakerdeck:${other}"><img src="${otherCover}">${otherPlayer}</a>`,
+      );
+      expect(t.playerFetches()).toEqual([otherPlayer]);
+    });
   });
 
   describe("256KB の上限", () => {
