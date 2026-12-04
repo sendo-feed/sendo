@@ -424,11 +424,14 @@ describe("今の状態（docs/decisions/system-status.md の 3、6）", () => {
       .run();
 
     // 時期の来た内の仕事と外の仕事を 1 つずつ動かしている間に読む（取り出すのは、それぞれ時期の古いものから）
-    let release: () => void = () => {};
+    const releases: (() => void)[] = [];
+    const release = () => {
+      for (const resolve of releases) resolve();
+    };
     const running = queue.runDue(
       () =>
         new Promise<void>((resolve) => {
-          release = resolve;
+          releases.push(resolve);
         }),
       1,
     );
@@ -561,7 +564,7 @@ describe("今の状態（docs/decisions/system-status.md の 3、6）", () => {
           release = resolve;
         }),
     );
-    await vi.waitFor(() => expect(queue.running()).toHaveLength(2));
+    await vi.waitFor(() => expect(queue.running()).toHaveLength(1));
     const started = await status();
     expect(started.collectedAt).toBe(before.collectedAt);
     expect(started.running.map((job) => job.type)).toEqual(["clean-up"]);
