@@ -60,10 +60,10 @@ function pathId(path: string, prefixes: readonly string[]): string | null {
 }
 
 /**
- * 既定のポート（`:443`）を書いた URL か。URL の解析は既定のポートを消すので、もとの文字で確かめる。
+ * 既定のポート（`:443`）を書いた URL か（Speaker Deck のプレイヤーの URL でも使う）。URL の解析は既定のポートを消すので、もとの文字で確かめる。
  * スキームのあとの権限の部分（`//` から最初の `/`、`?`、`#` まで）の、最後の `:` 以降が数字だけならポートがある
  */
-function hasExplicitPort(url: string): boolean {
+export function hasExplicitPort(url: string): boolean {
   const authority = /^[a-z][a-z0-9+.-]*:\/\/([^/?#]*)/i.exec(url.trim())?.[1] ?? "";
   const host = authority.slice(authority.lastIndexOf("@") + 1);
   return /:\d*$/.test(host);

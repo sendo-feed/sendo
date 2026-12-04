@@ -5,7 +5,7 @@ import { getPageContent } from "../../src/db/page-contents";
 import { articles } from "../../src/db/schema";
 import { runJob } from "../../src/jobs";
 import { runFetchFeed } from "../../src/jobs/fetch-feed";
-import { findYoutubeVideos, sanitizeHtml } from "../../src/lib/sanitize-html";
+import { findEmbedMarkers, sanitizeHtml } from "../../src/lib/sanitize-html";
 import type { PageContentExtractor, Platform } from "../../src/platform";
 import { createPageContentExtractor, loadNativeModule } from "../../src/platform/node/native";
 import { NATIVE_MODULE } from "../db";
@@ -41,6 +41,11 @@ const markerWithImage = (id: string, image = thumbnail(id)) =>
 const marker = (id: string) =>
   `<a href="${watch(id)}" ${A} data-embed="youtube:${id}">${watch(id)}</a>`;
 
+/** 画像のない YouTube の印の動画（出てきた順、重なりなし。docs/decisions/content.md の 25） */
+const findYoutubeVideos = (html: string, base: string) =>
+  findEmbedMarkers(html, base)
+    .filter((embed) => embed.service === "youtube")
+    .map((embed) => embed.id);
 const iframe = (src: string) =>
   `<iframe width="560" height="315" src="${src}" title="YouTube video player" frameborder="0" allowfullscreen></iframe>`;
 
@@ -533,20 +538,20 @@ describe("サニタイズ（docs/decisions/content.md の 2、25）", () => {
     );
   });
 
-  it("取りにいく最初の 12 件ちょうどまでを返し、それより多くは集めない", () => {
-    const ids = Array.from({ length: 13 }, (_, i) => videoId(300 + i));
+  it("取りにいく 12 件に、表紙の画像を知っているスライドの 1 件を足した 13 件ちょうどまでを返し、それより多くは集めない", () => {
+    const ids = Array.from({ length: 14 }, (_, i) => videoId(300 + i));
     const html = sanitizeHtml(
       ids.map((v) => iframe(`https://www.youtube.com/embed/${v}`)).join(""),
       base,
     );
-    expect(findYoutubeVideos(html, base)).toEqual(ids.slice(0, 12));
-    // 13 件目の印にも、画像があれば足す（取りにいかないので、ふつうは画像がない）
-    const thirteenth = ids[12] ?? "";
+    expect(findYoutubeVideos(html, base)).toEqual(ids.slice(0, 13));
+    // 14 件目の印にも、画像があれば足す（取りにいかないので、ふつうは画像がない）
+    const fourteenth = ids[13] ?? "";
     expect(
       sanitizeHtml(html, base, {
-        youtubeThumbnails: new Map([[thirteenth, thumbnail(thirteenth)]]),
+        youtubeThumbnails: new Map([[fourteenth, thumbnail(fourteenth)]]),
       }),
-    ).toContain(markerWithImage(thirteenth));
+    ).toContain(markerWithImage(fourteenth));
   });
 
   it("画像のない印の動画を、出てきた順に重なりなく返す", () => {

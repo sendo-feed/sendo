@@ -1455,14 +1455,29 @@ export const FIXED_VALUES = {
   pageImageSeconds: { value: 45, unit: "seconds", decision: { file: "content.md", item: "20" } },
   imgurPostsCount: { value: 12, unit: "count", decision: { file: "content.md", item: "22" } },
   youtubeVideoIdChars: { value: 11, unit: "chars", decision: { file: "content.md", item: "23" } },
-  oembedFetchBytes: { value: 65536, unit: "bytes", decision: { file: "content.md", item: "23" } },
-  oembedFetchSeconds: { value: 10, unit: "seconds", decision: { file: "content.md", item: "23" } },
-  oembedRedirectsCount: { value: 5, unit: "times", decision: { file: "content.md", item: "23" } },
-  /** 全文の印に画像を足すために、記事 1 件で oEmbed を取る動画（本文に出る順で最初の件数） */
+  oembedFetchBytes: {
+    value: 65536,
+    unit: "bytes",
+    decision: { file: "content.md", item: "23、33" },
+  },
+  oembedFetchSeconds: {
+    value: 10,
+    unit: "seconds",
+    decision: { file: "content.md", item: "23、33" },
+  },
+  oembedRedirectsCount: {
+    value: 5,
+    unit: "times",
+    decision: { file: "content.md", item: "23、33" },
+  },
+  /**
+   * 全文の印に画像を足すために、記事 1 件で oEmbed を取る動画と、プレイヤーのページを取る Speaker Deck のスライドの
+   * 合計（本文に出る順で最初の件数）
+   */
   youtubeVideosPerArticleCount: {
     value: 12,
     unit: "count",
-    decision: { file: "content.md", item: "25" },
+    decision: { file: "content.md", item: "25、34" },
   },
   /** 1 回の取得で、記事のサムネイルのために oEmbed を取る記事（取れなかった記事も数える） */
   youtubeOembedPerFetchCount: {
@@ -1475,6 +1490,24 @@ export const FIXED_VALUES = {
     value: 30,
     unit: "seconds",
     decision: { file: "content.md", item: "26" },
+  },
+  /** Speaker Deck のスライドの ID の長さ（古いスライド、新しいスライド） */
+  speakerdeckIdChars: {
+    value: [24, 32],
+    unit: "chars",
+    decision: { file: "content.md", item: "32" },
+  },
+  /** 1 回の取得で、記事のサムネイルのために Speaker Deck のスライドのページを取る記事の数（取れなかった記事も数える） */
+  speakerdeckPagePerFetchCount: {
+    value: 10,
+    unit: "count",
+    decision: { file: "content.md", item: "35" },
+  },
+  /** 同じく、同じホストへの順番待ちを含めた長さ（最初の 1 件を始めた時点から数える） */
+  speakerdeckPagePerFetchSeconds: {
+    value: 30,
+    unit: "seconds",
+    decision: { file: "content.md", item: "35" },
   },
   // 画像の中継とサムネイル（docs/decisions/images.md）
   imageSignatureBytes: { value: 16, unit: "bytes", decision: { file: "images.md", item: "2" } },

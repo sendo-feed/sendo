@@ -26,9 +26,10 @@ import { extractPageSlot } from "../jobs/job";
 import { canStoreArticles } from "../jobs/storage";
 import { enqueueDecideTranslations } from "../jobs/translations";
 import {
+  findEmbedMarkers,
   findImgurPosts,
-  findYoutubeVideos,
   sanitizeHtml,
+  speakerdeckMarkerHtml,
   youtubeMarkerHtml,
 } from "../lib/sanitize-html";
 import type { ExtractedPage, PageContentExtractor, Platform } from "../platform";
@@ -40,8 +41,11 @@ import { resolveImgurPosts } from "./imgur-posts";
 import { createPageFetchBudget, type PageFetchBudget, resolvePageImages } from "./page-images";
 import { htmlToText } from "./parse-feed";
 import { hostGate, politeFetchPage, robots } from "./polite-fetch";
+import { speakerdeckSlidePageUrl } from "./speakerdeck";
+import { fetchSpeakerdeckCover, speakerdeckCoverFromSlidePage } from "./speakerdeck-cover";
+import { fetchSpeakerdeckSlideId } from "./speakerdeck-oembed";
 import { youtubeVideoId, youtubeWatchUrl } from "./youtube";
-import { resolveYoutubeThumbnails } from "./youtube-oembed";
+import { fetchYoutubeOembed } from "./youtube-oembed";
 
 /**
  * 返す本文。html は保存したもの（サニタイズ済み）。返す前に、もう一度サニタイズする。pdf は、記事の URL の PDF を
@@ -247,7 +251,7 @@ async function extract(
   const videoId = youtubeVideoId(article.url);
   if (videoId !== null) {
     const watch = youtubeWatchUrl(videoId);
-    const marker = await addYoutubeThumbnails(platform, youtubeMarkerHtml(videoId), watch, ticket);
+    const marker = await addEmbedImages(platform, youtubeMarkerHtml(videoId), watch, ticket);
     return { html: marker.html, pdf: false };
   }
   const detail = { articleId: article.id };
@@ -304,6 +308,7 @@ async function extract(
     return failed;
   }
   const html = await finishExtractedContent(platform, extractor, {
+    articleUrl: article.url,
     page,
     extracted,
     ticket,
@@ -312,36 +317,92 @@ async function extract(
   return { html, pdf: false };
 }
 
+/** 記事 1 件で、全文の印に画像を足すために取りにいく YouTube の動画と Speaker Deck のスライドの合計（決定の 25、34） */
+const EMBED_IMAGE_LIMIT = FIXED_VALUES.youtubeVideosPerArticleCount.value;
+
 /**
- * 全文の中の YouTube の印に、oEmbed の thumbnail_url の画像を足す（決定の 25）。html はサニタイズした本文。
- * 上限（budget）は 22、20、21 と分け合い、なければここで作る（期限はここから数える）。足したあとの本文が 256KB を
- * 超えたら、足す前の本文を使う。印がなければ、取りにいかず、上限も作らない
+ * 本文の外の取得を、記事のページと同じ順番に並べ、robots.txt を守って行うための口（決定の 17、18、20、22、34）
  */
-async function addYoutubeThumbnails(
+function politeRunner(platform: Pick<Platform, "now">, ticket: GateTicket) {
+  return {
+    isAllowed: (target: URL, fetcher: typeof fetch, signal: AbortSignal) =>
+      robots.isAllowed(target, { fetch: fetcher, now: platform.now(), signal }),
+    run: <T>(url: string, task: () => Promise<T>) => {
+      if (!URL.canParse(url)) return task();
+      return hostGate.run(new URL(url).hostname, ticket, task);
+    },
+  };
+}
+
+/**
+ * 全文の中の YouTube の印に oEmbed の thumbnail_url の画像を、Speaker Deck の印に表紙の画像を足す（決定の 25、34）。
+ * html はサニタイズした本文。knownCovers は、33 の oEmbed で ID を知ったスライドの、スライドのページの og:image
+ * （使えなければ null）で、そのスライドのプレイヤーのページは取らない。ほかの印は、本文に出る順で最初の
+ * EMBED_IMAGE_LIMIT 件まで、1 件ずつ取る。上限（budget）は 22、20、21 と分け合い、なければここで作る（期限はここから
+ * 数える）。使い切ったら取りにいかない。足したあとの本文が 256KB を超えたら、足す前の本文を使う。取りにいく印が
+ * なければ、上限も作らない
+ */
+async function addEmbedImages(
   platform: Pick<Platform, "fetch" | "now">,
   html: string,
   baseUrl: string,
   ticket: GateTicket,
   budget?: PageFetchBudget,
+  knownCovers: ReadonlyMap<string, string | null> = new Map(),
 ): Promise<{ html: string; budget: PageFetchBudget | undefined }> {
-  const videos = findYoutubeVideos(html, baseUrl);
-  if (videos.length === 0) return { html, budget };
-  const shared = budget ?? createPageFetchBudget(platform.fetch);
-  const thumbnails = await resolveYoutubeThumbnails(platform, videos, ticket, shared);
-  return { html: withYoutubeThumbnails(html, baseUrl, thumbnails), budget: shared };
+  const youtubeThumbnails = new Map<string, string>();
+  const speakerdeckCovers = new Map<string, string>();
+  for (const [slideId, cover] of knownCovers) {
+    if (cover !== null) speakerdeckCovers.set(slideId, cover);
+  }
+  const targets = findEmbedMarkers(html, baseUrl)
+    .filter((embed) => !(embed.service === "speakerdeck" && knownCovers.has(embed.id)))
+    .slice(0, EMBED_IMAGE_LIMIT);
+  let shared = budget;
+  if (targets.length > 0) {
+    shared ??= createPageFetchBudget(platform.fetch);
+    const runner = politeRunner(platform, ticket);
+    for (const embed of targets) {
+      if (shared.exhausted()) break;
+      if (embed.service === "speakerdeck") {
+        const cover = await fetchSpeakerdeckCover(embed.id, { budget: shared, ...runner });
+        if (cover !== null) speakerdeckCovers.set(embed.id, cover);
+        continue;
+      }
+      const result = await fetchYoutubeOembed(platform, embed.id, ticket, { budget: shared });
+      if (!result.ok) {
+        // 非公開・削除済み、時間切れ、上限切れなどでも、印は画像なしで残す。理由はログにだけ出す
+        console.warn("could not fetch the youtube oembed of a video in the content", {
+          code: result.code,
+          httpStatus: result.httpStatus,
+        });
+        continue;
+      }
+      if (result.oembed.thumbnailUrl !== null) {
+        youtubeThumbnails.set(embed.id, result.oembed.thumbnailUrl);
+      }
+    }
+  }
+  return {
+    html: withEmbedImages(html, baseUrl, { youtubeThumbnails, speakerdeckCovers }),
+    budget: shared,
+  };
 }
 
 /**
- * サニタイズした本文の YouTube の印に、取った画像（動画の ID → 画像の URL）を足す（決定の 25）。足したあとの本文が
- * 256KB を超えたら、足す前の本文を返す
+ * サニタイズした本文の印に、決めた画像（YouTube は動画の ID → 画像の URL、Speaker Deck はスライドの ID → 画像の URL）を
+ * 足す（決定の 25、34）。足したあとの本文が 256KB を超えたら、足す前の本文を返す
  */
-function withYoutubeThumbnails(
+function withEmbedImages(
   html: string,
   baseUrl: string,
-  thumbnails: ReadonlyMap<string, string>,
+  images: {
+    youtubeThumbnails: ReadonlyMap<string, string>;
+    speakerdeckCovers: ReadonlyMap<string, string>;
+  },
 ): string {
-  if (thumbnails.size === 0) return html;
-  const withImages = sanitizeHtml(html, baseUrl, { youtubeThumbnails: thumbnails });
+  if (images.youtubeThumbnails.size === 0 && images.speakerdeckCovers.size === 0) return html;
+  const withImages = sanitizeHtml(html, baseUrl, images);
   return new TextEncoder().encode(withImages).byteLength <= MAX_CONTENT_BYTES ? withImages : html;
 }
 
@@ -353,19 +414,56 @@ function withYoutubeThumbnails(
 export function youtubeMarkerContent(videoId: string, thumbnailUrl: string | null): string {
   const html = youtubeMarkerHtml(videoId);
   if (thumbnailUrl === null) return html;
-  return withYoutubeThumbnails(html, youtubeWatchUrl(videoId), new Map([[videoId, thumbnailUrl]]));
+  return withEmbedImages(html, youtubeWatchUrl(videoId), {
+    youtubeThumbnails: new Map([[videoId, thumbnailUrl]]),
+    speakerdeckCovers: new Map(),
+  });
 }
 
 /**
- * 抜いた本文をサニタイズし、大きさの上限と下限を確かめ、本文の外の取得（Imgur の投稿のページ、YouTube の oEmbed、
- * 本文の画像）で画像を足す・替える（決定の 2、19〜22、25）。抜けなければ null（理由はログにだけ出す）。記事の一覧のページから作る
+ * 記事の URL が Speaker Deck のスライドのページなら、oEmbed でスライドの ID を知り、本文の先頭に印の段落を 1 つ足す
+ * （決定の 33）。html はサニタイズした本文（22 のあと）。oEmbed が取れない・形が合わない、足したあとの本文が 256KB を
+ * 超える、のどれも、足す前の本文を返す。スライドのページでなければ、取りにいかない。
+ *
+ * ID を知ったら、抜くために取ったスライドのページ（pageBytes）の og:image を、その ID の印の表紙の画像として返す
+ * （決定の 34。256KB で印を足せなかったときも。使えなければ null）
+ */
+async function addSpeakerdeckMarker(
+  platform: Pick<Platform, "fetch" | "now">,
+  html: string,
+  input: { articleUrl: string; baseUrl: string; pageBytes: Uint8Array },
+  ticket: GateTicket,
+  detail: Record<string, unknown>,
+): Promise<{ html: string; knownCovers: Map<string, string | null> }> {
+  const knownCovers = new Map<string, string | null>();
+  const slidePage = speakerdeckSlidePageUrl(input.articleUrl);
+  if (slidePage === null) return { html, knownCovers };
+  const slideId = await fetchSpeakerdeckSlideId(platform, slidePage, ticket, detail);
+  if (slideId === null) return { html, knownCovers };
+  const cover = speakerdeckCoverFromSlidePage(new TextDecoder().decode(input.pageBytes), slideId);
+  if (cover === null) console.warn("the speaker deck slide page has no usable og:image", detail);
+  knownCovers.set(slideId, cover);
+  const withMarker = sanitizeHtml(`${speakerdeckMarkerHtml(slideId)}\n${html}`, input.baseUrl);
+  return {
+    html: new TextEncoder().encode(withMarker).byteLength <= MAX_CONTENT_BYTES ? withMarker : html,
+    knownCovers,
+  };
+}
+
+/**
+ * 抜いた本文をサニタイズし、大きさの上限と下限を確かめ、記事の URL が Speaker Deck のスライドのページならスライドの
+ * 印を先頭に足し、本文の外の取得（Imgur の投稿のページ、YouTube の oEmbed、Speaker Deck のプレイヤーのページ、本文の
+ * 画像）で画像を足す・替える（決定の 2、19〜22、25、33、34）。抜けなければ null（理由はログにだけ出す）。記事の一覧のページから作る
  * フィードの記事を作る仕事も、取ったページから抜いた本文をここに通す（docs/decisions/page-feeds.md の 6）
  */
 export async function finishExtractedContent(
   platform: Pick<Platform, "fetch" | "now">,
   extractor: PageContentExtractor,
   input: {
-    page: { url: string };
+    /** 記事の URL（記事の一覧のページから作るフィードでは、見つけたままの URL）。スライドのページかを見る（決定の 33） */
+    articleUrl: string;
+    /** 取ったページ。記事の URL がスライドのページなら、bytes から og:image を読む（決定の 34） */
+    page: { url: string; bytes: Uint8Array };
     extracted: ExtractedPage | null;
     ticket: GateTicket;
     /** ログに添える情報 */
@@ -390,14 +488,10 @@ export async function finishExtractedContent(
     console.warn("the extracted content is too large", detail);
     return null;
   }
-  // 本文の外の取得（Imgur の投稿のページ、本文の画像）は、記事のページと同じ順番に並び、
-  // robots.txt を守る（決定の 17、18、20、22）。YouTube の oEmbed も同じ順番に並ぶが、robots.txt は当てない（決定の 25）
-  const isAllowed = (target: URL, fetcher: typeof fetch, signal: AbortSignal) =>
-    robots.isAllowed(target, { fetch: fetcher, now: platform.now(), signal });
-  const run = <T>(url: string, task: () => Promise<T>) => {
-    if (!URL.canParse(url)) return task();
-    return hostGate.run(new URL(url).hostname, ticket, task);
-  };
+  // 本文の外の取得（Imgur の投稿のページ、Speaker Deck のプレイヤーのページ、本文の画像）は、記事のページと同じ順番に
+  // 並び、robots.txt を守る（決定の 17、18、20、22、34）。YouTube の oEmbed も同じ順番に並ぶが、robots.txt は当てない
+  // （決定の 25）
+  const { isAllowed, run } = politeRunner(platform, ticket);
   // 投稿のページを書いた Imgur の公式埋め込みは、投稿のページを調べて画像を足す（決定の 22）。
   // 見分ける手掛かりの class は抜いた HTML にしかないので、抜いた HTML をサニタイズし直して足す。
   // 上限は、拡大画像（20）と導入の画像（21）と分け合い、ここが先に使う
@@ -411,8 +505,25 @@ export async function finishExtractedContent(
       if (new TextEncoder().encode(withImages).byteLength <= MAX_CONTENT_BYTES) html = withImages;
     }
   }
-  // YouTube の印には、oEmbed の画像を足す（決定の 25）。上限は 22 のあと、20 の前に使う
-  ({ html, budget } = await addYoutubeThumbnails(platform, html, page.url, ticket, budget));
+  // 記事の URL が Speaker Deck のスライドのページなら、先頭にスライドの印を足す（決定の 33）。20 の上限には数えない
+  const marked = await addSpeakerdeckMarker(
+    platform,
+    html,
+    { articleUrl: input.articleUrl, baseUrl: page.url, pageBytes: page.bytes },
+    ticket,
+    detail,
+  );
+  html = marked.html;
+  // YouTube の印には oEmbed の画像を、Speaker Deck の印には表紙の画像を足す（決定の 25、34）。上限は 22 のあと、
+  // 20 の前に使う
+  ({ html, budget } = await addEmbedImages(
+    platform,
+    html,
+    page.url,
+    ticket,
+    budget,
+    marked.knownCovers,
+  ));
   if (extractor.images) {
     const original = html;
     html = await resolvePageImages(html, page.url, extractor.images, {
