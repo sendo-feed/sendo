@@ -1451,6 +1451,18 @@ export const FIXED_VALUES = {
     unit: "chars",
     decision: { file: "content.md", item: "32" },
   },
+  /** 1 回の取得で、記事のサムネイルのために Speaker Deck のスライドのページを取る記事の数（取れなかった記事も数える） */
+  speakerdeckPagePerFetchCount: {
+    value: 10,
+    unit: "count",
+    decision: { file: "content.md", item: "35" },
+  },
+  /** 同じく、同じホストへの順番待ちを含めた長さ（最初の 1 件を始めた時点から数える） */
+  speakerdeckPagePerFetchSeconds: {
+    value: 30,
+    unit: "seconds",
+    decision: { file: "content.md", item: "35" },
+  },
   // 画像の中継とサムネイル（docs/decisions/images.md）
   imageSignatureBytes: { value: 16, unit: "bytes", decision: { file: "images.md", item: "2" } },
   imageKeyBytes: { value: 32, unit: "bytes", decision: { file: "images.md", item: "2" } },

@@ -10,14 +10,20 @@
  */
 import { decodeHTML } from "entities";
 import { parseAttributes, tokenizeHtml } from "../lib/html";
+import type { Platform } from "../platform";
 import { FIXED_VALUES } from "../platform/config-values";
 import { FetchPageError, fetchPage } from "./fetch-page";
+import type { GateTicket } from "./host-gate";
 import type { PageFetchBudget } from "./page-images";
-import { speakerdeckPlayerUrl } from "./speakerdeck";
+import { politeFetchPage } from "./polite-fetch";
+import { isSpeakerdeckSlideId, speakerdeckPlayerUrl } from "./speakerdeck";
 import { MAX_IMAGE_URL_LENGTH } from "./thumbnail";
 
 /** プレイヤーのページの大きさの上限（記事のページと同じ。決定の 12） */
 const PLAYER_PAGE_MAX_BYTES = FIXED_VALUES.pageFetchBytes.value;
+
+/** 表紙の画像の URL の始まり（このあとに ID と `/` が続く） */
+const COVER_PREFIX = "https://files.speakerdeck.com/presentations/";
 
 /** 表紙の画像の印を探す class */
 const SLIDE_CLASS = "js-sd-slide";
@@ -29,23 +35,36 @@ const SLIDE_CLASS = "js-sd-slide";
  */
 export function speakerdeckCoverUrl(value: string | undefined, slideId: string): string | null {
   if (value === undefined) return null;
-  if (!value.startsWith(`https://files.speakerdeck.com/presentations/${slideId}/`)) return null;
+  if (!value.startsWith(`${COVER_PREFIX}${slideId}/`)) return null;
   if (value.length > MAX_IMAGE_URL_LENGTH || !URL.canParse(value)) return null;
   // 保存と返すときのサニタイズは URL を整えるので、整えても同じ値になるものだけを使う（`/../` で ID の下を外れる、
   // エンコードで 2,000 文字を超える、などを入れない）
   return new URL(value).href === value ? value : null;
 }
 
-/** スライドのページの HTML の `og:image`（最初の 1 つ）が、そのスライドの表紙の画像として使えれば、その URL */
-export function speakerdeckCoverFromSlidePage(html: string, slideId: string): string | null {
+/**
+ * スライドのページの HTML の `og:image`（最初の 1 つ）が、そのスライドの表紙の画像として使えれば、その URL。
+ * slideId が null なら（記事のサムネイル。docs/decisions/content.md の 35）、ID を知らないので、
+ * `https://files.speakerdeck.com/presentations/` のあとの段が ID の形（32）であることだけを確かめる
+ */
+export function speakerdeckCoverFromSlidePage(html: string, slideId: string | null): string | null {
   for (const token of tokenizeHtml(html)) {
     if (token.type !== "tag" || token.closing || token.name !== "meta") continue;
     const attributes = parseAttributes(token.attributes);
     const content = attributes.get("content");
     if (attributes.get("property") !== "og:image" || content === undefined) continue;
-    return speakerdeckCoverUrl(decodeHTML(content), slideId);
+    const value = decodeHTML(content);
+    const id = slideId ?? coverSlideId(value);
+    return id === null ? null : speakerdeckCoverUrl(value, id);
   }
   return null;
+}
+
+/** 表紙の画像の URL の、`https://files.speakerdeck.com/presentations/` のあとの段が ID の形なら、その ID */
+function coverSlideId(value: string): string | null {
+  if (!value.startsWith(COVER_PREFIX)) return null;
+  const id = value.slice(COVER_PREFIX.length).split("/", 1)[0] ?? "";
+  return isSpeakerdeckSlideId(id) ? id : null;
 }
 
 /** プレイヤーのページの HTML の、最初の `.js-sd-slide` の要素の `data-url` が使えれば、その URL */
@@ -98,4 +117,67 @@ export async function fetchSpeakerdeckCover(
     }
     return null;
   }
+}
+
+/**
+ * 記事のサムネイルのために、スライドのページを取り、`og:image` を返す（docs/decisions/content.md の 35）。記事のページと
+ * 同じ守りと上限（12）・同じホストへの順番（17）・robots.txt（18）で取る。signal で、順番待ちと走っている取得を
+ * 打ち切る（1 回の取得の 30 秒）。取れない（2xx でない、時間切れ、robots.txt で許されていない、上限を超えた）、
+ * `og:image` がない、形が合わない、のどれも null（理由はログにだけ出す）。投げずに返す（取り込みを失敗にしない）
+ */
+export async function fetchSpeakerdeckThumbnail(
+  platform: Pick<Platform, "fetch" | "now">,
+  slidePageUrl: string,
+  ticket: GateTicket,
+  options: { signal: AbortSignal; detail?: Record<string, unknown> },
+): Promise<string | null> {
+  const detail = options.detail ?? {};
+  let bytes: Uint8Array;
+  try {
+    const page = await untilAborted(
+      politeFetchPage(platform, slidePageUrl, ticket, {
+        signal: options.signal,
+        queueSignal: options.signal,
+      }),
+      options.signal,
+    );
+    bytes = page.bytes;
+  } catch (error) {
+    if (!(error instanceof FetchPageError)) throw error;
+    console.warn("could not fetch the speaker deck slide page for a thumbnail", {
+      ...detail,
+      code: error.code,
+      httpStatus: error.detail?.stage === "article_http" ? error.detail.httpStatus : undefined,
+    });
+    return null;
+  }
+  const cover = speakerdeckCoverFromSlidePage(new TextDecoder().decode(bytes), null);
+  if (cover === null) console.warn("the speaker deck slide page has no usable og:image", detail);
+  return cover;
+}
+
+/**
+ * promise を待つが、signal が中断されたら待つのをやめて timeout の失敗にする。robots.txt の取得は呼ぶ側の signal を
+ * 受け取らないので、1 回の取得の 30 秒（docs/decisions/content.md の 35）を過ぎて待たないため。待つのをやめたあとの
+ * 取得は、それぞれの時間の上限で終わる（結果は捨てる）
+ */
+function untilAborted<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) {
+    promise.catch(() => {});
+    return Promise.reject(new FetchPageError("timeout", "the deadline has passed"));
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(new FetchPageError("timeout", "the deadline has passed"));
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (error: unknown) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(error);
+      },
+    );
+  });
 }

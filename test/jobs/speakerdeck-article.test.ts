@@ -132,7 +132,8 @@ async function setUp(options: {
     pageContent: options.extractor ?? createPageContentExtractor(loadNativeModule(NATIVE_MODULE)),
   });
   const feed = await subscribeFeed(platform, { userId: user.id, url: feedUrl });
-  await runFetchFeed(platform, feed.id);
+  // 取り込むときにもスライドのページを取る（記事のサムネイル。決定の 35）ので、同じ時計の上で動かす
+  await withClock(() => runFetchFeed(platform, feed.id));
   const article = await platform.db
     .select()
     .from(articles)
@@ -233,6 +234,8 @@ const oembedUrl = (page: string) =>
 describe("記事の URL が Speaker Deck のスライドのページ（docs/decisions/content.md の 33）", () => {
   it("はてなブックマークに入ったスライドのページは、本物の抜く処理で文字起こしを抜き、先頭に oEmbed で知った ID の印の段落を 1 つ足して置き、返す", async () => {
     const t = await setUp({});
+    // 取り込むときに、スライドのページの og:image が記事のサムネイルになっている（決定の 35）
+    expect(t.article.thumbnailUrl).toBe(COVER);
     await extract(t);
 
     const row = await getPageContent(t.platform.db, t.article.id);

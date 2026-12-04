@@ -27,6 +27,8 @@ import {
   ParseFeedError,
   parseFeed,
 } from "../fetcher/parse-feed";
+import { speakerdeckSlidePageUrl } from "../fetcher/speakerdeck";
+import { fetchSpeakerdeckThumbnail } from "../fetcher/speakerdeck-cover";
 import { youtubeVideoId } from "../fetcher/youtube";
 import { fetchYoutubeOembed } from "../fetcher/youtube-oembed";
 import { hasMarkupBeyondText, sanitizeHtml } from "../lib/sanitize-html";
@@ -184,6 +186,9 @@ export async function runFetchFeed(
     // YouTube の動画の新しい記事に、oEmbed のサムネイルと作者を付ける（docs/decisions/content.md の 26）。
     // 記事の本体の一部なので、記事の行（と本文の見積もり）を作る前に付ける
     await attachYoutubeOembeds(platform, feed.id, rows);
+    // Speaker Deck のスライドの新しい記事に、スライドのページの og:image のサムネイルを付ける
+    // （docs/decisions/content.md の 35）。上限は YouTube とは別に数える
+    await attachSpeakerdeckThumbnails(platform, feed.id, rows);
     // 新しい記事の本文を、記事の行を入れる前に置く（docs/decisions/content.md の 4）
     const storedContents = await storeContents(platform, {
       feedId: feed.id,
@@ -704,6 +709,46 @@ async function attachYoutubeOembeds(
     }
     row.thumbnailUrl = result.oembed.thumbnailUrl;
     row.author = row.author ?? result.oembed.authorName;
+  }
+}
+
+/**
+ * 新しく入る記事（同じ guid の記事がまだない）のうち、記事の URL が Speaker Deck のスライドのページで、フィードから
+ * サムネイルが採れなかったものに、そのページの og:image のサムネイルを付ける（docs/decisions/content.md の 35）。
+ * 記事のページと同じ守り・同じホストへの順番・robots.txt で取る。フィードに並んだ順に、1 回の取得で 10 件まで
+ * （取れなかった記事も数える）、同じホストへの順番待ちを含めて 30 秒まで（最初の 1 件を始めた時点から）。30 秒に
+ * なったら順番待ちから抜け、走っている取得も中断する。上限を超えた記事と取れなかった記事は、サムネイルなしで入れる
+ * （取得の仕事は失敗にしない）。作者と要約は変えない。
+ *
+ * すでにある記事かどうかは、取りにいく手間を省くために読むだけ（attachYoutubeOembeds と同じ）
+ */
+async function attachSpeakerdeckThumbnails(
+  platform: Pick<Platform, "db" | "fetch" | "now">,
+  feedId: string,
+  rows: ArticleInput[],
+): Promise<void> {
+  const slides = rows.flatMap((row) => {
+    if (row.thumbnailUrl) return [];
+    const pageUrl = speakerdeckSlidePageUrl(row.url);
+    return pageUrl === null ? [] : [{ row, pageUrl }];
+  });
+  if (slides.length === 0) return;
+  const existing = await findExistingGuids(platform.db, {
+    feedId,
+    guids: slides.map(({ row }) => row.guid),
+  });
+  const targets = slides
+    .filter(({ row }) => !existing.has(row.guid))
+    .slice(0, FIXED_VALUES.speakerdeckPagePerFetchCount.value);
+  if (targets.length === 0) return;
+  const deadline = AbortSignal.timeout(FIXED_VALUES.speakerdeckPagePerFetchSeconds.value * 1000);
+  const ticket = new GateTicket("background");
+  for (const { row, pageUrl } of targets) {
+    if (deadline.aborted) break;
+    row.thumbnailUrl = await fetchSpeakerdeckThumbnail(platform, pageUrl, ticket, {
+      signal: deadline,
+      detail: { feedId, pageUrl },
+    });
   }
 }
 
