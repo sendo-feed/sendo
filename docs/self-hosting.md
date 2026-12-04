@@ -17,7 +17,7 @@ Sendo と sendo-reader を自分のサーバーで動かす人のための手引
 
 ## 構成と必要なもの
 
-Sendo は、自分のサーバー（手元の PC、自宅のサーバー、VPS など）で、Docker で動かします（[決定](decisions/container.md)）。上流の CI が作ったイメージ（`ghcr.io/sendo-feed/sendo` と、画面の `ghcr.io/sendo-feed/sendo-reader`）を、Docker Compose で並べて動かすので、fork もビルドも要りません（[決定](decisions/container.md)の 7、10）。データ（SQLite のファイルと記事の本文）は、ボリュームの `/data` に置きます。動かすサーバーのメモリは 2GB 以上にしてください（記事の解析の埋め込みのモデルを読み込むので、sendo のコンテナは 1.5GiB 未満を使います。[決定](decisions/container.md)の 2）。
+Sendo は、自分のサーバー（手元の PC、自宅のサーバー、VPS など）で、Docker で動かします（[決定](decisions/container.md)）。上流の CI が作ったイメージ（`ghcr.io/sendo-feed/sendo` と、画面の `ghcr.io/sendo-feed/sendo-reader`）を、Docker Compose で並べて動かすので、fork もビルドも要りません（[決定](decisions/container.md)の 7、10）。データ（SQLite のファイルと記事の本文）は、ボリュームの `/data` に置きます。動かすサーバーのメモリは 3GB 以上にしてください（記事の解析の埋め込みのモデルを読み込み、外へ取りにいく仕事と記事の本文の抜き出しにもメモリを使うので、sendo のコンテナは見積もりで最大 2.3GiB ほどを使います。[決定](decisions/container.md)の 2）。
 
 外に出すのは sendo-reader のコンテナだけです。sendo-reader が画面を返し、Sendo のパス（`/api`、`/mcp`、OAuth、`/healthz` など）を、compose の中の Sendo（`http://sendo:8787`）に中継します。Sendo の通知（WebSocket の `/api/v1/sync/updates` と、管理者の System の画面が使う `/api/v1/admin/status/updates`）も中継します。外からは sendo-reader のオリジン 1 つに見えるので、公式 Reader、REST API、MCP は同じオリジンを使います（[sendo-reader の決定](https://github.com/sendo-feed/sendo-reader/blob/main/docs/decisions/container.md)）。
 
