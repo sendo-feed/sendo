@@ -15,17 +15,19 @@ Sendo のサーバー本体。REST API、MCP、フィードの取得ジョブを
 
 ## 開発コマンド
 
+詳しくは README の「コマンド」と、各スクリプトの先頭のコメント。
+
 - `pnpm install`：依存を入れる
-- `pnpm check`：型チェック、lint、決定への参照の検査（`scripts/check-decision-refs.mjs`。sendo-reader の決定への参照は、別のワークフロー `decision-refs.yml` で確かめる）、Rust の検査（`pnpm check:rust`：rustfmt、clippy、cargo test）、ネイティブのモジュールのビルド、テストをまとめて実行する。変更したら、コミットの前に必ず通す
+- `pnpm check`：検査とテストをまとめて実行する。変更したら、コミットの前に必ず通す
 - `pnpm format`：整形して、直せる lint の指摘を直す
-- `pnpm test`：テスト（Vitest、Node）。テストファイルごとに一時ディレクトリの SQLite を開き、マイグレーションを当てる（`test/db.ts`）。Rust を使うテストは `native/sendo.node` を読み込むので、先に `pnpm build:native` が要る。本物の埋め込みのモデルを読み込むテスト（`test/platform/node/analysis-model.test.ts`）のために、`pnpm model:prepare` も要る
-- `pnpm build:native`：Rust（`crates/`）を napi-rs のネイティブのモジュール（`native/sendo.node`）にする。`pnpm dev` とテストが読み込む
-- `pnpm model:prepare`：記事の解析の埋め込みのモデルを、`models/potion-multilingual-128m.json` に固定した版で取り、SHA-256 を確かめて行ごとの int8 に変換する（`models/potion-multilingual-128m/`。docs/decisions/article-analysis.md の 6）。`pnpm dev` と、本物のモデルを読み込むテストが使う（CI も同じ道具で用意し、取ってきた元のファイルをキャッシュする）。Rust のテスト（`crates/analysis`）は小さなモデルを組み立てる。用意したディレクトリの `.prepared.json` に変換したファイルの SHA-256 を書き、`pnpm dev` は固定ファイルと合わなければ止まる
-- `pnpm build`：バンドル（`dist/node/sendo.mjs`）を作る。`DATA_DIR=<ディレクトリ> pnpm start` で動かせる。イメージは `docker build -t sendo .`
-- 設定できる数の値の一覧（`src/platform/config-values.ts`）を変えたら `pnpm config:docs` で `.env.example` とセルフホストの手引きの表を作り直し、一緒にコミットする（CI で食い違いを検査している）
-- API（`src/api/`）を変えたら `pnpm openapi:generate` で `spec/openapi.json` を書き出し、一緒にコミットする。sendo-reader はこのファイルから型を作る（CI で食い違いを検査している）
-- `src/db/schema.ts` を変えたら `pnpm db:generate` でマイグレーションを作り、一緒にコミットする。作ったマイグレーションは手で直さない（CI で食い違いを検査している）
-- 手元で動かすときは `pnpm build:native`、`pnpm model:prepare`、`pnpm token:create --email <メール>` のあとに `pnpm dev`（`scripts/dev.mjs`。`.env` を読み、データは `.data/`、マイグレーションは起動時に当てる）。発行したトークンを `Authorization: Bearer` に付ける。ブラウザのログイン（Google）などを試すときは、`.env.example` を `.env` に写して設定を書く
+- `pnpm test`：テスト（Vitest）。先に `pnpm build:native` と `pnpm model:prepare` が要る
+- `pnpm build:native`：Rust（`crates/`）をネイティブのモジュール（`native/sendo.node`）にする
+- `pnpm model:prepare`：埋め込みのモデルを用意する（`scripts/prepare-embedding-model.mjs`）
+- `pnpm build`：バンドルを作る
+- `pnpm config:docs`：`src/platform/config-values.ts` を変えたら、`.env.example` と手引きの表を作り直して一緒にコミットする
+- `pnpm openapi:generate`：API（`src/api/`）を変えたら `spec/openapi.json` を書き出して一緒にコミットする
+- `pnpm db:generate`：`src/db/schema.ts` を変えたらマイグレーションを作って一緒にコミットする。作ったものは手で直さない
+- `pnpm dev`：手元で動かす。準備は `scripts/dev.mjs` の先頭のコメント
 
 ## ディレクトリ
 
@@ -105,21 +107,15 @@ Conventional Commits を土台にする。全文は https://github.com/sendo-fee
 
 ## 変更の進め方
 
-流れの全体（段階、人間が判断する場所、止まる条件）は [開発の流れ](docs/development-flow.md) に図にしてある。下の決まりとスキル、CONTRIBUTING.md が正本で、図はそこへの案内。この節、スキル、CONTRIBUTING.md の流れ（段階、人間が判断する場所、止まる条件）を変えたら、この図も直す
+流れは [開発の流れ](docs/development-flow.md) の図にある。正本はこの節、スキル、CONTRIBUTING.md で、流れを変えたら図も直す
 
-- 作業の前に Issue を用意する。Issue が要るのは feat ／ fix ／ perf ／ 振る舞いが変わる refactor ／ decision。docs ／ ci ／ build ／ chore ／ test ／ 振る舞いを変えない refactor ／ Dependabot の PR には要らない
-- 1 Issue ＝ 1 PR。1 本の PR に収まらない作業は、親 Issue（やりたいこと、やらないこと、サブ Issue の一覧と順番）とサブ Issue（PR と 1 対 1）に分ける。決定の変更は、それだけで 1 つの Issue（またはサブ Issue）にする
-- 着手の判定：始める前に Issue を読み、「やりたいこと」「やらないこと」「受け入れ条件（確かめる入力と期待する結果、対象外）」が書かれていて、1 本の PR に収まることを確かめる。足りないときは始めず、足りない情報を人間に聞いて Issue に書き足す。ラベルや人間の了承は要らない。Issue はエージェントが書いてよい（テンプレートと同じ見出しで書く）。ただし、エージェントが Issue を作るときは、下書きを人間に見せて了承をもらってから作る（着手の了承や、やり直す前の Issue の見直しとは別で、新しく Issue を作るところだけ。Claude Code では `/create-issue` スキル）
+スキルを使わないときも、次を守る。ほかの決まり（セキュリティ指摘、マージ前の確認、打ち切りなど）は CONTRIBUTING.md の「始める前に」から後と、`/create-issue`・`/review-loop`・`/resolve-issue` のスキルにある。
+
+- 作業の前に Issue を用意する。エージェントが作るときは、下書きを人間に見せて了承をもらう
+- すべての変更は下書きの PR で出す
+- 出す前に、差分と関係する決定だけを見て自己レビューする（`/review-loop` の手順 1）
+- マージは、人間に指示されたときだけ行う
 - 単位の分け方：新しく持つ状態（表、列、印、設定、仕事など）が 2 つ以上増え、片方の変化がもう片方に効く変更は、1 本の PR に収まりそうでも、着手の判定でサブ Issue に分ける。切るときは、受け入れ条件を書ける振る舞いごとに 1 本にし、使う側のない状態だけの PR は作らない。作り始めてから気づいたら、先に Issue を分ける。状態どうしの関わりが不具合になりやすく、1 本にまとめるとレビューで見つけきれないため
-- 途中で受け入れ条件や範囲を変えたくなったら、先に Issue を直し、理由を添える。PR の説明だけを変えない
-- すべての変更は下書きの PR で出す。`main` へは直接 push できない。Issue が要る変更の PR は、説明に `Closes #番号` を 1 つだけ書き、受け入れ条件を Issue から写す（正本は Issue）
-- Codex に出す前に（下書きの PR を作る前に）自己レビューし、見つけたものを直してから出す。書いた側の考えを持ち込まないよう、差分と関係する決定だけを見て見直す。見る観点と終わり方は `.claude/skills/review-loop/SKILL.md` の手順 1。自己レビューはラウンドに数えない
-- 自己レビューのあとで下書きの PR を作り、レビュー待ちに切り替えて自動レビューを始める。修正後はレビュー待ちのまま push する。Claude Code では `/review-loop` スキルが、自己レビューも含めてこれを回す
-- セキュリティ指摘は報告元を問わず全件判定し、PR が持ち込むか悪化させる有効な問題をマージ前に解消する。セキュリティ対応だけの push で自動起動した Code Review は、通常のラウンド数に加えない
-- マージ前には最新 HEAD のレビューと CI を確認する。Security Review が対象なら、その完了と対象 SHA も確認する。手順は `/review-loop` を参照
-- マージは、人間にマージを指示されたときだけ行う。自分の判断ではマージしない。人間の「#N を resolve して」もマージの指示で、及ぶ範囲とマージの条件は CONTRIBUTING.md の「渡された Issue をエージェントが最後まで進める」に従う。Claude Code では `/resolve-issue` スキルがこれを回す
-- 通常のコードレビューは 3 回で打ち切る。打ち切るときは修正を push する前に下書きに戻す。打ち切った PR では通常のループを再開せず、セキュリティ対応を続ける。人間が「そのまま受け入れる」か「捨ててやり直す」を選ぶ。やり直すときは、コードを引き継がず、PR を閉じて Issue に戻り、やりたいこと、受け入れ条件、単位を、この順に見直して直し、着手の判定をやり直してから `main` から作る
-- Issue の決まりの全文は CONTRIBUTING.md の「始める前に」、終了の条件、打ち切りのあとの扱い、優先度の定義、指摘の扱いの全文は「レビューの進め方」にある。単位の分け方と自己レビューの詳しい方法は、このリポジトリで定めている
 
 ## Code Review Rules
 
@@ -148,7 +144,7 @@ PR の説明に `Closes #番号` があるときは、その Issue を読む。�
    - フィードやサイトを出す側が自由に決められるもの（中身、応答の速さと大きさ、出す記事の数）で、Sendo やほかのフィード・利用者の処理を止めたり壊したりできないか（docs/decisions/security.md の 2）
    - 許可した利用者が、ほかの人のデータを読めたり変えられたりしないか。資源を使い切る操作に、利用者ごとの大まかな上限があるか（docs/decisions/security.md の 3）
    - 受け入れた残りの危険（許可した利用者が、上限の中で意図して共有のインスタンスを重くすること。docs/decisions/security.md の 3）に当たるものは指摘しない。利用者ごとの上限がない、または上限を超えられるという指摘は、これに当たらない
-   - 受け入れた残りの危険に当たる指摘を受けた側は、CONTRIBUTING.md の「セキュリティ指摘の扱い」どおり判定し、誤検知と同じく、docs/decisions/security.md の 3 を根拠に有効な問題でないと返信する。その指摘に P0・P1 が付いていれば、却下は CONTRIBUTING.md の「指摘の扱い」に従う（`/resolve-issue` で進めているときは、却下せずに止める）
+   - 受け入れた残りの危険に当たる指摘を受けた側は、docs/decisions/security.md の 3 を根拠に有効な問題でないと返信する。P0・P1 が付いていれば、CONTRIBUTING.md の「指摘の扱い」に従う
    - 外部 URL の取得で SSRF が起きないか（プライベート IP、リダイレクト先、URL スキームの制限）
    - 記事本文の HTML がサニタイズされているか。LLM や MCP への入力で、本文がプロンプトインジェクションの経路になっていないか
    - 認証のないエンドポイント、MCP の書き込み権限の過不足
