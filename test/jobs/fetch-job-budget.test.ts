@@ -559,6 +559,41 @@ describe("取り出しの順", () => {
     expect(ran).toContainEqual({ type: "clean-up-job-runs" });
   });
 
+  it("1 周が積み直しの長さより長くかかり、先頭の行の時期がまた来ても、読んだ位置の続きから読んで後ろに届く", async () => {
+    const { platform } = createTestPlatform();
+    let clock = START;
+    const queue = createSqliteJobQueue(platform.db, {
+      now: () => clock,
+      // 同じホストの行はいつも取得中で、1 秒先へ送る。確かめのたびに時計が 50 ミリ秒進み、20 件ごとに先頭の行の
+      // 時期がまた来る
+      sameHostCheck: async (job) => {
+        clock = new Date(clock.getTime() + 50);
+        return job.type === "extract-page" && job.articleId.startsWith("same-")
+          ? { requeueMs: 1000 }
+          : { release: () => {} };
+      },
+    });
+    await queue.enqueue(
+      Array.from({ length: 200 }, (_, i) => ({
+        type: "extract-page" as const,
+        articleId: `same-${i}`,
+      })),
+    );
+    await queue.enqueue([{ type: "extract-page", articleId: "other" }], {
+      runAt: new Date(START.getTime() + 1),
+    });
+    const ran: Job[] = [];
+    queue.start(async (job) => void ran.push(job));
+    worlds.push({ queue, releaseAll: () => {} });
+    await vi.waitFor(() =>
+      expect(ran).toContainEqual({ type: "extract-page", articleId: "other" }),
+    );
+    // ループが回っている間に積んだ内の仕事も動く
+    await queue.enqueue([{ type: "clean-up-job-runs" }]);
+    await vi.waitFor(() => expect(ran).toContainEqual({ type: "clean-up-job-runs" }));
+    expect(ran.filter((job) => job.type === "extract-page")).toHaveLength(1);
+  });
+
   it("取り分に満たない区分の先頭が予算の残りに収まらなければ、後ろの収まる仕事も動かさずに待つ", async () => {
     const { platform } = createTestPlatform();
     const { db } = platform;

@@ -21,6 +21,10 @@
  * - 外の仕事は、取り出す前に最初の取得が同じホストの順番に並ぶかを確かめ（sameHostCheck）、並ぶなら取り出さず
  *   （予算も確保せず）、時期だけを先へ送る。最初に積み直す前の時期を first_run_at に残し、取り出す順と遅れに使う。
  *   取り出した回数、やり直しの回数、実行の記録には数えない
+ * - 1 回の取り出しで外の仕事の候補を読む回数には上限を置く。同じホストの順番を待つ行が多く、上限で区切ったときは、
+ *   取り出しのループを寝かせず、次の回で読んだ位置の続きから読む（積み直しで 1 周が長くなっても、後ろの行と内の仕事に
+ *   届くように）。積み直した行の時期が来たら、見回りを待たずにループを起こす
+ * - 取り出しの途中で文が失敗しても、同じ回に取り出した分は動かす（終わったときに予算と予約を返す）。残りは次の回で拾う
  * - 外への取得の時間の予算を使い切ったもとの仕事の後回し（docs/decisions/fetch.md の 4）は、外の仕事を選ぶ順（pickNext）
  *   に足す
  *
@@ -154,7 +158,8 @@ export interface SqliteJobQueue extends JobQueue {
   stop(): Promise<void>;
   /**
    * 時期の来た仕事を取り出して動かし、終わるのを待つ。動かした数を返す。内の仕事は limit 個（省くと内の仕事の本数）
-   * まで、外の仕事は予算と取り分の中で limit 個（省くと外の仕事の本数の上限）まで取り出す。テストでは、これを直接呼ぶ
+   * まで、外の仕事は予算と取り分の中で limit 個（省くと外の仕事の本数の上限）まで取り出す（候補を読む回数の上限で
+   * 区切るので、時期の来た外の仕事が残ることがある）。テストでは、これを直接呼ぶ
    */
   runDue(run: JobRunner, limit?: number): Promise<number>;
 }
@@ -183,6 +188,15 @@ type FetchCandidate = {
   job: Job | null;
 };
 
+/** 候補を読んだ位置（取り出す順の時期と ID） */
+type ReadPosition = { orderAt: number; id: string };
+
+/**
+ * 区分の候補が順の先頭か。false は先頭、passed はこの回で動かせない候補を飛ばした、continued は前の回の続きから
+ * 読んでいる
+ */
+type SkipState = false | "passed" | "continued";
+
 /** 取り出した行と、終わったときに予算を返す関数（内の仕事は何もしない） */
 type Claimed = { row: JobRow; release: () => void };
 
@@ -197,26 +211,34 @@ type Claimed = { row: JobRow; release: () => void };
 function pickNext(
   pending: Record<FetchJobCategory, FetchCandidate[]>,
   budget: FetchJobBudget,
-  /** この回で、動かせずに飛ばした候補がある区分（そのあとの候補は、もう順の先頭ではない） */
-  skipped: Record<FetchJobCategory, boolean>,
-): { candidate: FetchCandidate; head: boolean } | null {
+  /**
+   * 選ぶ候補が順の先頭でない区分。この回で動かせずに飛ばした候補があるか（passedHead になる）、前の回の続きから
+   * 読んでいる（先頭は積み直した行なので、待たない）
+   */
+  skipped: Record<FetchJobCategory, SkipState>,
+): { candidate: FetchCandidate; head: boolean; passedHead: boolean } | null {
   const feedUnder = budget.underShare("feed");
   const contentUnder = budget.underShare("content");
+  const pick = (category: FetchJobCategory, under: boolean) => {
+    const candidate = pending[category].shift();
+    if (!candidate) return null;
+    return {
+      candidate,
+      head: under && skipped[category] === false,
+      passedHead: under && skipped[category] === "passed",
+    };
+  };
   if (feedUnder !== contentUnder) {
     const first: FetchJobCategory = feedUnder ? "feed" : "content";
     const second: FetchJobCategory = feedUnder ? "content" : "feed";
-    const candidate = pending[first].shift();
-    if (candidate) return { candidate, head: !skipped[first] };
-    const rest = pending[second].shift();
-    return rest ? { candidate: rest, head: false } : null;
+    return pick(first, true) ?? pick(second, false);
   }
   const feed = pending.feed[0];
   const content = pending.content[0];
   if (!feed && !content) return null;
   const category: FetchJobCategory =
     !content || (feed && earlier(feed, content)) ? "feed" : "content";
-  const candidate = pending[category].shift();
-  return candidate ? { candidate, head: feedUnder && !skipped[category] } : null;
+  return pick(category, feedUnder);
 }
 
 function earlier(a: FetchCandidate, b: FetchCandidate): boolean {
@@ -336,6 +358,12 @@ export function createSqliteJobQueue(
     firstRunAt: null,
   });
 
+  /**
+   * 外の仕事の候補を、前の回の続きから読む位置。読む回数の上限で区切った回のあとだけ持ち、読み終えるか、予算か本数で
+   * 止まったら消す。同じホストの順番を待つ行が多く、1 周が積み直しの長さより長くかかっても、後ろの行に届くように
+   */
+  let readFrom: Record<FetchJobCategory, ReadPosition | null> = { feed: null, content: null };
+
   /** 時期の来た内の仕事を、時期の早い順に limit 個まで取り出す */
   async function claimInner(limit: number): Promise<JobRow[]> {
     if (limit <= 0) return [];
@@ -363,7 +391,11 @@ export function createSqliteJobQueue(
   }
 
   /** 外の仕事の候補。区分ごとに、取り出す順（積み直す前の時期、なければ時期の早い順）に読む */
-  async function fetchCandidates(category: FetchJobCategory, at: Date): Promise<FetchCandidate[]> {
+  async function fetchCandidates(
+    category: FetchJobCategory,
+    at: Date,
+    after: ReadPosition | null,
+  ): Promise<FetchCandidate[]> {
     const types = FETCH_JOB_TYPE_LIST.filter((type) => FETCH_JOB_CATEGORIES[type] === category);
     const orderAt = sql<number>`coalesce(${jobQueue.firstRunAt}, ${jobQueue.runAt})`;
     const rows = await db
@@ -384,7 +416,15 @@ export function createSqliteJobQueue(
         )`,
       })
       .from(jobQueue)
-      .where(and(readyCondition(at), inArray(jobTypeSql, types)))
+      .where(
+        and(
+          readyCondition(at),
+          inArray(jobTypeSql, types),
+          after === null
+            ? undefined
+            : sql`(${orderAt} > ${after.orderAt} or (${orderAt} = ${after.orderAt} and ${jobQueue.id} > ${after.id}))`,
+        ),
+      )
       .orderBy(asc(orderAt), asc(jobQueue.id))
       .limit(FETCH_CANDIDATES_PER_CATEGORY)
       .all();
@@ -492,27 +532,48 @@ export function createSqliteJobQueue(
 
   /** 読む回数の上限で区切り、読んでいない待ちが残っていれば true を返す */
   async function claimFetchJobsInto(claimed: Claimed[], limit: number): Promise<boolean> {
+    const unread = await readAndClaim(claimed, limit);
+    // 読み終えたか、予算か本数で止まったら、次の回は順の先頭から読む
+    if (!unread) readFrom = { feed: null, content: null };
+    return unread;
+  }
+
+  async function readAndClaim(claimed: Claimed[], limit: number): Promise<boolean> {
     for (let reads = 0; claimed.length < limit; reads++) {
       if (reads >= FETCH_CANDIDATE_READS_PER_CLAIM) return true;
       const at = now();
+      // 前の回の続きから読む区分では、読んだ候補は順の先頭ではない（先頭は積み直した行）
+      const continued = { feed: readFrom.feed !== null, content: readFrom.content !== null };
       const pending: Record<FetchJobCategory, FetchCandidate[]> = {
-        feed: await fetchCandidates("feed", at),
-        content: await fetchCandidates("content", at),
+        feed: await fetchCandidates("feed", at, readFrom.feed),
+        content: await fetchCandidates("content", at, readFrom.content),
       };
-      // 読んだ数が上限に届いた区分には、読んでいない待ちがあるかもしれない
+      // 読んだ数が上限に届いた区分には、読んでいない待ちがあるかもしれない。読み直すときと次の回は、その後ろから読む
       const more = {
         feed: pending.feed.length >= FETCH_CANDIDATES_PER_CATEGORY,
         content: pending.content.length >= FETCH_CANDIDATES_PER_CATEGORY,
       };
+      for (const category of ["feed", "content"] as const) {
+        const last = pending[category].at(-1);
+        readFrom[category] = more[category] && last ? { orderAt: last.orderAt, id: last.id } : null;
+      }
       // 待ち（時期が来ていて、枠と Discord の待機で止められていない行）のうち、まだ取り出しも積み直しもしていない数
       const waiting = { feed: pending.feed.length, content: pending.content.length };
       let requeued = false;
       let blocked = false;
-      const skipped = { feed: false, content: false };
+      const skipped: Record<FetchJobCategory, SkipState> = {
+        feed: continued.feed ? "continued" : false,
+        content: continued.content ? "continued" : false,
+      };
       while (claimed.length < limit) {
         const next = pickNext(pending, budget, skipped);
         if (next === null) break;
-        const { candidate, head } = next;
+        const { candidate, head, passedHead } = next;
+        // 飛ばした本当の先頭がある区分が取り分に満たなくなったら、この回を打ち切り、次の回に先頭から読み直す
+        if (passedHead) {
+          blocked = true;
+          break;
+        }
         const { category } = candidate;
         const opposite = category === "feed" ? "content" : "feed";
         const otherWaiting = waiting[opposite] > 0 || more[opposite];
@@ -522,7 +583,7 @@ export function createSqliteJobQueue(
             blocked = true;
             break;
           }
-          skipped[category] = true;
+          if (skipped[category] === false) skipped[category] = "passed";
           continue;
         }
         const decision =
@@ -683,7 +744,6 @@ export function createSqliteJobQueue(
     await remove(row.id);
   }
 
-  /** 内の仕事を innerLimit 個まで、外の仕事を予算と取り分の中で fetchLimit 個まで取り出す */
   /**
    * 内の仕事を innerLimit 個まで、外の仕事を予算と取り分の中で fetchLimit 個まで取り出す。unread は、外の仕事の候補を
    * 読む回数の上限で区切り、読んでいない待ちが残っていること
