@@ -17,8 +17,10 @@ import {
 import { imageSigner } from "../db/secrets";
 import { listSubscriptions } from "../db/subscriptions";
 import { loadPageContent } from "../fetcher/page-content";
+import { createResponseSlots, guardResponseBody, type ResponseSlots } from "../lib/response-slots";
 import { sanitizeHtmlWithImages } from "../lib/sanitize-html";
 import type { Platform } from "../platform";
+import { FIXED_VALUES } from "../platform/config-values";
 import type { AuthVariables } from "./auth";
 import { defaultHook } from "./hook";
 import {
@@ -192,8 +194,40 @@ const pdfRoute = createRoute({
       content: { "application/pdf": { schema: z.string().openapi({ format: "binary" }) } },
     },
     404: error("記事がない（not_found）か、その記事に保管した PDF がない（no_pdf）"),
+    429: {
+      description:
+        "同時に送っている PDF の応答の数が上限（同じ利用者で 4 本、全体で 32 本）に達した（too_many_pdf_responses）。Retry-After の秒数のあとで取り直す",
+      headers: z.object({
+        "Retry-After": z.string().openapi({ description: "取り直すまで待つ秒数" }),
+      }),
+      content: { "application/json": { schema: ErrorSchema } },
+    },
   },
 });
+
+/**
+ * PDF を配る応答の枠（決定の 29）。プロセスのメモリに持つ。Platform ごとに 1 つ（本番では 1 つ。テストでは Platform
+ * を作るたびに新しくなる）
+ */
+const pdfResponseSlots = new WeakMap<Platform, ResponseSlots>();
+
+function pdfSlotsOf(platform: Platform): ResponseSlots {
+  let slots = pdfResponseSlots.get(platform);
+  if (slots === undefined) {
+    slots = createResponseSlots({
+      perUser: FIXED_VALUES.pdfResponsesPerUserCount.value,
+      total: FIXED_VALUES.pdfResponsesCount.value,
+    });
+    pdfResponseSlots.set(platform, slots);
+  }
+  return slots;
+}
+
+/** 上限に当たったときに、取り直すまで待たせる秒数（決定の 29 は、秒数を使う場所に置く） */
+const PDF_RETRY_AFTER_SECONDS = 5;
+
+/** PDF を配る応答を、送り始めてから送り終えるまでの期限（決定の 29） */
+const PDF_RESPONSE_TIMEOUT_MS = FIXED_VALUES.pdfResponseMinutes.value * 60 * 1000;
 
 /** PDF の応答をキャッシュしてよい期間（秒）。中身は変わらないので長めにし、本人の端末にだけ置かせる（決定の 29） */
 const PDF_MAX_AGE_SECONDS = 365 * 24 * 60 * 60;
@@ -397,16 +431,47 @@ export function articlesApi(platform: Platform) {
       const article = await getInboxArticle(db, { userId: c.get("user").id, articleId: id });
       if (!article) return c.json(errorBody("not_found", "article does not exist"), 404);
       const key = await getArticlePdfKey(db, article.id);
-      // 置き場を読むのに失敗したら、そのまま 5xx にする。全体をメモリに読まず、少しずつ返す（遅い読み手が重なっても、
-      // PDF の大きさの分のメモリをリクエストごとに持たない）
-      const pdf = key === undefined ? null : await platform.content.openBytes(key);
-      if (pdf === null) return c.json(errorBody("no_pdf", "article has no pdf"), 404);
-      // c.body で返す（認証のミドルウェアが延ばしたセッションのクッキーも、一緒に返るように）
-      return c.body(pdf.body, 200, {
+      if (key === undefined) return c.json(errorBody("no_pdf", "article has no pdf"), 404);
+      // 置き場のファイルを開く前に、同時に送っている応答の枠を取る。上限なら開かずに断る（決定の 29）
+      const release = pdfSlotsOf(platform).acquire(c.get("user").id);
+      if (release === null) {
+        return c.json(
+          errorBody("too_many_pdf_responses", "too many pdf responses are being sent"),
+          429,
+          { "retry-after": String(PDF_RETRY_AFTER_SECONDS) },
+        );
+      }
+      // 置き場を読むのに失敗したら、枠を返してから、そのまま 5xx にする。全体をメモリに読まず、少しずつ返す
+      let pdf: Awaited<ReturnType<typeof platform.content.openBytes>>;
+      try {
+        pdf = await platform.content.openBytes(key);
+      } catch (cause) {
+        release();
+        throw cause;
+      }
+      if (pdf === null) {
+        release();
+        return c.json(errorBody("no_pdf", "article has no pdf"), 404);
+      }
+      const headers = {
         ...PDF_HEADERS,
         "content-length": String(pdf.size),
         "content-disposition": `attachment; filename="${pdfFileName(article.id)}"`,
+      };
+      // HEAD は本文を送らない（HTTP のサーバーは本文を読まずに捨て、取り消さない）。開いたファイルをすぐ閉じて枠を返す
+      if (c.req.method === "HEAD") {
+        await pdf.body.cancel().catch(() => {});
+        release();
+        return c.body(null, 200, headers);
+      }
+      // 送り終える・切断（書き始める前を含む）・送り始めてから期限での打ち切りのどれかで、ファイルを閉じて枠を返す
+      const body = guardResponseBody(pdf.body, {
+        release,
+        timeoutMs: PDF_RESPONSE_TIMEOUT_MS,
+        signal: c.req.raw.signal,
       });
+      // c.body で返す（認証のミドルウェアが延ばしたセッションのクッキーも、一緒に返るように）
+      return c.body(body, 200, headers);
     })
     .openapi(updateRoute, async (c) => {
       const { id } = c.req.valid("param");

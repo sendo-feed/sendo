@@ -4693,6 +4693,26 @@
                 }
               }
             }
+          },
+          "429": {
+            "description": "同時に送っている PDF の応答の数が上限（同じ利用者で 4 本、全体で 32 本）に達した（too_many_pdf_responses）。Retry-After の秒数のあとで取り直す",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "string",
+                  "description": "取り直すまで待つ秒数"
+                },
+                "required": true,
+                "description": "取り直すまで待つ秒数"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         }
       }

@@ -15,6 +15,7 @@ import { createSqliteJobQueue } from "../../src/platform/node/job-queue";
 import { defaultConfigValues } from "../../src/platform/resolve-config-values";
 import { testDb } from "../db";
 import {
+  addToInbox,
   createTestPlatform,
   createUser,
   fakeFetch,
@@ -973,5 +974,208 @@ describe("フィードごとに PDF を読みにいく試みの上限（PDF_FETC
         .results,
     ).toEqual([]);
     expect(await attemptsOf(t.article.feedId)).toBe(1);
+  });
+});
+
+describe("PDF を配る応答の同時の数と期限（決定の 29）", () => {
+  /** PDF を保管し、置き場のファイルを開いた回数と閉じた回数を数える。failOpen なら、開くときに 1 回だけ失敗させる */
+  async function storedPdf() {
+    const opens = { count: 0, closed: 0, failOpen: false };
+    const t = await setUp({
+      content: (store) => ({
+        ...store,
+        async openBytes(key) {
+          opens.count++;
+          if (opens.failOpen) {
+            opens.failOpen = false;
+            throw new Error("EMFILE: too many open files");
+          }
+          const opened = await store.openBytes(key);
+          if (opened === null) return null;
+          const reader = opened.body.getReader();
+          const body = new ReadableStream<Uint8Array>(
+            {
+              async pull(controller) {
+                const { done, value } = await reader.read();
+                if (done) {
+                  opens.closed++;
+                  controller.close();
+                } else controller.enqueue(value);
+              },
+              async cancel(reason) {
+                opens.closed++;
+                await reader.cancel(reason);
+              },
+            },
+            { highWaterMark: 0 },
+          );
+          return { body, size: opened.size };
+        },
+      }),
+    });
+    await extractJob(t);
+    await expectStoredOnce(t);
+    /** 受信箱に記事のある利用者を足す */
+    const addReader = async () => {
+      const user = await createUser();
+      await addToInbox(t.platform, [
+        {
+          articleId: t.article.id,
+          feedId: t.article.feedId,
+          publishedAt: new Date(),
+          receivedAt: new Date(),
+          userId: user.id,
+        },
+      ]);
+      return user;
+    };
+    const open = (token: string) => requestApp(t.platform, t.pdfPath, { token });
+    return { t, opens, addReader, open };
+  }
+
+  it("同じ利用者は 4 本ちょうどまで送り、5 本目はファイルを開かずに 429 と Retry-After を返す。切断すると枠が戻る", async () => {
+    const { t, opens, open } = await storedPdf();
+    const held: Response[] = [];
+    for (let i = 0; i < 4; i++) {
+      const res = await open(t.user.token);
+      expect(res.status).toBe(200);
+      held.push(res);
+    }
+    expect(opens.count).toBe(4);
+    const fifth = await open(t.user.token);
+    expect(fifth.status).toBe(429);
+    expect(fifth.headers.get("retry-after")).toMatch(/^\d+$/);
+    expect(await fifth.json()).toMatchObject({ error: { code: "too_many_pdf_responses" } });
+    expect(opens.count).toBe(4);
+
+    // 相手が切断すると枠が戻る
+    await held[0]?.body?.cancel();
+    const again = await open(t.user.token);
+    expect(again.status).toBe(200);
+    // 送り終えても枠が戻る
+    expect(new Uint8Array(await again.arrayBuffer())).toEqual(t.bytes);
+    const more = await open(t.user.token);
+    expect(more.status).toBe(200);
+    for (const res of [...held.slice(1), more]) await res.body?.cancel();
+  });
+
+  it("全体では 32 本ちょうどまで送り、33 本目はほかの利用者でも 429 にする", async () => {
+    const { opens, addReader, open } = await storedPdf();
+    const held: Response[] = [];
+    for (let u = 0; u < 8; u++) {
+      const user = await addReader();
+      for (let i = 0; i < 4; i++) {
+        const res = await open(user.token);
+        expect(res.status).toBe(200);
+        held.push(res);
+      }
+    }
+    expect(held).toHaveLength(32);
+    const other = await addReader();
+    const over = await open(other.token);
+    expect(over.status).toBe(429);
+    expect(opens.count).toBe(32);
+    // 1 本切断すれば、ほかの利用者も送れる
+    await held[0]?.body?.cancel();
+    const ok = await open(other.token);
+    expect(ok.status).toBe(200);
+    for (const res of [...held.slice(1), ok]) await res.body?.cancel();
+  });
+
+  it("送り始めてから 5 分で送り終わらなければ打ち切り、ファイルを閉じて枠を返す", async () => {
+    const { t, opens, open } = await storedPdf();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const held: Response[] = [];
+      for (let i = 0; i < 4; i++) held.push(await open(t.user.token));
+      expect((await open(t.user.token)).status).toBe(429);
+      // 期限の手前では打ち切らない
+      vi.advanceTimersByTime(FIXED_VALUES.pdfResponseMinutes.value * 60 * 1000 - 1);
+      expect((await open(t.user.token)).status).toBe(429);
+      // 期限で打ち切ると（4 本とも同じ時刻に送り始めた）、ファイルを閉じ、読もうとしても失敗し、枠が戻る
+      vi.advanceTimersByTime(1);
+      for (const res of held) await expect(res.arrayBuffer()).rejects.toThrow();
+      expect(opens.closed).toBe(4);
+      const next = await open(t.user.token);
+      expect(next.status).toBe(200);
+      await next.body?.cancel();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("ファイルを開く前に終わったとき（PDF がない、受信箱にない）は、枠を取らない・返す", async () => {
+    const { t, opens, open } = await storedPdf();
+    const other = await createUser();
+    for (let i = 0; i < 5; i++) {
+      expect((await open(other.token)).status).toBe(404);
+    }
+    expect(opens.count).toBe(0);
+    // 置き場にファイルがない（片付けられた）ときは、開いてみて 404 にし、枠を返す
+    const key = (await getArticlePdfKey(t.platform.db, t.article.id)) ?? "";
+    await t.platform.content.delete([key]);
+    for (let i = 0; i < 5; i++) {
+      expect((await open(t.user.token)).status).toBe(404);
+    }
+    expect(opens.count).toBe(5);
+  });
+
+  it("HEAD は本文を送らず、GET と同じヘッダーを返し、開いたファイルをすぐ閉じて枠を返す", async () => {
+    const { t, opens } = await storedPdf();
+    const get = await requestApp(t.platform, t.pdfPath, { token: t.user.token });
+    expect(get.status).toBe(200);
+    await get.body?.cancel();
+    for (let i = 0; i < 5; i++) {
+      const res = await requestApp(t.platform, t.pdfPath, { token: t.user.token, method: "HEAD" });
+      expect(res.status).toBe(200);
+      expect(Object.fromEntries(res.headers)).toEqual(Object.fromEntries(get.headers));
+    }
+    expect(opens.closed).toBe(opens.count);
+    const after = await requestApp(t.platform, t.pdfPath, { token: t.user.token });
+    expect(after.status).toBe(200);
+    await after.body?.cancel();
+  });
+
+  it("応答を書き始める前に相手が切断しても（要求の中断の合図）、ファイルを閉じて枠を返す", async () => {
+    const { t, opens } = await storedPdf();
+    // 中断済みの要求（ハンドラーが応答を返す前に切断した）
+    for (let i = 0; i < 4; i++) {
+      const controller = new AbortController();
+      controller.abort();
+      const res = await requestApp(t.platform, t.pdfPath, {
+        token: t.user.token,
+        signal: controller.signal,
+      });
+      expect(res.status).toBe(200);
+    }
+    // 応答を受けたあと、本文を読む前に中断した要求
+    const held: AbortController[] = [];
+    for (let i = 0; i < 4; i++) {
+      const controller = new AbortController();
+      const res = await requestApp(t.platform, t.pdfPath, {
+        token: t.user.token,
+        signal: controller.signal,
+      });
+      expect(res.status).toBe(200);
+      held.push(controller);
+    }
+    expect((await requestApp(t.platform, t.pdfPath, { token: t.user.token })).status).toBe(429);
+    for (const controller of held) controller.abort();
+    expect(opens.closed).toBe(8);
+    const next = await requestApp(t.platform, t.pdfPath, { token: t.user.token });
+    expect(next.status).toBe(200);
+    await next.body?.cancel();
+  });
+
+  it("置き場のファイルを開けなければ（例外）、枠を返してからエラーにする", async () => {
+    const { t, opens, open } = await storedPdf();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    for (let i = 0; i < 4; i++) {
+      opens.failOpen = true;
+      expect((await open(t.user.token)).status).toBe(500);
+    }
+    const res = await open(t.user.token);
+    expect(res.status).toBe(200);
+    await res.body?.cancel();
   });
 });

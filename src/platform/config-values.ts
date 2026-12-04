@@ -1425,6 +1425,16 @@ export const FIXED_VALUES = {
   pageFetchSeconds: { value: 10, unit: "seconds", decision: { file: "content.md", item: "12" } },
   /** 記事の URL が PDF のときに取る時間の上限（pageFetchSeconds の代わり） */
   pdfFetchSeconds: { value: 60, unit: "seconds", decision: { file: "content.md", item: "27" } },
+  /** PDF を配る API で、同じ利用者に同時に送っている応答の数の上限 */
+  pdfResponsesPerUserCount: {
+    value: 4,
+    unit: "count",
+    decision: { file: "content.md", item: "29" },
+  },
+  /** PDF を配る API で、全体で同時に送っている応答の数の上限 */
+  pdfResponsesCount: { value: 32, unit: "count", decision: { file: "content.md", item: "29" } },
+  /** PDF を配る応答を、送り始めてから送り終えるまでの期限 */
+  pdfResponseMinutes: { value: 5, unit: "minutes", decision: { file: "content.md", item: "29" } },
   pageContentRetryDays: { value: 1, unit: "days", decision: { file: "content.md", item: "14" } },
   sameHostIntervalSeconds: {
     value: 1,
