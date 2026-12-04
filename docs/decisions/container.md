@@ -1,7 +1,7 @@
 # コンテナ版
 
 - 状態：提案中
-- 関連：[テックスタック](tech-stack.md)（緩衝層、Rust）、[記事のタグ](tags.md)（5 の重い読み取りを使う候補の一覧）、[仕事の流し方](jobs.md)（仕事の動かし方）、[Web Push](web-push.md)（3 の有無）、[裏の仕事の実行状況](system-status.md)（5 の重い読み取りを使う集計、管理者と記録の設定）、sendo-reader の[コンテナ版](https://github.com/sendo-feed/sendo-reader/blob/main/docs/decisions/container.md)（画面のコンテナと中継）
+- 関連：[テックスタック](tech-stack.md)（緩衝層、Rust）、[記事のタグ](tags.md)（5 の重い読み取りを使う候補の一覧）、[仕事の流し方](jobs.md)（仕事の動かし方）、[Web Push](web-push.md)（3 の有無）、[裏の仕事の実行状況](system-status.md)（5 の重い読み取りを使う集計、管理者と記録の設定）、sendo-reader の[コンテナ版](https://github.com/sendo-feed/sendo-reader/blob/main/docs/decisions/container.md)（画面のコンテナと中継）、[攻撃者の想定](security.md)
 
 Sendo は、コンテナ（Node ＋ SQLite）だけで動かす（[テックスタック](tech-stack.md)の 2）。Cloudflare（Workers・D1・Queues）で動かす版は持たない。
 

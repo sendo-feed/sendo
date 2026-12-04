@@ -1,7 +1,7 @@
 # 画像の中継とサムネイル
 
 - 状態：提案中
-- 関連：[差分同期](sync.md)、[記事の本文](content.md)（23、26、33、35）、[記事の一覧のページからのフィード](page-feeds.md)（10）、[ユーザーと認証](accounts.md)、[古い記事の片付け](retention.md)、[テックスタック](tech-stack.md)、sendo-reader の[ローカルファースト](https://github.com/sendo-feed/sendo-reader/blob/main/docs/decisions/local-first.md)（ページの守り）
+- 関連：[差分同期](sync.md)、[記事の本文](content.md)（23、26、33、35）、[記事の一覧のページからのフィード](page-feeds.md)（10）、[ユーザーと認証](accounts.md)、[古い記事の片付け](retention.md)、[テックスタック](tech-stack.md)、sendo-reader の[ローカルファースト](https://github.com/sendo-feed/sendo-reader/blob/main/docs/decisions/local-first.md)（ページの守り）、[攻撃者の想定](security.md)
 
 sendo-reader の CSP は、画像を同じオリジンと `data:` に限る（`img-src 'self' data:`）。Sendo はサムネイル、フィードのアイコン、記事の本文に含まれる画像を中継し、sendo-reader が同じオリジンから表示できるようにする。
 
