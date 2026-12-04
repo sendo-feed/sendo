@@ -14,8 +14,10 @@ import { isTrackingImage } from "./tracking-image";
  * 結果は変わらない。
  */
 
-/** 全文の印に画像を足すために、記事 1 件で oEmbed を取る動画の数（docs/decisions/content.md の 25） */
-/** 全文の印に画像を足すために、記事 1 件で取りにいく YouTube の動画と Speaker Deck のスライドの合計（決定の 25、34） */
+/**
+ * 全文の印に画像を足すために、記事 1 件で取りにいく YouTube の動画と Speaker Deck のスライドの合計
+ * （docs/decisions/content.md の 25、34）
+ */
 const EMBED_IMAGES_PER_ARTICLE = FIXED_VALUES.youtubeVideosPerArticleCount.value;
 
 /** 中身を持たない要素 */

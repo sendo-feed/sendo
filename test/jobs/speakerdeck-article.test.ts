@@ -476,6 +476,25 @@ describe("記事の URL が Speaker Deck のスライドのページ（docs/deci
       );
     });
 
+    it("先頭の印を足せなくても、本文の中の同じ ID の印にはスライドのページの og:image を足し、プレイヤーのページは取らない。画像を足したあとがちょうど 256KB なら足す", async () => {
+      const embedded = `<iframe src="${PLAYER}"></iframe>`;
+      const inBody = `<a href="${PLAYER}" rel="noopener noreferrer nofollow" data-embed="speakerdeck:${SLIDE_ID}">${PLAYER}</a>`;
+      const imageBytes = new TextEncoder().encode(`<img src="${COVER}">`).byteLength;
+      const head = `<p>${ARTICLE_TEXT}</p>${embedded}<p>`;
+      const used = new TextEncoder().encode(`<p>${ARTICLE_TEXT}</p>${inBody}<p></p>`).byteLength;
+      // 画像を足すと、ちょうど 256KB になる本文（先頭の印は、画像より大きいので足せない）
+      const padding = "a".repeat(MAX_CONTENT_BYTES - imageBytes - used);
+      const t = await setUp({ extractor: fakeExtractor(`${head}${padding}</p>`) });
+      await extract(t);
+
+      const html = (await getPageContent(t.platform.db, t.article.id))?.html ?? "";
+      expect(html).toBe(
+        `<p>${ARTICLE_TEXT}</p>${inBody.replace(`">${PLAYER}</a>`, `"><img src="${COVER}">${PLAYER}</a>`)}<p>${padding}</p>`,
+      );
+      expect(new TextEncoder().encode(html).byteLength).toBe(MAX_CONTENT_BYTES);
+      expect(t.playerFetches()).toEqual([]);
+    });
+
     it("足したあとが 256KB を超えたら、足す前の本文にする", async () => {
       const content = contentOf(MAX_CONTENT_BYTES - markerBytes + 1);
       const t = await setUp({ extractor: fakeExtractor(content) });

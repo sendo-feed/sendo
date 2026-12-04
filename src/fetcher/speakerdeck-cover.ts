@@ -24,13 +24,16 @@ const SLIDE_CLASS = "js-sd-slide";
 
 /**
  * 表紙の画像として使える URL か。`https://files.speakerdeck.com/presentations/<印と同じ ID>/` で始まり、2,000 文字以下の
- * ときだけ、その値をそのまま返す
+ * ときだけ、その値をそのまま返す。URL として整えると値が変わるもの（`/../`、空白など）は、保存するときのサニタイズで
+ * 書き換わるので使わない
  */
 export function speakerdeckCoverUrl(value: string | undefined, slideId: string): string | null {
   if (value === undefined) return null;
   if (!value.startsWith(`https://files.speakerdeck.com/presentations/${slideId}/`)) return null;
   if (value.length > MAX_IMAGE_URL_LENGTH || !URL.canParse(value)) return null;
-  return value;
+  // 保存と返すときのサニタイズは URL を整えるので、整えても同じ値になるものだけを使う（`/../` で ID の下を外れる、
+  // エンコードで 2,000 文字を超える、などを入れない）
+  return new URL(value).href === value ? value : null;
 }
 
 /** スライドのページの HTML の `og:image`（最初の 1 つ）が、そのスライドの表紙の画像として使えれば、その URL */

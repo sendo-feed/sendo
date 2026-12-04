@@ -121,11 +121,15 @@ async function setUp(options: {
   player?: Player;
   /** YouTube の oEmbed の応答の本体。省くと、thumbnail_url のある JSON */
   oembedBody?: (id: string) => string;
+  /** ほかの URL の応答。undefined なら、上の決まりで返す */
+  respond?: (url: URL) => Response | undefined;
 }) {
   const user = await createUser();
   const link = options.link ?? `https://${crypto.randomUUID()}.example.com/posts/1`;
   const feedUrl = `https://${crypto.randomUUID()}.example.com/feed.xml`;
   const fetched = fakeFetch((url, init) => {
+    const custom = options.respond?.(url);
+    if (custom) return custom;
     if (url.href === feedUrl) return new Response(rss(link, options.feedContent ?? "要約"));
     if (url.href === link) return html(options.pageHtml);
     if (url.hostname === "speakerdeck.com" && url.pathname === "/robots.txt") {
@@ -303,6 +307,10 @@ describe("全文の中の Speaker Deck の印の表紙の画像（docs/decisions
     ["http", (id) => `http://files.speakerdeck.com/presentations/${id}/slide_0.jpg`],
     ["ID のあとに / がない", (id) => `https://files.speakerdeck.com/presentations/${id}.jpg`],
     [
+      "整えると ID の下を外れる",
+      (id) => `https://files.speakerdeck.com/presentations/${id}/../../x.jpg`,
+    ],
+    [
       "2,000 文字を超える",
       (id) => {
         const head = `https://files.speakerdeck.com/presentations/${id}/`;
@@ -354,6 +362,72 @@ describe("全文の中の Speaker Deck の印の表紙の画像（docs/decisions
     expect(stored).toContain(slide(id));
     expect(stored).not.toContain("<img");
     expect(t.playerFetches()).toEqual([id]);
+  });
+
+  it("取れなかったスライドがあっても、残りのスライドと動画は取りにいき、足す", async () => {
+    const [failed, slow, ok] = [slideId(10), slideId(11), slideId(12)];
+    const vid = videoId(10);
+    const t = await setUp({
+      pageHtml: articlePage([
+        slideIframe(player(failed)),
+        slideIframe(player(slow)),
+        slideIframe(player(DISALLOWED_ID)),
+        slideIframe(player(ok)),
+        youtubeIframe(vid),
+      ]),
+      player: (id, signal) => {
+        if (id === failed) return new Response("Not Found", { status: 404 });
+        if (id === slow) return wait(60_000, signal).then(() => html(playerPage(cover(id))));
+        return html(playerPage(cover(id)));
+      },
+    });
+    await extract(t);
+
+    expect(t.embedFetches()).toEqual([
+      `speakerdeck:${failed}`,
+      `speakerdeck:${slow}`,
+      `speakerdeck:${ok}`,
+      `youtube:${vid}`,
+    ]);
+    const stored = await storedHtml(t);
+    expect(stored).toContain(slide(failed));
+    expect(stored).toContain(slide(slow));
+    expect(stored).toContain(slide(DISALLOWED_ID));
+    expect(stored).toContain(slideWithCover(ok));
+    expect(stored).toContain(videoWithImage(vid));
+  });
+
+  it("22 の Imgur の投稿のページが回数の上限（36 回）を使い切ったら、プレイヤーのページは取りにいかず、画像なしの印のまま", async () => {
+    const id = slideId(13);
+    const imgurEmbed = (path: string) =>
+      `<blockquote class="imgur-embed-pub" lang="en" data-id="x"><p><a href="//imgur.com/${path}"></a></p></blockquote>`;
+    const imgurPage = (post: string) =>
+      `<!doctype html><html><head><meta property="og:type" content="article"><meta property="og:image" content="https://i.imgur.com/${post}.jpeg"></head><body></body></html>`;
+    const t = await setUp({
+      pageHtml: articlePage([
+        ...Array.from({ length: 12 }, (_, i) => imgurEmbed(`Hop${i}`)),
+        slideIframe(player(id)),
+      ]),
+      respond: (url) => {
+        if (url.host !== "imgur.com") return undefined;
+        if (url.pathname === "/robots.txt") return new Response(null, { status: 404 });
+        // どの投稿も、2 回のリダイレクトのあとでページを返す（1 件で 3 回の取得）。12 件で 36 回
+        const hop = /^\/(?:(hop\d)\/)?(Hop\d+)$/.exec(url.pathname);
+        if (!hop) return new Response(null, { status: 404 });
+        const next = hop[1] === undefined ? "hop1" : hop[1] === "hop1" ? "hop2" : null;
+        if (next === null) return html(imgurPage(hop[2] ?? ""));
+        return new Response(null, {
+          status: 301,
+          headers: { location: `https://imgur.com/${next}/${hop[2]}` },
+        });
+      },
+    });
+    await extract(t);
+
+    expect(t.playerFetches()).toEqual([]);
+    const stored = await storedHtml(t);
+    expect(stored).toContain('<img src="https://i.imgur.com/Hop0.jpeg">');
+    expect(stored).toContain(slide(id));
   });
 
   it("robots.txt で禁じられたプレイヤーのページは取らず、足さず、全文の保存は失敗にならない", async () => {
