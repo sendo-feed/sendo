@@ -1,7 +1,7 @@
 # 差分同期
 
 - 状態：提案中
-- 関連：[ユーザーと認証](accounts.md)、[記事の翻訳](translation.md)、[テックスタック](tech-stack.md)、[古い記事の片付け](retention.md)、[クライアントの設定](settings.md)、[あとで読むページ](saved.md)、[通知](notifications.md)、[技術構成](../tech-deck.md)（方針 03）、[記事のタグ](tags.md)（13）、[自動のタグ付け](auto-tagging.md)（9）、[記事の閲覧の記録](activity.md)（10）
+- 関連：[ユーザーと認証](accounts.md)、[記事の翻訳](translation.md)、[テックスタック](tech-stack.md)、[古い記事の片付け](retention.md)、[クライアントの設定](settings.md)、[あとで読むページ](saved.md)、[通知](notifications.md)、[技術構成](../tech-deck.md)（方針 03）、[記事のタグ](tags.md)（7）、[自動のタグ付け](auto-tagging.md)（9）、[記事の閲覧の記録](activity.md)（10）
 
 sendo-reader はローカルファーストで作る（画面はネットワークを待たず、ブラウザの SQLite に同期する）。そのための、サーバー（sendo）とクライアントの間の同期の決まり。
 
