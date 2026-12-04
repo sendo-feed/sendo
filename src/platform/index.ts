@@ -128,6 +128,11 @@ export interface ObjectStore {
   get(key: string): Promise<string | null>;
   /** バイト列として読む（記事の URL の PDF。決定の 29）。なければ null */
   getBytes(key: string): Promise<Uint8Array<ArrayBuffer> | null>;
+  /**
+   * バイト列として少しずつ読む（記事の URL の PDF を配るとき。決定の 29）。全体をメモリに持たない。size は開いた
+   * ときの大きさ。なければ null
+   */
+  openBytes(key: string): Promise<{ body: ReadableStream<Uint8Array>; size: number } | null>;
   /** 消す。ない名前は、そのまま通す。1 回に 1,000 個まで */
   delete(keys: readonly string[]): Promise<void>;
 }

@@ -2,8 +2,9 @@
  * 記事の本文の置き場を、ボリュームの上のファイルにする（docs/decisions/container.md の 7）。
  * 置く、読む、消すだけを使う。文字（本文）とバイト列（記事の URL の PDF）を置く。
  */
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, open, readFile, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { Readable } from "node:stream";
 import type { ObjectStore } from "..";
 
 /**
@@ -42,6 +43,19 @@ export function createFileObjectStore(root: string): ObjectStore {
         ? null
         : // readFile が返す Buffer の領域は、SharedArrayBuffer ではない
           new Uint8Array(buffer.buffer as ArrayBuffer, buffer.byteOffset, buffer.byteLength);
+    },
+    async openBytes(key) {
+      const handle = await readOrNull(() => open(fileOf(key), "r"));
+      if (handle === null) return null;
+      try {
+        const { size } = await handle.stat();
+        // 読み終えるか、読む側がやめる（取り消す）と、ファイルを閉じる
+        const body = Readable.toWeb(handle.createReadStream()) as ReadableStream<Uint8Array>;
+        return { body, size };
+      } catch (error) {
+        await handle.close();
+        throw error;
+      }
     },
     async delete(keys) {
       // ない名前は、そのまま通す（force）

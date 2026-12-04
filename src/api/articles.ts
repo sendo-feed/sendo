@@ -397,13 +397,14 @@ export function articlesApi(platform: Platform) {
       const article = await getInboxArticle(db, { userId: c.get("user").id, articleId: id });
       if (!article) return c.json(errorBody("not_found", "article does not exist"), 404);
       const key = await getArticlePdfKey(db, article.id);
-      // 置き場を読むのに失敗したら、そのまま 5xx にする
-      const bytes = key === undefined ? null : await platform.content.getBytes(key);
-      if (bytes === null) return c.json(errorBody("no_pdf", "article has no pdf"), 404);
+      // 置き場を読むのに失敗したら、そのまま 5xx にする。全体をメモリに読まず、少しずつ返す（遅い読み手が重なっても、
+      // PDF の大きさの分のメモリをリクエストごとに持たない）
+      const pdf = key === undefined ? null : await platform.content.openBytes(key);
+      if (pdf === null) return c.json(errorBody("no_pdf", "article has no pdf"), 404);
       // c.body で返す（認証のミドルウェアが延ばしたセッションのクッキーも、一緒に返るように）
-      return c.body(bytes, 200, {
+      return c.body(pdf.body, 200, {
         ...PDF_HEADERS,
-        "content-length": String(bytes.byteLength),
+        "content-length": String(pdf.size),
         "content-disposition": `attachment; filename="${pdfFileName(article.id)}"`,
       });
     })
