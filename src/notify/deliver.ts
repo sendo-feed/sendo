@@ -9,7 +9,11 @@ import { encryptPushMessage } from "./web-push";
 
 /*
  * 通知の中身（JSON）を、端末 1 つに Web Push で送る（docs/decisions/web-push.md の 5〜7）。ベルの通知と、
- * 管理者への健全性の知らせが、同じ要求と応答の扱いで送る。
+ * 管理者への健全性の知らせが、同じ要求と応答の扱いで送る。送り先は緩衝層の fetch で、リダイレクトを追わない。
+ *
+ * notify/ は Web Push（docs/decisions/notifications.md の 14〜16、docs/decisions/web-push.md）。暗号化は
+ * web-push.ts（RFC 8291）、VAPID の鍵と JWT は vapid.ts、通知の中身は payload.ts、登録の確かめは
+ * registration.ts。どれも Web Crypto で書く。
  */
 
 /** 送るときの時間切れ（応答を受け終えるまで。docs/decisions/images.md の 3 と同じ） */

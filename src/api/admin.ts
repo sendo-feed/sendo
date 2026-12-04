@@ -3,7 +3,11 @@
  *
  * 管理者は、ユーザーのうち、メールが ADMIN_EMAILS にある人。管理者でなければ 403（admin_required）。
  * 合計の数と、対象を除いた実行の記録だけを返し、誰のものかが分かる中身（ユーザーの ID やメール、記事、
- * フィードの URL、仕事の対象、失敗のメッセージ）は出さない。状態を変える API は持たない
+ * フィードの URL、仕事の対象、失敗のメッセージ）は出さない。状態を変える API は持たない。
+ *
+ * 今の状態が変わったこと（仕事を積んだ・取り出した・終えた、標本と見張りの判定）は、管理者だけの WebSocket
+ * （status-updates.ts、platform/node/status-updates.ts。docs/decisions/system-status.md の 15）で知らせる。
+ * ジョブの表の revision() で、今の状態の API がジョブの表の数を 1 秒だけ使い回してよいかを決める（readJobQueue）
  */
 import { createRoute, OpenAPIHono, z } from "@hono/zod-openapi";
 import type { MiddlewareHandler } from "hono";

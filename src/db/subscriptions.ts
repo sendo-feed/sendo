@@ -1,3 +1,7 @@
+/**
+ * 人ごとの購読。フィード（共有）は feeds.ts。行は物理的に消さず、消した印（deleted_at）を付ける
+ * （docs/decisions/sync.md）
+ */
 import {
   and,
   asc,

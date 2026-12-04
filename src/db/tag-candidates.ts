@@ -6,7 +6,9 @@ import { DB_NOW_MS } from "./clock";
 import { tagMatchKey } from "./tags";
 
 /*
- * タグの候補の一覧と却下（docs/decisions/tags.md の 1〜3）。
+ * タグの候補の一覧と却下（docs/decisions/tags.md の 1〜3）。集計は重い読み取り（platform.heavyRead）で流し、
+ * 候補の行をフィード・鍵・出どころごとに 1 回だけ数えてから定型の語を外す。結果の使い回しは src/tags/candidates.ts。
+ * 却下は同期に載せない。
  */
 
 /** 候補の一覧で数える範囲（受信箱に入った時刻と公開日時のどちらも、DB の時計でこの長さ以内） */

@@ -7,7 +7,10 @@
  *
  * 設定は環境変数で受ける（ALLOWED_EMAILS、PUBLIC_URL など。.env.example）。動かし方の設定は、
  * PORT（既定 8787）、HOST（既定 0.0.0.0）、DATA_DIR（既定 /data）、MIGRATIONS_DIR、NATIVE_MODULE、
- * EMBEDDING_MODEL_DIR（埋め込みのモデルの置き場）。
+ * EMBEDDING_MODEL_DIR（埋め込みのモデルの置き場。既定はイメージの models/potion-multilingual-128m）。
+ *
+ * 埋め込みのモデルのファイルはここで読み、バイト列を Rust に渡す。モデルの版を上げるときは、固定ファイル
+ * （models/potion-multilingual-128m.json）の SHA-256 と、変換したファイルの SHA-256 を両方直す。
  */
 import { mkdir } from "node:fs/promises";
 import path from "node:path";

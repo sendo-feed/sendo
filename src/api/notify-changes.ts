@@ -17,7 +17,7 @@ const UNSYNCED_PATHS = new Set(["/api/v1/activity"]);
  * （docs/decisions/sync.md の 9）。認証のミドルウェアの後ろに 1 つだけ置く。
  *
  * 書き込みごとに知らせると、新しい書き込みを足したときに送り忘れる。入口で知らせれば、
- * 新しい API にも自動でかかる。変わらなかったリクエストでも知らせるが、届いた端末が
+ * 新しい API にも自動でかかる（ハンドラーで知らせなくてよい）。変わらなかったリクエストでも知らせるが、届いた端末が
  * 空の差分を取るだけで済む。知らせは利用者ごとにまとめて送る（platform/node/sync-updates.ts）
  */
 export function notifyChanges(

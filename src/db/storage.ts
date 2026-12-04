@@ -1,3 +1,9 @@
+/**
+ * 保存容量の使用量と、古い記事の片付け（docs/decisions/retention.md）。使用量は DB のトリガーで集計し、保存の前にも
+ * 上限を確かめる。古いスターなしの記事を片付けるのは、保存容量が圧迫したときだけ。受信箱の行を消してから、どの
+ * 受信箱にも残っていない記事を消す。スター付きとフィード掲載中の記事は保護する。一度に消す量と 1 日の回数を抑える。
+ * 同期の消した記録の回収は retention.ts
+ */
 import { sql } from "drizzle-orm";
 import { FIXED_VALUES } from "../platform/config-values";
 import { type Database, getRow } from ".";

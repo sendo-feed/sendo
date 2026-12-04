@@ -1,3 +1,9 @@
+/**
+ * テストの道具。テストは test/ に置き、*.test.ts とする。緩衝層の実装（src/platform/node/）のテストは
+ * test/platform/node/ に置く。
+ *
+ * 外部への通信はせず、fetch は fakeFetch で差し替える。文の直前に割り込むときは statementHook を使う。
+ */
 import path from "node:path";
 import type { Client } from "@libsql/client";
 import { drizzle } from "drizzle-orm/libsql";

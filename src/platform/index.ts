@@ -3,7 +3,10 @@
  *
  * DB、ファイル、外への取得、Rust のネイティブのモジュール、タイマーなど、実行環境の I/O をまとめる。
  * アプリ（api/、jobs/ など）は、ここのインターフェース越しに使い、テストでは差し替える。
- * 実装は platform/node/ にある（docs/decisions/container.md）。
+ * 実装と入口（main.ts）は platform/node/ にある（docs/decisions/tech-stack.md の 3、docs/decisions/container.md）。
+ *
+ * Rust の処理（pageContent、languageDetection、articleAnalysis）は Platform の必須の項目で、読み込めなければ
+ * 起動しない（docs/decisions/container.md の 2）。
  */
 import type { SQL } from "drizzle-orm";
 import type { Context } from "hono";

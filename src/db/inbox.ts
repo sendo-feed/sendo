@@ -24,7 +24,7 @@ import { nextSeq } from "./seq";
 
 /*
  * ユーザーの受信箱（user_articles）。購読しているフィードの記事が人ごとに 1 行ずつ入り、
- * 既読・スター・変更番号を持つ（docs/decisions/accounts.md、sync.md）。
+ * 既読・スター・変更番号を持つ（docs/decisions/accounts.md、docs/decisions/sync.md）。一覧と未読の数もここで読む。
  */
 
 /**

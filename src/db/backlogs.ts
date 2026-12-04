@@ -1,15 +1,19 @@
 /**
  * 裏の仕組みの積み残しを報告する口（docs/decisions/system-status.md の 2）。ジョブの表の外に待ちを持つ仕組み
  * ごとに、待っている数、いちばん古い待ちの時刻、最後に進んだ時刻、1 回に拾える数、遅れとみなす長さを同じ形で
- * 返す。数える文は読むだけで、重い読み取り（platform.heavyRead）で流す。遅れの状態は、この値から
- * system-status/backlog-state.ts が決める。
+ * 返す。数える文は読むだけで、重い読み取り（platform.heavyRead）で流す（集めるのは system-status/collect.ts）。
+ * 1 回に拾える数（backlogLimits）は、仕組みが使う上限から求め、同じ数を書かない。遅れの状態（idle・on_schedule・
+ * delay_expected・delayed）と起点は、この値から system-status/backlog-state.ts の judgeBacklog だけが決める。
+ * 最後に進んだ時刻を自分で持たない仕組みは、待ちを 1 件以上減らしたときに recordBacklogProgress で書く。
  *
  * 何を待ちとして数えるかは、それぞれの決定と、その仕組みが拾う条件に従う（関数名を添える）。待ちをジョブの表の
  * 行だけで持つ仕組み（ページの本文の抽出、ベルの通知を送る仕事など）は、ジョブの表の種類ごとの数で足りるので、
  * ここには入れない。1 日 1 回の片付けが消す行も数えない。
  *
  * ジョブの表の外に待ちを持つ裏の仕組みを足すときは、同じ PR でここにも口を足し、1 回に拾える数と、遅れとみなす
- * 長さ（設定できる値の一覧の <名前>_BACKLOG_DELAY_MINUTES）も決める（AGENTS.md、決定の 2 の表）
+ * 長さ（設定できる値の一覧の <名前>_BACKLOG_DELAY_MINUTES）も決め（AGENTS.md、docs/decisions/system-status.md の 2 の
+ * 表）、健全性の指標の言葉のファイル（system-status/health-words.ts。docs/decisions/system-status.md の 14）にも
+ * その仕組みの言葉を足す
  */
 import { type SQL, sql } from "drizzle-orm";
 import type { HeavyRead } from "../platform";

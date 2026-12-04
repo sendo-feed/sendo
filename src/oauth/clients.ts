@@ -9,7 +9,8 @@ import type { Platform } from "../platform";
  * OAuth のクライアント（docs/decisions/mcp.md の 5）。
  *
  * - Client ID Metadata Document：client_id が https の URL。Sendo がその URL から、クライアントの
- *   名前とリダイレクト先を取りにいく（取りにいくたびに。キャッシュはしない）
+ *   名前とリダイレクト先を取りにいく（取りにいくたびに。キャッシュはしない）。取りにいく URL は、
+ *   ほかの外部の URL と同じく toFetchableUrl を通す
  * - 動的登録（RFC 7591）：Sendo が client_id を振り、DB に置く（db/oauth.ts）
  *
  * どちらも公開クライアント（秘密なし）だけ。リダイレクト先は、https か、手元（localhost など）の http だけ。

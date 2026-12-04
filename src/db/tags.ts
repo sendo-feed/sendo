@@ -6,7 +6,8 @@ import { tagHorizons, tags } from "./schema";
 import { nextSeq } from "./seq";
 
 /*
- * 人ごとのタグ（docs/decisions/tags.md の 4、6、7）。形はベル（db/bells.ts）にそろえる。
+ * 人ごとのタグ（docs/decisions/tags.md の 4、6、7）。形はベル（db/bells.ts）にそろえる。1 人の上限と、照合用の
+ * 名前（tagMatchKey）の重なりは、作る文の中で確かめる。
  */
 
 /** 1 人が持てる有効なタグの数 */

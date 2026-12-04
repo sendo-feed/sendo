@@ -1,3 +1,8 @@
+/**
+ * 利用者の健全性の指標の API（GET /api/v1/health。docs/decisions/user-health.md の 6）。求めのたびに、本人の購読と
+ * ベルの通知の行（db/user-health.ts。主の接続で読む。docs/decisions/user-health.md の 8）から判定し、管理者の今の判定と
+ * 同じまとめ方（system-status/current-health.ts の summarizeJudgements）で返す
+ */
 import { createRoute, OpenAPIHono, z } from "@hono/zod-openapi";
 import { resolveWorkspaceIds } from "../db/activity-summary";
 import { readHealthBells, readHealthSubscriptions, readMatchedWorkspaces } from "../db/user-health";

@@ -1,3 +1,12 @@
+/**
+ * 記事の解析（docs/decisions/article-analysis.md）。候補と埋め込みで版・状態を分けた解析の行と、世代の番号を持つ
+ * 候補の行。候補の行を 1 文でまとめて入れてから、解析の行に世代を書いて済んだ印にする。候補を読む側は、解析の行と
+ * 世代が同じ候補の行だけを使う。書いたあとの使用量は、書く文の中で確かめる（新しい記事は 90% の手前まで）。
+ *
+ * 仕事は jobs/article-analyses.ts で、ページの本文を抜いた・抜けなかったを記録したとき（URL のない記事と Discord の
+ * 投稿は取り込んだとき）に積む。遡及と拾い直しは article-analysis-backfill.ts、フィードのカテゴリは
+ * article-categories.ts
+ */
 import { sql } from "drizzle-orm";
 import type { AnalysisCandidate } from "../platform";
 import { FIXED_VALUES } from "../platform/config-values";

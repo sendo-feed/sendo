@@ -1,6 +1,6 @@
 /**
  * Rust の処理（crates/）を、napi-rs のネイティブのモジュールとして読み込む
- * （docs/decisions/tech-stack.md の 5）。読み込むのは src/platform/node/ だけ。
+ * （docs/decisions/tech-stack.md の 5）。ネイティブのモジュールを読み込むのは、このファイルだけ。
  *
  * モジュールは pnpm build:native で native/sendo.node に作る（イメージでは /app/native/sendo.node）。
  */
