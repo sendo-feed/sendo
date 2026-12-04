@@ -206,18 +206,19 @@ Sendo が OAuth の認可サーバーになり、許可の画面は sendo-reader
 | コマンド | すること |
 |---|---|
 | `pnpm dev` | 手元でサーバーを動かす（`.env` を読み、データは `.data/`） |
-| `pnpm check` | 型チェック、lint、Rust の検査、ネイティブのモジュールのビルド、テストをまとめて実行する（PR を出す前に） |
+| `pnpm check` | 型チェック、lint、設定の表の食い違いの検査、決定への参照の検査（`scripts/check-decision-refs.mjs`。sendo-reader の決定への参照は、別のワークフロー `decision-refs.yml` で確かめる）、AGENTS.md の検査、Rust の検査（`pnpm check:rust`）、ネイティブのモジュールのビルド、テストをまとめて実行する（変えたら、コミットの前に必ず通す） |
 | `pnpm typecheck` | 型チェック |
 | `pnpm lint` | lint と整形の確認（Biome） |
 | `pnpm format` | 整形して、直せる lint の指摘を直す |
-| `pnpm test` | テスト（Vitest。テストファイルごとに一時ディレクトリの SQLite を使う） |
-| `pnpm check:rust` | Rust（`crates/`）の整形の確認、lint（clippy）、テスト |
-| `pnpm build:native` | Rust をネイティブのモジュール（`native/sendo.node`）にする（`pnpm dev` とテストの前に要る） |
+| `pnpm test` | テスト（Vitest、Node）。テストファイルごとに一時ディレクトリの SQLite を開き、マイグレーションを当てる（`test/db.ts`）。Rust を使うテストは `native/sendo.node` を読み込むので、先に `pnpm build:native` が要る。本物の埋め込みのモデルを読み込むテスト（`test/platform/node/analysis-model.test.ts`）のために、`pnpm model:prepare` も要る |
+| `pnpm check:rust` | Rust（`crates/`）の整形の確認（rustfmt）、lint（clippy）、テスト（cargo test） |
+| `pnpm build:native` | Rust を napi-rs のネイティブのモジュール（`native/sendo.node`）にする（`pnpm dev` とテストが読み込むので、その前に要る） |
 | `pnpm model:prepare` | 記事の解析の埋め込みのモデルを取り、SHA-256 を確かめて変換する（`pnpm dev` とテストの前に要る） |
-| `pnpm build` | バンドル（`dist/node/sendo.mjs`）を作る |
+| `pnpm build` | バンドル（`dist/node/sendo.mjs`）を作る（`DATA_DIR=<ディレクトリ> pnpm start` で動かせる） |
 | `pnpm start` | バンドルを手元の Node で動かす（`DATA_DIR` にデータを置く） |
-| `pnpm openapi:generate` | API の定義を `spec/openapi.json` に書き出す（API を変えたらコミットする） |
-| `pnpm db:generate` | `src/db/schema.ts` からマイグレーションの SQL を作る（起動時に当たる） |
+| `pnpm config:docs` | 設定できる数の値の一覧（`src/platform/config-values.ts`）から、`.env.example` とセルフホストの手引きの表を作り直す（一覧を変えたら、一緒にコミットする。CI で食い違いを検査している） |
+| `pnpm openapi:generate` | API の定義を `spec/openapi.json` に書き出す（API を変えたら、一緒にコミットする。sendo-reader はこのファイルから型を作る。CI で食い違いを検査している） |
+| `pnpm db:generate` | `src/db/schema.ts` からマイグレーションの SQL を作る（起動時に当たる。スキーマを変えたら、一緒にコミットする。作ったマイグレーションは手で直さない。CI で食い違いを検査している） |
 | `pnpm token:create --email <メール>` | 手元の DB に、ユーザーとアクセストークンを作る（`--mcp` で MCP 用） |
 
 手元でイメージを作るときは `docker build -t sendo .` です。

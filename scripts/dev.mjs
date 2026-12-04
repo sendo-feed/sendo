@@ -6,7 +6,11 @@
  *   pnpm token:create --email <メール>       手元の DB に、アクセストークンを発行する
  *
  * .env があれば読む（.env.example を写して書く）。データは .data/ に置き、マイグレーションは起動時に
- * 当てる。Rust のネイティブのモジュール（native/sendo.node）は、先に pnpm build:native で作っておく。
+ * 当てる。
+ *
+ * 手元で動かす順は、pnpm build:native、pnpm model:prepare、pnpm token:create --email <メール> のあとに
+ * pnpm dev。発行したトークンを Authorization: Bearer に付ける。ブラウザのログイン（Google）などを
+ * 試すときは、.env.example を .env に写して設定を書く。
  */
 import { spawn } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
