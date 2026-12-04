@@ -86,4 +86,48 @@ describe("PDF の応答の時間の上限", () => {
       }),
     ).rejects.toMatchObject({ code: "too_large" });
   });
+
+  it("PDF と分かったら、本文を読む前に beforeRead を呼び、false なら本文を読まずに pdf_limit にする", async () => {
+    let pulled = false;
+    const respond = async () =>
+      new Response(
+        new ReadableStream<Uint8Array>(
+          {
+            pull(controller) {
+              pulled = true;
+              controller.enqueue(new TextEncoder().encode("%PDF-1.7"));
+              controller.close();
+            },
+          },
+          { highWaterMark: 0 },
+        ),
+        { headers: { "content-type": "application/pdf" } },
+      );
+    await expect(
+      fetchPage(url, {
+        fetch: respond as typeof fetch,
+        pdf: { maxBytes: 1024, timeoutMs: 1000, beforeRead: async () => false },
+      }),
+    ).rejects.toMatchObject({ code: "pdf_limit" });
+    expect(pulled).toBe(false);
+  });
+
+  it("beforeRead で確保したあとに時間切れになっても、確保は呼んだまま（取り消さない）", async () => {
+    let reserved = 0;
+    await expect(
+      fetchPage(url, {
+        fetch: slowBody("application/pdf", 300) as typeof fetch,
+        timeoutMs: 50,
+        pdf: {
+          maxBytes: 1024,
+          timeoutMs: 100,
+          beforeRead: async () => {
+            reserved++;
+            return true;
+          },
+        },
+      }),
+    ).rejects.toMatchObject({ code: "timeout" });
+    expect(reserved).toBe(1);
+  });
 });

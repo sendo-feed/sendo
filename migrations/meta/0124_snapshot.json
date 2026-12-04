@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "2425c9c6-2f68-4f73-8df8-655f334170fe",
+  "id": "629f64ba-3e26-420b-b625-b459a875a466",
   "prevId": "dbba15f7-b5eb-4fa2-b8f6-db2ebacd4cad",
   "tables": {
     "access_tokens": {
@@ -2106,27 +2106,6 @@
           "notNull": true,
           "autoincrement": false,
           "default": 0
-        },
-        "feed_id": {
-          "name": "feed_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "article_id": {
-          "name": "article_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "reserved_at": {
-          "name": "reserved_at",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
         }
       },
       "indexes": {
@@ -2137,15 +2116,6 @@
           ],
           "isUnique": false,
           "where": "bytes is null"
-        },
-        "content_sizes_pdf_feed_idx": {
-          "name": "content_sizes_pdf_feed_idx",
-          "columns": [
-            "feed_id",
-            "reserved_at"
-          ],
-          "isUnique": false,
-          "where": "feed_id is not null"
         }
       },
       "foreignKeys": {},
@@ -3475,6 +3445,53 @@
           "onUpdate": "no action"
         }
       },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "checkConstraints": {}
+    },
+    "pdf_fetch_attempts": {
+      "name": "pdf_fetch_attempts",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "feed_id": {
+          "name": "feed_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "attempted_at": {
+          "name": "attempted_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        }
+      },
+      "indexes": {
+        "pdf_fetch_attempts_feed_idx": {
+          "name": "pdf_fetch_attempts_feed_idx",
+          "columns": [
+            "feed_id",
+            "attempted_at"
+          ],
+          "isUnique": false
+        },
+        "pdf_fetch_attempts_time_idx": {
+          "name": "pdf_fetch_attempts_time_idx",
+          "columns": [
+            "attempted_at"
+          ],
+          "isUnique": false
+        }
+      },
+      "foreignKeys": {},
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
       "checkConstraints": {}

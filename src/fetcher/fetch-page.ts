@@ -58,7 +58,17 @@ export type FetchPageOptions = {
    * 同じく受けない。detectOnly なら、PDF と分かったところで本文を読まずにやめ、bytes を空で返す（開いたときの抜き取り。
    * docs/decisions/content.md の 14）
    */
-  pdf?: { maxBytes: number; timeoutMs: number } | { detectOnly: true };
+  pdf?:
+    | {
+        maxBytes: number;
+        timeoutMs: number;
+        /**
+         * PDF と分かったあと、本文を読む前に呼ぶ（フィードごとの試みの確保。docs/decisions/content.md の 27）。false なら
+         * 本文を読まずにやめ、pdf_limit の失敗にする
+         */
+        beforeRead?: () => Promise<boolean>;
+      }
+    | { detectOnly: true };
 };
 
 export type FetchedPage = {
@@ -85,6 +95,7 @@ export type FetchPageErrorCode =
   | "http_status"
   | "not_html"
   | "too_large"
+  | "pdf_limit"
   | "too_many_redirects"
   | "timeout"
   | "network";
@@ -192,6 +203,10 @@ export async function fetchPage(url: string, options: FetchPageOptions): Promise
         if (pdfLimits === undefined) {
           await res.body?.cancel().catch(() => {});
           return { url: current.href, contentType, bytes: new Uint8Array(), pdf: true };
+        }
+        if (pdfLimits.beforeRead && !(await pdfLimits.beforeRead())) {
+          await res.body?.cancel().catch(() => {});
+          throw new FetchPageError("pdf_limit", "no pdf fetches left for the feed");
         }
         deadline.extend();
         const bytes = await readLimited(

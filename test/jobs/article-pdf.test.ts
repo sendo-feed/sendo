@@ -741,7 +741,7 @@ describe("容量が圧迫したときの片付け", () => {
   });
 });
 
-describe("保管する PDF の量の上限（PDF_STORAGE_PERCENT、PDF_PER_FEED_PER_DAY_COUNT）", () => {
+describe("保管する PDF の合計の上限（PDF_STORAGE_PERCENT）", () => {
   /** 今ある PDF の確保の合計 */
   const reservedPdfBytes = async () =>
     (
@@ -785,42 +785,126 @@ describe("保管する PDF の量の上限（PDF_STORAGE_PERCENT、PDF_PER_FEED_
       await testDb.exec("DELETE FROM content_sizes WHERE key LIKE 'pdf/filler%'");
     }
   });
+});
 
-  it("1 つのフィードが 24 時間に保管できる PDF は 20 件までで、21 件目はリンクだけになる。24 時間たてば、ふたたび保管できる", async () => {
+describe("フィードごとに PDF を読みにいく試みの上限（PDF_FETCHES_PER_FEED_PER_DAY_COUNT）", () => {
+  /** PDF の応答。本文を読み始めた回数を数える。fail なら、本文を読み始めたところで失敗させる */
+  function countingPdf(options: { fail?: () => boolean } = {}) {
+    const counter = { bodyReads: 0 };
+    const respond: Respond = () => {
+      const fail = options.fail?.() ?? false;
+      const body = new ReadableStream<Uint8Array>(
+        {
+          pull(controller) {
+            counter.bodyReads++;
+            if (fail) {
+              controller.error(new Error("connection reset"));
+              return;
+            }
+            controller.enqueue(pdfBytes());
+            controller.close();
+          },
+        },
+        { highWaterMark: 0 },
+      );
+      return new Response(body, { headers: { "content-type": "application/pdf" } });
+    };
+    return { counter, respond };
+  }
+
+  const attemptsOf = async (feedId: string) =>
+    (
+      await testDb
+        .prepare("SELECT count(*) AS n FROM pdf_fetch_attempts WHERE feed_id = ?")
+        .bind(feedId)
+        .all<{ n: number }>()
+    ).results[0]?.n ?? 0;
+
+  it("1 つのフィードが 24 時間に読みにいけるのは 20 回までで、21 回目は本文を読まずにリンクだけにする", async () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
-    const t = await setUp({ count: 21 });
-    expect(t.platform.configValues.pdfPerFeedPerDayCount).toBe(20);
+    const pdf = countingPdf();
+    const t = await setUp({ count: 21, pdf: pdf.respond });
+    expect(t.platform.configValues.pdfFetchesPerFeedPerDayCount).toBe(20);
     for (const article of t.feedArticles) {
       await runJob(t.platform, { type: "extract-page", articleId: article.id });
     }
     const stored = await Promise.all(
-      t.feedArticles.map(async (article) => getArticlePdfKey(t.platform.db, article.id)),
+      t.feedArticles.map((article) => getArticlePdfKey(t.platform.db, article.id)),
     );
+    // 20 回目（数が 19 のとき）までは読んで保管し、21 回目は応答のヘッダーまでで、本文を読まない
     expect(stored.slice(0, 20).every((key) => key !== undefined)).toBe(true);
-    const last = t.feedArticles[20]?.id ?? "";
     expect(stored[20]).toBeUndefined();
+    expect(t.allPdfFetches()).toHaveLength(21);
+    expect(pdf.counter.bodyReads).toBe(20);
+    expect(await attemptsOf(t.article.feedId)).toBe(20);
+    const last = t.feedArticles[20]?.id ?? "";
     expect(await getPageContent(t.platform.db, last)).toMatchObject({ status: "failed" });
-
-    // 確保の時刻を 24 時間より前にすると（DB の時計で数える）、21 件目も置ける
-    await testDb
-      .prepare("UPDATE content_sizes SET reserved_at = reserved_at - 86400001 WHERE feed_id = ?")
-      .bind(t.article.feedId)
-      .run();
-    t.advance(FIXED_VALUES.pageContentRetryDays.value * 24 * 60 * 60 * 1000 + 60_000);
-    await runJob(t.platform, { type: "extract-page", articleId: last, interactive: true });
-    expect(await getArticlePdfKey(t.platform.db, last)).toBeDefined();
   });
 
-  it("同じ記事の PDF を重ねて確保しても、フィードごとの件数では 1 件と数える", async () => {
-    const t = await setUp({ configValues: { pdfPerFeedPerDayCount: 1 } });
-    // 別のプロセスが同じ記事の PDF を確保した（行はまだ入っていない）
+  it("確保した回は、本文を読み終えられなかったときも数える", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    let calls = 0;
+    // 最初の 2 回は、本文の途中で切れる
+    const pdf = countingPdf({ fail: () => ++calls <= 2 });
+    const t = await setUp({
+      count: 3,
+      pdf: pdf.respond,
+      configValues: { pdfFetchesPerFeedPerDayCount: 2 },
+    });
+    for (const article of t.feedArticles) {
+      await runJob(t.platform, { type: "extract-page", articleId: article.id });
+    }
+    // 2 回とも保管できなかったが数え、3 回目は本文を読まない
+    expect(await attemptsOf(t.article.feedId)).toBe(2);
+    expect(pdf.counter.bodyReads).toBe(2);
+    for (const article of t.feedArticles) {
+      expect(await getArticlePdfKey(t.platform.db, article.id)).toBeUndefined();
+    }
+  });
+
+  it.each([
+    ["24 時間より前の試みは数えない", 24 * 60 * 60 * 1000 + 1000, true],
+    ["24 時間に入る試みは数える", 24 * 60 * 60 * 1000 - 60_000, false],
+  ])("%s", async (_, ageMs, stored) => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const t = await setUp({ configValues: { pdfFetchesPerFeedPerDayCount: 1 } });
+    // 時刻は DB の時計で数える
     await testDb
       .prepare(
-        "INSERT INTO content_sizes (key, bytes, feed_id, article_id, reserved_at) VALUES (?, 10, ?, ?, cast(unixepoch('subsec') * 1000 as integer))",
+        "INSERT INTO pdf_fetch_attempts (id, feed_id, attempted_at) VALUES (?, ?, cast(unixepoch('subsec') * 1000 as integer) - ?)",
       )
-      .bind(`pdf/other${crypto.randomUUID().replaceAll("-", "")}`, t.article.feedId, t.article.id)
+      .bind(crypto.randomUUID(), t.article.feedId, ageMs)
       .run();
     await extractJob(t);
+    expect((await getArticlePdfKey(t.platform.db, t.article.id)) !== undefined).toBe(stored);
+  });
+
+  it("開いたときの抜き取りが PDF と分かってやめた回は数えない", async () => {
+    const t = await setUp({ queue: true, configValues: { pdfFetchesPerFeedPerDayCount: 1 } });
+    const res = await requestApp(t.platform, t.contentPath, { token: t.user.token });
+    expect(res.status).toBe(404);
+    expect(await attemptsOf(t.article.feedId)).toBe(0);
+    await t.runExtractJobs();
     await expectStoredOnce(t);
+    expect(await attemptsOf(t.article.feedId)).toBe(1);
+  });
+
+  it("1 日 1 回の片付けが、24 時間より古い試みの記録を消す", async () => {
+    const t = await setUp();
+    await extractJob(t);
+    expect(await attemptsOf(t.article.feedId)).toBe(1);
+    const old = crypto.randomUUID();
+    await testDb
+      .prepare(
+        "INSERT INTO pdf_fetch_attempts (id, feed_id, attempted_at) VALUES (?, ?, cast(unixepoch('subsec') * 1000 as integer) - ?)",
+      )
+      .bind(old, t.article.feedId, 24 * 60 * 60 * 1000 + 60_000)
+      .run();
+    expect((await runCleanUp(t.platform)).pdfFetchAttempts).toBeGreaterThanOrEqual(1);
+    expect(
+      (await testDb.prepare("SELECT id FROM pdf_fetch_attempts WHERE id = ?").bind(old).all())
+        .results,
+    ).toEqual([]);
+    expect(await attemptsOf(t.article.feedId)).toBe(1);
   });
 });

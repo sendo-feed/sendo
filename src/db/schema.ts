@@ -1766,18 +1766,27 @@ export const contentSizes = sqliteTable(
     bytes: integer("bytes"),
     /** 本文と一緒に確保する記事情報と受信箱の分。記事を入れる同じ文で引き渡す */
     articleBytes: integer("article_bytes").notNull().default(0),
-    /**
-     * 記事の URL の PDF（docs/decisions/content.md の 28）の確保だけに入れる、どのフィードの、どの記事の PDF か。フィード
-     * ごとの上限を数えるのに使う。記事が消えても、確保を片付けるまで残す（片付けるまでは上限に数える）
-     */
-    feedId: text("feed_id"),
-    articleId: text("article_id"),
-    /** PDF の確保だけに入れる、確保した時刻（DB の時計）。フィードごとの上限で、遡る 24 時間に入るかを見る */
-    reservedAt: integer("reserved_at", { mode: "timestamp_ms" }),
+  },
+  (t) => [index("content_sizes_unmeasured_idx").on(t.bytes).where(sql`bytes is null`)],
+);
+
+/**
+ * フィードごとに PDF を読みにいった試みの記録（docs/decisions/content.md の 27）。応答が PDF と分かった時点で、本文を
+ * 読む前に 1 行足し、同じ文の中で直前 24 時間の数が上限に満たないことを確かめる。結果によらず数え、取り消さない。
+ * 記事の行とは結ばない（記事が消えても 24 時間は数える）。保存容量には数えない。24 時間より古い行は、1 日 1 回の片付けが
+ * 消す
+ */
+export const pdfFetchAttempts = sqliteTable(
+  "pdf_fetch_attempts",
+  {
+    id: text("id").primaryKey(),
+    feedId: text("feed_id").notNull(),
+    /** 試みを確保した時刻（DB の時計） */
+    attemptedAt: integer("attempted_at", { mode: "timestamp_ms" }).notNull(),
   },
   (t) => [
-    index("content_sizes_unmeasured_idx").on(t.bytes).where(sql`bytes is null`),
-    index("content_sizes_pdf_feed_idx").on(t.feedId, t.reservedAt).where(sql`feed_id is not null`),
+    index("pdf_fetch_attempts_feed_idx").on(t.feedId, t.attemptedAt),
+    index("pdf_fetch_attempts_time_idx").on(t.attemptedAt),
   ],
 );
 

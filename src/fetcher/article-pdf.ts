@@ -42,7 +42,7 @@ export type StoreArticlePdfResult =
   | { status: "stored"; key: string }
   /** 先頭のバイトが PDF でない */
   | { status: "not_pdf" }
-  /** 保存容量か、PDF の合計・フィードごとの上限を超えるので置かなかった（決定の 28） */
+  /** 保存容量か、PDF の合計の上限を超えるので置かなかった（記事がもうないときも。決定の 28） */
   | { status: "over_limit" }
   /** 記事がもうない（片付けられた） */
   | { status: "article_gone" };
@@ -63,14 +63,13 @@ export async function storeArticlePdf(
 
   const key = newPdfKey();
   await noteContentKeys(db, [key]);
-  // 置く前に、名前ごとに PDF のバイト数を確保する。保存容量と、PDF の合計・フィードごとの上限を超えるなら置かない
+  // 置く前に、名前ごとに PDF のバイト数を確保する。保存容量と、PDF の合計の上限を超えるなら置かない
   // （docs/decisions/retention.md の 2、4、content.md の 28）
   const reserved = await reserveArticlePdf(db, {
     key,
     bytes: input.bytes.byteLength,
     articleId: input.articleId,
     maxTotalBytes: pdfTotalLimitBytes(platform),
-    perFeedPerDay: platform.configValues.pdfPerFeedPerDayCount,
   });
   if (!reserved) return { status: "over_limit" };
   await platform.content.put(key, input.bytes);

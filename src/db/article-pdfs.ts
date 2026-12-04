@@ -39,18 +39,11 @@ export async function recordArticlePdf(
   return getArticlePdfKey(db, input.articleId);
 }
 
-/** フィードごとの上限で数える長さ（直前の 24 時間。UTC の 1 日ではない。docs/decisions/content.md の 28） */
-const PDF_PER_FEED_WINDOW_MS = 24 * 60 * 60 * 1000;
-
 /**
- * PDF を置く前に、容量を確保する（docs/decisions/content.md の 28、retention.md の 2、4）。保存容量の上限は、確保の行を
- * 入れるときのトリガーが確かめる。PDF だけの 2 つの上限は、入れる文の中で、確保したがまだ消していない PDF も含めて
- * 確かめる。
- *
- * - 合計：この PDF を足すと、確保した PDF の合計が maxTotalBytes を超えるなら確保しない（負けた側の PDF も、片付けが
- *   消すまで数える）
- * - フィードごと：記事のフィードが、遡る 24 時間に確保した PDF の記事の数（この記事を除く）が perFeedPerDay 以上なら
- *   確保しない（同じ記事を重ねて確保したときは 1 件と数える）
+ * PDF を読み終えたあと、置く前に、容量を確保する（docs/decisions/content.md の 28、retention.md の 2、4）。保存容量の上限は、
+ * 確保の行を入れるときのトリガーが確かめる。PDF の合計の上限は、入れる文の中で、確保したがまだ消していない PDF も含めて
+ * 確かめる。この PDF を足すと、確保した PDF の合計が maxTotalBytes を超えるなら確保しない（負けた側の PDF も、片付けが
+ * 消すまで数える）。フィードごとの上限は、本文を読む前の試みの数で見る（reservePdfFetch）。
  *
  * 記事がもうなければ確保しない。
  *
@@ -58,27 +51,63 @@ const PDF_PER_FEED_WINDOW_MS = 24 * 60 * 60 * 1000;
  */
 export async function reserveArticlePdf(
   db: Database,
-  input: {
-    key: string;
-    bytes: number;
-    articleId: string;
-    maxTotalBytes: number;
-    perFeedPerDay: number;
-  },
+  input: { key: string; bytes: number; articleId: string; maxTotalBytes: number },
 ): Promise<boolean> {
   const reserved = await db.all<{ key: string }>(sql`
-    insert into content_sizes (key, bytes, article_bytes, feed_id, article_id, reserved_at)
-    select ${input.key}, ${input.bytes}, 0, a.feed_id, a.id, ${DB_NOW_MS}
+    insert into content_sizes (key, bytes, article_bytes)
+    select ${input.key}, ${input.bytes}, 0
     from articles a
     where a.id = ${input.articleId}
       -- PDF の名前は pdf/ で始まる（主キーの範囲で引く）
       and (select coalesce(sum(s.bytes), 0) from content_sizes s
         where s.key >= 'pdf/' and s.key < 'pdf0') + ${input.bytes} <= ${input.maxTotalBytes}
-      and (select count(distinct s.article_id) from content_sizes s
-        where s.feed_id = a.feed_id and s.reserved_at > ${DB_NOW_MS} - ${PDF_PER_FEED_WINDOW_MS}
-          and s.article_id != a.id) < ${input.perFeedPerDay}
     on conflict do nothing
     returning key
   `);
   return reserved.length > 0;
+}
+
+/** フィードごとの試みを数える長さ（直前の 24 時間。UTC の 1 日ではない。docs/decisions/content.md の 27） */
+export const PDF_FETCH_WINDOW_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * 応答が PDF と分かった時点で、本文を読む前に、記事のフィードの PDF の試みを 1 回分確保する（docs/decisions/content.md の
+ * 27）。試みの記録を 1 行足す文の中で、そのフィードが遡る 24 時間（DB の時計）に確保した試みが perFeedPerDay に満たない
+ * ことを確かめる。確保した回は、そのあとの結果によらず数え、取り消さない。
+ *
+ * 記事がもうなければ確保しない。
+ *
+ * @returns 確保できたか
+ */
+export async function reservePdfFetch(
+  db: Database,
+  input: { articleId: string; perFeedPerDay: number },
+): Promise<boolean> {
+  const reserved = await db.all<{ id: string }>(sql`
+    insert into pdf_fetch_attempts (id, feed_id, attempted_at)
+    select ${crypto.randomUUID()}, a.feed_id, ${DB_NOW_MS}
+    from articles a
+    where a.id = ${input.articleId}
+      and (select count(*) from pdf_fetch_attempts p
+        where p.feed_id = a.feed_id and p.attempted_at > ${DB_NOW_MS} - ${PDF_FETCH_WINDOW_MS})
+        < ${input.perFeedPerDay}
+    returning id
+  `);
+  return reserved.length > 0;
+}
+
+/** 24 時間より古い試みの記録を、limit 行まで消す（1 日 1 回の片付け。docs/decisions/jobs.md の 12）。消した数を返す */
+export async function collectOldPdfFetchAttempts(
+  db: Database,
+  input: { before: Date; limit: number },
+): Promise<number> {
+  const rows = await db.all<{ id: string }>(sql`
+    delete from pdf_fetch_attempts
+    where id in (
+      select id from pdf_fetch_attempts where attempted_at <= ${input.before.getTime()}
+      order by attempted_at limit ${input.limit}
+    )
+    returning id
+  `);
+  return rows.length;
 }

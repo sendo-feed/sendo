@@ -9,7 +9,7 @@
  * ページを取りにいくときは、同じホストへは 1 本ずつにし（決定の 17）、robots.txt を守る（決定の 18）。
  * どちらの状態も、プロセスのメモリに持つ（Sendo は 1 つのプロセスで動く）。
  */
-import { getArticlePdfKey } from "../db/article-pdfs";
+import { getArticlePdfKey, reservePdfFetch } from "../db/article-pdfs";
 import { getArticlePageUrl } from "../db/articles";
 import { MAX_CONTENT_BYTES } from "../db/content";
 import { hasUnfinishedJob } from "../db/jobs";
@@ -256,7 +256,18 @@ async function extract(
     // 記事の URL が PDF なら、抜く仕事は大きさと時間の上限を PDF のものにして取る（決定の 27）。開いたときの抜き取りは
     // PDF と分かったところで読むのをやめる（決定の 14）
     page = await politeFetchPage(platform, article.url, ticket, {
-      pdf: mode === "job" ? pdfFetchLimits(platform) : { detectOnly: true },
+      pdf:
+        mode === "job"
+          ? {
+              ...pdfFetchLimits(platform),
+              // 本文を読む前に、記事のフィードの PDF の試みを 1 回分確保する（決定の 27）
+              beforeRead: () =>
+                reservePdfFetch(platform.db, {
+                  articleId: article.id,
+                  perFeedPerDay: platform.configValues.pdfFetchesPerFeedPerDayCount,
+                }),
+            }
+          : { detectOnly: true },
     });
   } catch (error) {
     if (error instanceof FetchPageError) {

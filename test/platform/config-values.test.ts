@@ -36,7 +36,7 @@ const DEFAULTS = {
   feedContentPerJobCount: 30,
   pdfMaxMib: 20,
   pdfStoragePercent: 25,
-  pdfPerFeedPerDayCount: 20,
+  pdfFetchesPerFeedPerDayCount: 20,
   storageEvictionPerJobCount: 100,
   storageMeasurementPerJobCount: 30,
   cleanUpRowsPerStatementCount: 500,
