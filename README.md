@@ -15,7 +15,7 @@ Sendo は、オープンソースのフィード集約サーバーです。
 
 ## 動かす
 
-Sendo は、自分のサーバー（手元の PC、自宅のサーバー、VPS など）で、Docker で動かします（[決定](docs/decisions/container.md)）。上流の CI が作ったイメージ（`ghcr.io/sendo-feed/sendo` と、画面の `ghcr.io/sendo-feed/sendo-reader`）を、Docker Compose で並べて動かすので、fork もビルドも要りません。動かすサーバーのメモリは 2GB 以上にしてください。設置、機能ごとの設定、設定の一覧、運用は、[セルフホストの手引き](docs/self-hosting.md)にあります。
+Sendo は、自分のサーバー（手元の PC、自宅のサーバー、VPS など）で、Docker で動かします（[決定](docs/decisions/container.md)）。上流の CI が作ったイメージ（`ghcr.io/sendo-feed/sendo` と、画面の `ghcr.io/sendo-feed/sendo-reader`）を、Docker Compose で並べて動かすので、fork もビルドも要りません。動かすサーバーのメモリは 3GB 以上にしてください。設置、機能ごとの設定、設定の一覧、運用は、[セルフホストの手引き](docs/self-hosting.md)にあります。
 
 1. [compose.yaml](compose.yaml) と [.env.example](.env.example) を、置き場にするディレクトリに写し、`.env.example` を `.env` という名前にして設定を書く。外から開く sendo-reader のオリジンを入れる `PUBLIC_URL` は欠かせません（[設置する](docs/self-hosting.md#設置する)）
 2. 手前にリバースプロキシ（Caddy など）か Cloudflare Tunnel を置いて TLS を終え、sendo-reader のコンテナ（`127.0.0.1:8080`）に向ける
