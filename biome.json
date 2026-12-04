@@ -8,7 +8,13 @@
   },
   "files": {
     "ignoreUnknown": true,
-    "includes": ["**", "!migrations/meta", "!spec", "!crates/extract/tests/fixtures"]
+    "includes": [
+      "**",
+      "!migrations/meta",
+      "!spec",
+      "!crates/extract/tests/fixtures",
+      "!test/fixtures/*.html"
+    ]
   },
   "formatter": {
     "enabled": true,
