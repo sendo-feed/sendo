@@ -2,7 +2,7 @@ import { FIXED_VALUES } from "../platform/config-values";
 import { hasExplicitPort } from "./youtube";
 
 /*
- * Speaker Deck のプレイヤーの URL を、定型の形で見分ける（docs/decisions/content.md の 32）。
+ * Speaker Deck のプレイヤーの URL と、スライドのページの URL を、定型の形で見分ける（docs/decisions/content.md の 32、33）。
  */
 
 /** スライドの ID。小文字の 16 進で、ちょうど 24 文字（古いスライド）か 32 文字（新しいスライド） */
@@ -33,4 +33,25 @@ export function speakerdeckPlayerId(url: string | null | undefined): string | nu
 /** プレイヤーの URL をそろえた形（印のリンク） */
 export function speakerdeckPlayerUrl(id: string): string {
   return `https://speakerdeck.com${PLAYER_PATH}${id}`;
+}
+
+/**
+ * URL が Speaker Deck のスライドのページの URL なら、クエリとハッシュを落とした URL を返す（oEmbed に渡す URL）。
+ * そうでなければ null（docs/decisions/content.md の 33）。
+ *
+ * - 絶対の URL で、`https`、ホストが `speakerdeck.com`（大文字と小文字は区別しない）、認証情報とポートがないもの
+ * - パスがちょうど 2 段（`/<ユーザー>/<スライド>`。どちらの段も空でない）。末尾の `/` は段の数に数える
+ * - クエリ（`slide` など）とハッシュは見ない
+ */
+export function speakerdeckSlidePageUrl(url: string | null | undefined): string | null {
+  if (!url || !URL.canParse(url)) return null;
+  const parsed = new URL(url);
+  if (parsed.protocol !== "https:" || parsed.hostname !== "speakerdeck.com") return null;
+  if (parsed.username !== "" || parsed.password !== "") return null;
+  if (parsed.port !== "" || hasExplicitPort(url)) return null;
+  const segments = parsed.pathname.split("/");
+  if (segments.length !== 3 || segments.slice(1).some((segment) => segment === "")) return null;
+  parsed.search = "";
+  parsed.hash = "";
+  return parsed.href;
 }

@@ -25,6 +25,7 @@ import {
   findImgurPosts,
   findYoutubeVideos,
   sanitizeHtml,
+  speakerdeckMarkerHtml,
   youtubeMarkerHtml,
 } from "../lib/sanitize-html";
 import type { ExtractedPage, PageContentExtractor, Platform } from "../platform";
@@ -35,6 +36,8 @@ import { resolveImgurPosts } from "./imgur-posts";
 import { createPageFetchBudget, type PageFetchBudget, resolvePageImages } from "./page-images";
 import { htmlToText } from "./parse-feed";
 import { hostGate, politeFetchPage, robots } from "./polite-fetch";
+import { speakerdeckSlidePageUrl } from "./speakerdeck";
+import { fetchSpeakerdeckSlideId } from "./speakerdeck-oembed";
 import { youtubeVideoId, youtubeWatchUrl } from "./youtube";
 import { resolveYoutubeThumbnails } from "./youtube-oembed";
 
@@ -194,7 +197,13 @@ async function extract(
     console.error("could not extract the article page", { ...detail, error });
     return null;
   }
-  return finishExtractedContent(platform, extractor, { page, extracted, ticket, detail });
+  return finishExtractedContent(platform, extractor, {
+    articleUrl: article.url,
+    page,
+    extracted,
+    ticket,
+    detail,
+  });
 }
 
 /**
@@ -242,14 +251,38 @@ export function youtubeMarkerContent(videoId: string, thumbnailUrl: string | nul
 }
 
 /**
- * 抜いた本文をサニタイズし、大きさの上限と下限を確かめ、本文の外の取得（Imgur の投稿のページ、YouTube の oEmbed、
- * 本文の画像）で画像を足す・替える（決定の 2、19〜22、25）。抜けなければ null（理由はログにだけ出す）。記事の一覧のページから作る
+ * 記事の URL が Speaker Deck のスライドのページなら、oEmbed でスライドの ID を知り、本文の先頭に印の段落を 1 つ足す
+ * （決定の 33）。html はサニタイズした本文（22 のあと）。oEmbed が取れない・形が合わない、足したあとの本文が 256KB を
+ * 超える、のどれも、足す前の本文を返す。スライドのページでなければ、取りにいかない
+ */
+async function addSpeakerdeckMarker(
+  platform: Pick<Platform, "fetch" | "now">,
+  html: string,
+  articleUrl: string,
+  baseUrl: string,
+  ticket: GateTicket,
+  detail: Record<string, unknown>,
+): Promise<string> {
+  const slidePage = speakerdeckSlidePageUrl(articleUrl);
+  if (slidePage === null) return html;
+  const slideId = await fetchSpeakerdeckSlideId(platform, slidePage, ticket, detail);
+  if (slideId === null) return html;
+  const withMarker = sanitizeHtml(`${speakerdeckMarkerHtml(slideId)}\n${html}`, baseUrl);
+  return new TextEncoder().encode(withMarker).byteLength <= MAX_CONTENT_BYTES ? withMarker : html;
+}
+
+/**
+ * 抜いた本文をサニタイズし、大きさの上限と下限を確かめ、記事の URL が Speaker Deck のスライドのページならスライドの
+ * 印を先頭に足し、本文の外の取得（Imgur の投稿のページ、YouTube の oEmbed、本文の画像）で画像を足す・替える
+ * （決定の 2、19〜22、25、33）。抜けなければ null（理由はログにだけ出す）。記事の一覧のページから作る
  * フィードの記事を作る仕事も、取ったページから抜いた本文をここに通す（docs/decisions/page-feeds.md の 6）
  */
 export async function finishExtractedContent(
   platform: Pick<Platform, "fetch" | "now">,
   extractor: PageContentExtractor,
   input: {
+    /** 記事の URL（記事の一覧のページから作るフィードでは、見つけたままの URL）。スライドのページかを見る（決定の 33） */
+    articleUrl: string;
     page: { url: string };
     extracted: ExtractedPage | null;
     ticket: GateTicket;
@@ -296,6 +329,8 @@ export async function finishExtractedContent(
       if (new TextEncoder().encode(withImages).byteLength <= MAX_CONTENT_BYTES) html = withImages;
     }
   }
+  // 記事の URL が Speaker Deck のスライドのページなら、先頭にスライドの印を足す（決定の 33）。20 の上限には数えない
+  html = await addSpeakerdeckMarker(platform, html, input.articleUrl, page.url, ticket, detail);
   // YouTube の印には、oEmbed の画像を足す（決定の 25）。上限は 22 のあと、20 の前に使う
   ({ html, budget } = await addYoutubeThumbnails(platform, html, page.url, ticket, budget));
   if (extractor.images) {
