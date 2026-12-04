@@ -529,6 +529,22 @@ export const pageContents = sqliteTable("page_contents", {
 });
 
 /**
+ * 記事の URL を取りにいって返った PDF の、置き場の名前（docs/decisions/content.md の 27〜30）。記事ごとに 1 行。
+ * 全員で共有する。PDF は置き場（ファイル）に `pdf/` で始まる名前で置き、記事の行は変えない（同期の 7）。
+ *
+ * - 書き留めてから PDF を置き、そのあとでこの行を入れる（決定の 4、28）。行はあとから変えない
+ * - 記事の行が消えると連鎖で消え、トリガーが削除と同じ文の中で名前を書き留める。1 日 1 回の片付けが PDF を消す
+ * - 保存容量は、名前ごとの管理行（content_sizes）で数える（docs/decisions/retention.md の 2）
+ */
+export const articlePdfs = sqliteTable("article_pdfs", {
+  articleId: text("article_id")
+    .primaryKey()
+    .references(() => articles.id, { onDelete: "cascade" }),
+  key: text("key").notNull().unique(),
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
+});
+
+/**
  * 記事の一覧のページで見つけて、まだ記事にしていない URL の待ちの行（docs/decisions/page-feeds.md の 1）。フィードと
  * 記事を見分ける鍵（guid）の組ごとに 1 行。全員で共有する。記事にした行は消し、諦めた行は 30 日残してから 1 日 1 回の
  * 片付けが消す。フィードが消えると連鎖で消える。保存容量に数える（トリガー。docs/decisions/retention.md の 2）

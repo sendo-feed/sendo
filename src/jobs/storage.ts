@@ -2,6 +2,7 @@ import { sql } from "drizzle-orm";
 import { getRow } from "../db";
 import { recordBacklogProgress } from "../db/backlogs";
 import { DB_NOW_MS } from "../db/clock";
+import { usedKey } from "../db/content";
 import {
   configureStorage,
   evictArticles,
@@ -91,7 +92,7 @@ export async function reclaimStorage(
       platform.db,
       sql`select coalesce(sum(s.bytes + s.article_bytes + ${FIXED_VALUES.contentRowBytes.value}), 0) as bytes
       from content_notes n join content_sizes s on s.key = n.key
-      where not exists (select 1 from articles a where a.content_key = n.key)`,
+      where not ${usedKey(sql`n.key`)}`,
     );
     const desiredBytes =
       usage.bytes - (pending?.bytes ?? 0) - storageLimitBytes(platform.configValues) * TARGET_RATIO;

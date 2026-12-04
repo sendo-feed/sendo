@@ -77,6 +77,8 @@ export async function readEvictionCandidates(
   const rows = await db.all<{ id: string; bytes: number }>(sql`select a.id,
     ${row.article} + ${metadata} + a.reserved_inbox_bytes + a.reserved_inbox_bytes
     + coalesce((select bytes + article_bytes + ${row.content} from content_sizes where key = a.content_key), 0)
+    + coalesce((select s.bytes + s.article_bytes + ${row.content} from article_pdfs p
+      join content_sizes s on s.key = p.key where p.article_id = a.id), 0)
     + coalesce((select length(cast(html as blob)) + ${row.extraction} from page_contents where article_id = a.id), 0)
     + (select count(*) * ${row.language} from article_languages where article_id = a.id)
     + coalesce((select ${row.analysis} + coalesce(length(embedding), 0) from article_analyses where article_id = a.id), 0)

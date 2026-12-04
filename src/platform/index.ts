@@ -118,14 +118,16 @@ export interface AuthConfig {
 }
 
 /**
- * オブジェクトの置き場（docs/decisions/content.md の 3）。記事の本文を置く。置く、読む、消すだけを
+ * オブジェクトの置き場（docs/decisions/content.md の 3）。記事の本文と、記事の URL の PDF（28）を置く。置く、読む、消すだけを
  * 使う。実装は、データのボリュームの上のファイル（platform/node/file-store.ts）
  */
 export interface ObjectStore {
-  /** 置く。同じ名前があれば上書きする */
-  put(key: string, text: string): Promise<void>;
-  /** 読む。なければ null */
+  /** 置く。文字は UTF-8 で、バイト列（記事の URL の PDF。決定の 28）はそのまま置く。同じ名前があれば上書きする */
+  put(key: string, data: string | Uint8Array): Promise<void>;
+  /** 文字として読む。なければ null */
   get(key: string): Promise<string | null>;
+  /** バイト列として読む（記事の URL の PDF。決定の 29）。なければ null */
+  getBytes(key: string): Promise<Uint8Array<ArrayBuffer> | null>;
   /** 消す。ない名前は、そのまま通す。1 回に 1,000 個まで */
   delete(keys: readonly string[]): Promise<void>;
 }

@@ -132,6 +132,20 @@ export const CONFIG_VALUES = {
       "1 回の取得で何十件も出るフィードでも、本文を置く書き込みで 1 つの仕事を長くしない。ふつうのフィードの 1 回の新しい記事は 30 件に収まる",
     whenToChange: "一度に多くの記事を出すフィードで、本文なしの記事が多いときは増やす",
   },
+  pdfMaxMib: {
+    env: "PDF_MAX_MIB",
+    default: 20,
+    min: 1,
+    max: 100,
+    unit: "mib",
+    decision: { file: "content.md", item: "27" },
+    summary:
+      "記事の URL が PDF のときに、取って保管する PDF 1 つの大きさの上限（超えた PDF は保管せず、元の URL へのリンクだけにする）",
+    reason:
+      "ふつうの資料の PDF が収まり、取ってから文字を抜くまでメモリに持つ PDF の本体を、同時に動く仕事（4 つ）を合わせても 100MiB ほどに抑える（抜く処理が伸ばしたデータの分は別）",
+    whenToChange:
+      "大きな PDF の記事が多く、リンクだけになるのが困るときは増やす。メモリかディスクが小さいときは減らす。増やすと、仕事が同時に持つ PDF の分だけメモリが増える（最大の 100 で 400MiB ほど）",
+  },
   storageLimitMib: {
     env: "STORAGE_LIMIT_MIB",
     default: 10240,
@@ -1379,6 +1393,8 @@ export const FIXED_VALUES = {
   },
   pageFetchBytes: { value: 3145728, unit: "bytes", decision: { file: "content.md", item: "12" } },
   pageFetchSeconds: { value: 10, unit: "seconds", decision: { file: "content.md", item: "12" } },
+  /** 記事の URL が PDF のときに取る時間の上限（pageFetchSeconds の代わり） */
+  pdfFetchSeconds: { value: 60, unit: "seconds", decision: { file: "content.md", item: "27" } },
   pageContentRetryDays: { value: 1, unit: "days", decision: { file: "content.md", item: "14" } },
   sameHostIntervalSeconds: {
     value: 1,

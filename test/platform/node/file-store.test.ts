@@ -31,6 +31,17 @@ describe("ファイルの置き場", () => {
 
   it("ない名前は null を返す", async () => {
     expect(await store.get("feed/missing")).toBeNull();
+    expect(await store.getBytes("pdf/missing")).toBeNull();
+  });
+
+  it("バイト列をそのまま置いて、そのまま読む（記事の URL の PDF）", async () => {
+    // UTF-8 として正しくないバイトも、変えずに読み戻せる
+    const bytes = new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0xff, 0x00, 0xe2, 0x80]);
+    await store.put("pdf/0123abcd", bytes);
+    expect(await store.getBytes("pdf/0123abcd")).toEqual(bytes);
+    expect(await readdir(path.join(root, "pdf"))).toEqual(["0123abcd"]);
+    await store.delete(["pdf/0123abcd"]);
+    expect(await store.getBytes("pdf/0123abcd")).toBeNull();
   });
 
   it.each(["../outside", "feed/../../outside", "/etc/passwd", "feed//x", "feed/x.tmp", ""])(

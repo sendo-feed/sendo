@@ -1,4 +1,4 @@
-import { sql } from "drizzle-orm";
+import { type SQL, sql } from "drizzle-orm";
 import { FIXED_VALUES } from "../platform/config-values";
 import type { Database } from ".";
 import { DB_NOW_MS } from "./clock";
@@ -13,6 +13,15 @@ import { DB_NOW_MS } from "./clock";
  * 名前は 1 つの変数（JSON の配列）で渡す。名前の数だけ変数を並べると、文の大きさが名前の数で
  * 変わる（db/chunk.ts の MAX_BOUND_PARAMETERS）
  */
+
+/**
+ * その名前が、行に入っているか（記事の行のフィードの本文の名前か、PDF の行の名前。決定の 4、28）。
+ * key は、外の文の名前の列
+ */
+export function usedKey(key: SQL): SQL {
+  return sql`(exists (select 1 from articles where articles.content_key = ${key})
+    or exists (select 1 from article_pdfs where article_pdfs.key = ${key}))`;
+}
 
 /** 書き留めを片付けるまで待つ時間。取得のジョブが動いている間のものを消さないため */
 export const CONTENT_NOTE_GRACE_MS = FIXED_VALUES.contentNoteGraceMinutes.value * 60 * 1000;
@@ -48,7 +57,7 @@ export async function noteContentKeys(db: Database, keys: readonly string[]): Pr
 }
 
 /**
- * 記事の行に入っている名前の書き留めを消す。行に入っているかは、消す文の中で確かめる。
+ * 行（記事の行か PDF の行）に入っている名前の書き留めを消す。行に入っているかは、消す文の中で確かめる。
  * 入っていない名前は残り、片付けが本文を消す。
  *
  * 取り込みで記事の行を入れたあとと、片付けが「行に入っている」と読んだ名前を消すときに使う。
@@ -60,12 +69,12 @@ export async function clearUsedContentNotes(db: Database, keys: readonly string[
   await db.run(sql`
     delete from content_notes
     where key in (select value from json_each(${JSON.stringify(keys)}))
-      and exists (select 1 from articles where articles.content_key = content_notes.key)
+      and ${usedKey(sql`content_notes.key`)}
   `);
 }
 
 /**
- * before より前の書き留めを、古い順に読む。used は、その名前が記事の行に入っているか。
+ * before より前の書き留めを、古い順に読む。used は、その名前が行（記事の行か PDF の行）に入っているか。
  *
  * 入っていない名前は、あとから入ることもない（名前は置くたびに乱数で決め、行に入れるのは
  * それを書き留めた実行だけ。その実行は、before より前に終わっている）
@@ -75,8 +84,7 @@ export async function readOldContentNotes(
   input: { before: Date; limit: number },
 ): Promise<{ key: string; used: boolean }[]> {
   const rows = await db.all<{ key: string; used: number }>(sql`
-    select key,
-      exists (select 1 from articles where articles.content_key = content_notes.key) as used
+    select key, ${usedKey(sql`content_notes.key`)} as used
     from content_notes
     where created_at < ${input.before.getTime()}
     order by created_at
@@ -91,7 +99,7 @@ export async function deleteContentNotes(db: Database, keys: readonly string[]):
   await db.run(sql`
     delete from content_sizes
     where key in (select value from json_each(${JSON.stringify(keys)}))
-      and not exists (select 1 from articles where articles.content_key = content_sizes.key)
+      and not ${usedKey(sql`content_sizes.key`)}
   `);
   await db.run(sql`
     delete from content_notes

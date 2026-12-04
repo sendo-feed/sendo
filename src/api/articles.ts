@@ -1,4 +1,5 @@
 import { createRoute, OpenAPIHono, z } from "@hono/zod-openapi";
+import { getArticlePdfKey } from "../db/article-pdfs";
 import { isActiveTag, listArticleTagsFor } from "../db/article-tags";
 import { isDiscordArticle } from "../db/articles";
 import { dbNow } from "../db/clock";
@@ -117,6 +118,7 @@ const contentRoute = createRoute({
     "記事の本文（HTML）を返す。出どころは 2 つあり、source で選ぶ。",
     "- feed（既定）：フィードに入っていた本文。記事の hasContent が true のときだけ、取りにいく。",
     "- page：全文。記事のページから抜いた本文で、まだ抜いていなければ、このリクエストの中でページを取りにいって抜く（数秒かかることがある）。抜けなかったら 404（page_content_unavailable）で、1 日たつまで取りにいき直さない。Discord の投稿では、ページを取りにいかず、フィードの本文（投稿のテキストと埋め込み）を全文として返す。本文がなければ 404（page_content_unavailable）。",
+    "記事の URL が PDF で、Sendo が PDF を保管した記事では、page の応答に hasPdf（true）が付く。PDF は GET /api/v1/articles/{id}/pdf で取る。PDF から文字が抜けていなければ、404 にせず、html を空の文字列にして返す。",
     "HTML は Sendo がサニタイズしてある（決めたタグと属性だけ。スクリプトやスタイルはない）。それでも外部から来たデータなので、クライアントの側でも、信頼できない HTML として扱う。",
     "本文の中の画像は、中継を通る URL（/api/v1/images?…。オリジンは付けない）に書き換えてある。リンクは絶対の URL。",
     "引用（blockquote）の data-x-post 属性は、X の投稿の引用の印で、値は投稿の ID（数字だけの文字列）。Sendo が、引用の中の投稿のリンクから付けたもので、そのリンクと同じ投稿を指す。",
@@ -149,6 +151,10 @@ const contentRoute = createRoute({
                 description:
                   "求めた本文の種類（クエリの source と同じ）。feed はフィードに入っていた本文、page は全文（記事のページから抜いた本文。Discord の投稿では、フィードの本文）",
               }),
+              hasPdf: z.literal(true).optional().openapi({
+                description:
+                  "記事の URL が PDF で、Sendo が PDF を保管してある（source が page のときだけ付く。PDF のない記事では付かない）。PDF は GET /api/v1/articles/{id}/pdf で取る",
+              }),
             })
             .openapi("ArticleContent"),
         },
@@ -161,6 +167,55 @@ const contentRoute = createRoute({
     },
   },
 });
+
+const pdfRoute = createRoute({
+  method: "get",
+  path: "/articles/{id}/pdf",
+  summary: "記事の URL の PDF",
+  description: [
+    "記事の URL を取りにいって PDF が返った記事の、Sendo が保管した PDF を返す。全文（GET /api/v1/articles/{id}/content?source=page）の応答に hasPdf が付いた記事だけ、取りにいく。",
+    "保管したバイト列をそのまま、いつも全体で返す（Range 要求は受けない）。中身はあとから変わらない。",
+    "PDF は外部から来た信頼できないデータ。ブラウザーの PDF ビューアーで開かせず、クライアントの側で描く。",
+  ].join("\n"),
+  request: {
+    params: z.object({
+      id: z
+        .string()
+        .min(1)
+        .max(64)
+        .openapi({ param: { name: "id", in: "path" } }),
+    }),
+  },
+  responses: {
+    200: {
+      description: "PDF",
+      content: { "application/pdf": { schema: z.string().openapi({ format: "binary" }) } },
+    },
+    404: error("記事がない（not_found）か、その記事に保管した PDF がない（no_pdf）"),
+  },
+});
+
+/** PDF の応答をキャッシュしてよい期間（秒）。中身は変わらないので長めにし、本人の端末にだけ置かせる（決定の 29） */
+const PDF_MAX_AGE_SECONDS = 365 * 24 * 60 * 60;
+
+/**
+ * PDF の応答に付けるヘッダー（docs/decisions/content.md の 29）。PDF は相手が作った信頼できないデータなので、
+ * 同じオリジンで直接開かれても、スクリプトを動かさず、埋め込ませず、保存させる
+ */
+const PDF_HEADERS = {
+  "content-type": "application/pdf",
+  "x-content-type-options": "nosniff",
+  "content-security-policy": "default-src 'none'; sandbox",
+  "cross-origin-resource-policy": "same-origin",
+  "referrer-policy": "no-referrer",
+  "cache-control": `private, max-age=${PDF_MAX_AGE_SECONDS}, immutable`,
+  "accept-ranges": "none",
+};
+
+/** 保存するときの名前（記事の ID。元の名前は使わない）。名前に使えない文字は _ にする */
+function pdfFileName(articleId: string): string {
+  return `${articleId.replace(/[^A-Za-z0-9_-]/g, "_")}.pdf`;
+}
 
 const updateRoute = createRoute({
   method: "patch",
@@ -310,10 +365,12 @@ export function articlesApi(platform: Platform) {
       const pageUnavailable = () =>
         c.json(errorBody("page_content_unavailable", "could not extract the article page"), 404);
       let stored: string | null;
+      let hasPdf = false;
       if (source === "page" && !(await isDiscordArticle(db, id))) {
         const result = await loadPageContent(platform, platform.pageContent, id);
         if (result.status !== "ok") return pageUnavailable();
         stored = result.html;
+        hasPdf = result.pdf;
       } else {
         // フィードの本文。Discord の投稿では、全文（source=page）としても返す。ページを取りにいかず、
         // 抜けなかった記録も付けない。置き場を読むのに失敗したら、そのまま 5xx にする
@@ -332,7 +389,23 @@ export function articlesApi(platform: Platform) {
       const html = await sanitizeHtmlWithImages(stored, "about:blank", (url) =>
         images.toRelayUrl(url),
       );
-      return c.json({ html, source }, 200);
+      return c.json({ html, source, ...(hasPdf && { hasPdf: true as const }) }, 200);
+    })
+    .openapi(pdfRoute, async (c) => {
+      const { id } = c.req.valid("param");
+      // 読めるのは、全文と同じく、その記事が受信箱にある人だけ（決定の 29）
+      const article = await getInboxArticle(db, { userId: c.get("user").id, articleId: id });
+      if (!article) return c.json(errorBody("not_found", "article does not exist"), 404);
+      const key = await getArticlePdfKey(db, article.id);
+      // 置き場を読むのに失敗したら、そのまま 5xx にする
+      const bytes = key === undefined ? null : await platform.content.getBytes(key);
+      if (bytes === null) return c.json(errorBody("no_pdf", "article has no pdf"), 404);
+      // c.body で返す（認証のミドルウェアが延ばしたセッションのクッキーも、一緒に返るように）
+      return c.body(bytes, 200, {
+        ...PDF_HEADERS,
+        "content-length": String(bytes.byteLength),
+        "content-disposition": `attachment; filename="${pdfFileName(article.id)}"`,
+      });
     })
     .openapi(updateRoute, async (c) => {
       const { id } = c.req.valid("param");

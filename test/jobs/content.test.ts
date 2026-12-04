@@ -37,6 +37,7 @@ function countingStore(store: ObjectStore) {
       await store.put(key, text);
     },
     get: (key) => store.get(key),
+    getBytes: (key) => store.getBytes(key),
     async delete(keys) {
       deletes.push(...keys);
       await store.delete(keys);

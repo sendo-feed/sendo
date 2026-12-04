@@ -8,6 +8,7 @@
  * ページを取りにいくときは、同じホストへは 1 本ずつにし（決定の 17）、robots.txt を守る（決定の 18）。
  * どちらの状態も、プロセスのメモリに持つ（Sendo は 1 つのプロセスで動く）。
  */
+import { getArticlePdfKey } from "../db/article-pdfs";
 import { getArticlePageUrl } from "../db/articles";
 import { MAX_CONTENT_BYTES } from "../db/content";
 import {
@@ -29,6 +30,7 @@ import {
 } from "../lib/sanitize-html";
 import type { ExtractedPage, PageContentExtractor, Platform } from "../platform";
 import { FIXED_VALUES } from "../platform/config-values";
+import { pdfFetchLimits, storeArticlePdf } from "./article-pdf";
 import { FetchPageError, type fetchPage } from "./fetch-page";
 import { type GatePriority, GateTicket } from "./host-gate";
 import { resolveImgurPosts } from "./imgur-posts";
@@ -38,13 +40,22 @@ import { hostGate, politeFetchPage, robots } from "./polite-fetch";
 import { youtubeVideoId, youtubeWatchUrl } from "./youtube";
 import { resolveYoutubeThumbnails } from "./youtube-oembed";
 
-/** 返す本文。html は保存したもの（サニタイズ済み）。返す前に、もう一度サニタイズする */
-export type PageContentResult = { status: "ok"; html: string } | { status: "unavailable" };
+/**
+ * 返す本文。html は保存したもの（サニタイズ済み）。返す前に、もう一度サニタイズする。pdf は、記事の URL の PDF を
+ * 保管してあるか（docs/decisions/content.md の 30）。PDF を保管した記事は、文字が抜けていなくても ok で、html を
+ * 空にして返す
+ */
+export type PageContentResult =
+  | { status: "ok"; html: string; pdf: boolean }
+  | { status: "unavailable" };
 
 type PageContentPlatform = Pick<
   Platform,
-  "db" | "fetch" | "now" | "configValues" | "jobs" | "translator"
+  "db" | "content" | "fetch" | "now" | "configValues" | "jobs" | "translator"
 >;
+
+/** ページを取りにいって抜いた結果。html は抜けなければ null。pdf は、記事の URL の PDF を保管してあるか */
+type ExtractOutcome = { html: string | null; pdf: boolean };
 
 /**
  * 同じ記事を、同じプロセスで同時に抜かないようにする（抜く仕事と、開いたときの抜き取りが重なった
@@ -67,7 +78,13 @@ export async function loadPageContent(
   articleId: string,
 ): Promise<PageContentResult> {
   const row = await getPageContent(platform.db, articleId);
-  if (row?.status === "extracted" && row.html !== null) return { status: "ok", html: row.html };
+  const pdf = (await getArticlePdfKey(platform.db, articleId)) !== undefined;
+  if (row?.status === "extracted" && row.html !== null) {
+    return { status: "ok", html: row.html, pdf };
+  }
+  // PDF を保管した記事は、取りにいき直さない（決定の 14）。文字が抜けていなければ、空の本文で PDF があることを伝える
+  // （決定の 30）
+  if (row !== undefined && pdf) return { status: "ok", html: "", pdf };
   if (
     row?.status === "failed" &&
     platform.now().getTime() - row.attemptedAt.getTime() < PAGE_CONTENT_RETRY_MS
@@ -123,15 +140,21 @@ async function extractAndRecord(
   article: { id: string; url: string },
   ticket: GateTicket,
 ): Promise<PageContentResult> {
-  if (!(await canStoreArticles(platform))) return { status: "unavailable" };
-  const html = await extract(platform, extractor, article, ticket);
+  // PDF を保管したあとで落ちて、結果の行がない記事は、取りにいき直さない（決定の 14）
+  const storedPdf = (await getArticlePdfKey(platform.db, article.id)) !== undefined;
+  if (!storedPdf && !(await canStoreArticles(platform))) return { status: "unavailable" };
+  const { html, pdf }: ExtractOutcome = storedPdf
+    ? { html: null, pdf: true }
+    : await extract(platform, extractor, article, ticket);
   if (html === null) {
+    // PDF の文字を抜くのは、まだしない。PDF を保管した記事も、文字は抜けなかったと記録する
     await recordFailedPageContent(platform.db, { articleId: article.id, now: platform.now() });
     // ページの判定を待たずに、訳すかどうかを決める（docs/decisions/jobs.md の 13）
     await enqueueDecideTranslations(platform, [article.id]);
     // 抜けなかったと記録したら、フィードの本文で解析する（docs/decisions/article-analysis.md の 1）
     await enqueueArticleAnalyses(platform, [article.id]);
-    return { status: "unavailable" };
+    // PDF を保管した記事は、文字が抜けなくても、空の本文で PDF があることを伝える（決定の 30）
+    return pdf ? { status: "ok", html: "", pdf } : { status: "unavailable" };
   }
   // 抜く仕事と開いたときの抜き取りが重なったら、先に書いたほうが残る。残ったほうを返す
   const stored = await recordExtractedPageContent(platform.db, {
@@ -147,30 +170,33 @@ async function extractAndRecord(
   // 抜いた本文の行を入れた文の中で、索引の待ちに入っている。索引の仕事を積む
   // （docs/decisions/article-search.md の 3）。積めなければ定期実行が拾う
   await enqueueArticleSearch(platform);
-  return { status: "ok", html: stored };
+  return { status: "ok", html: stored, pdf };
 }
 
 /**
- * ページを取りにいって本文を抜き、サニタイズする。抜けなければ null（理由はログにだけ出す）。記事の URL が
- * YouTube の動画なら、取りにいかずに印だけの全文を返す
+ * ページを取りにいって本文を抜き、サニタイズする。抜けなければ html は null（理由はログにだけ出す）。記事の URL が
+ * YouTube の動画なら、取りにいかずに印だけの全文を返す。PDF が返ったら、保管する（決定の 27、28）
  */
 async function extract(
-  platform: Pick<Platform, "fetch" | "now">,
+  platform: Pick<Platform, "db" | "content" | "fetch" | "now" | "configValues">,
   extractor: PageContentExtractor,
   article: { id: string; url: string },
   ticket: GateTicket,
-): Promise<string | null> {
+): Promise<ExtractOutcome> {
+  const failed: ExtractOutcome = { html: null, pdf: false };
   // 記事の URL が YouTube の動画なら、YouTube のページを取りにいかず、印のリンク 1 つだけの全文にする（決定の 24）。
   // 印には、oEmbed の画像を足す（決定の 25。下限は確かめない）
   const videoId = youtubeVideoId(article.url);
   if (videoId !== null) {
     const watch = youtubeWatchUrl(videoId);
-    return (await addYoutubeThumbnails(platform, youtubeMarkerHtml(videoId), watch, ticket)).html;
+    const marker = await addYoutubeThumbnails(platform, youtubeMarkerHtml(videoId), watch, ticket);
+    return { html: marker.html, pdf: false };
   }
   const detail = { articleId: article.id };
   let page: Awaited<ReturnType<typeof fetchPage>>;
   try {
-    page = await politeFetchPage(platform, article.url, ticket);
+    // 記事の URL が PDF なら、大きさと時間の上限を PDF のものにして取る（決定の 27）
+    page = await politeFetchPage(platform, article.url, ticket, { pdf: pdfFetchLimits(platform) });
   } catch (error) {
     if (error instanceof FetchPageError) {
       console.warn("could not fetch the article page", {
@@ -178,9 +204,19 @@ async function extract(
         code: error.code,
         ...error.detail,
       });
-      return null;
+      return failed;
     }
     throw error;
+  }
+
+  if (page.pdf) {
+    // 先頭のバイトを確かめてから置く。置けなければ、抜けなかったものとして記録する（決定の 27、28）
+    const stored = await storeArticlePdf(platform, { articleId: article.id, bytes: page.bytes });
+    if (stored.status !== "stored") {
+      console.warn("could not store the article pdf", { ...detail, reason: stored.status });
+      return failed;
+    }
+    return { html: null, pdf: true };
   }
 
   let extracted: Awaited<ReturnType<PageContentExtractor["extract"]>>;
@@ -192,9 +228,15 @@ async function extract(
     });
   } catch (error) {
     console.error("could not extract the article page", { ...detail, error });
-    return null;
+    return failed;
   }
-  return finishExtractedContent(platform, extractor, { page, extracted, ticket, detail });
+  const html = await finishExtractedContent(platform, extractor, {
+    page,
+    extracted,
+    ticket,
+    detail,
+  });
+  return { html, pdf: false };
 }
 
 /**

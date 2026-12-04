@@ -34,6 +34,7 @@ const DEFAULTS = {
   cleanUpUtcHour: 18,
   opmlImportPerJobCount: 10,
   feedContentPerJobCount: 30,
+  pdfMaxMib: 20,
   storageEvictionPerJobCount: 100,
   storageMeasurementPerJobCount: 30,
   cleanUpRowsPerStatementCount: 500,
