@@ -60,7 +60,7 @@ function unusedExtractor() {
   return { extractor, calls };
 }
 
-type Respond = () => Response;
+type Respond = () => Response | Promise<Response>;
 
 async function setUp(
   options: {
@@ -314,6 +314,41 @@ describe("記事の URL が PDF のとき、保管して配る", () => {
     await t.runExtractJobs();
     expect(t.pdfFetches()).toHaveLength(3);
   });
+
+  it.each([
+    ["HTML", "text/html", 1, false],
+    ["PDF", "application/pdf", 2, true],
+  ])(
+    "開いたときの抜き取りが取りにいっている間に抜く仕事が動くと、その結果を待ってから決める（%s）",
+    async (_, type, fetches, stored) => {
+      vi.spyOn(console, "warn").mockImplementation(() => {});
+      let release: () => void = () => {};
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const t = await setUp();
+      let first = true;
+      t.setRespond(async () => {
+        if (first) {
+          first = false;
+          await gate;
+        }
+        return new Response(type === "text/html" ? "<html></html>" : t.bytes, {
+          headers: { "content-type": type },
+        });
+      });
+      const opening = requestApp(t.platform, t.contentPath, { token: t.user.token });
+      await vi.waitFor(() => expect(t.pdfFetches()).toHaveLength(1));
+      // 開いたときの取得が終わる前に、取り込んだときの抜く仕事が動き始める
+      const job = extractJob(t);
+      release();
+      expect((await opening).status).toBe(404);
+      await job;
+      // HTML なら、仕事は開いたときの結果（抜けなかった記録）を使い、取りにいかない。PDF なら、仕事が取りにいって保管する
+      expect(t.pdfFetches()).toHaveLength(fetches);
+      expect((await getArticlePdfKey(t.platform.db, t.article.id)) !== undefined).toBe(stored);
+    },
+  );
 
   it("application/x-pdf も PDF として保管する", async () => {
     const bytes = pdfBytes();

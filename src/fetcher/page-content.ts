@@ -1,6 +1,7 @@
 /**
  * 記事のページの本文（docs/decisions/content.md の 10〜18）。取り込んだときに抜く仕事（extract-page）が
- * 抜き、読者が開いたときにまだ抜いていなければ、そのリクエストの中で抜く。
+ * 抜き、読者が開いたときにまだ抜いていなければ、そのリクエストの中で抜く（PDF は、そのリクエストでは取らず抜かず、
+ * 抜く仕事を積む。決定の 14）。
  * サニタイズした本文は、DB の行に入れる（置き場には置かない）。結果は全員で共有する。
  *
  * 抜く処理は緩衝層（platform.pageContent。Rust）が持つ。
@@ -71,8 +72,9 @@ type ExtractMode = "request" | "job";
 /**
  * 同じ記事を、同じプロセスで同時に抜かないようにする（抜く仕事と、開いたときの抜き取りが重なった
  * とき、取りにいくのを 1 回にする）。別のプロセスとの重なりは、DB に書く文の中で確かめる
- * （db/page-contents.ts）。鍵は、誰が抜くかと記事の ID。開いたときの抜き取りは、抜く仕事の取得に相乗りしてよい
- * （PDF を取るのは仕事の側）。抜く仕事は、開いたときの抜き取りに相乗りしない（そちらは PDF を保管しない）
+ * （db/page-contents.ts）。鍵は、誰が抜くかと記事の ID。開いたときの抜き取りは、抜く仕事の取得に相乗りする
+ * （PDF を取るのは仕事の側）。抜く仕事は、開いたときの抜き取りが終わるのを待ってから、行を見て決める（そちらは PDF を
+ * 保管しないので、PDF と分かってやめていれば、仕事が取りにいく）
  */
 const inflight = new Map<string, { task: Promise<PageContentResult>; ticket: GateTicket }>();
 
@@ -139,6 +141,9 @@ export async function extractPageContentOnce(
   articleId: string,
   options: { interactive?: boolean } = {},
 ): Promise<void> {
+  // 開いたときの抜き取りが取りにいっていれば、その結果を待ってから決める（同じページを続けて取りにいかないため）。PDF と
+  // 分かってやめていれば、行がないので、仕事が取りにいく
+  await inflight.get(inflightKey("request", articleId))?.task.catch(() => {});
   const row = await getPageContent(platform.db, articleId);
   if (row?.status === "extracted") return;
   if (row !== undefined) {
@@ -226,7 +231,8 @@ async function extractAndRecord(
 
 /**
  * ページを取りにいって本文を抜き、サニタイズする。抜けなければ html は null（理由はログにだけ出す）。記事の URL が
- * YouTube の動画なら、取りにいかずに印だけの全文を返す。PDF が返ったら、保管する（決定の 27、28）
+ * YouTube の動画なら、取りにいかずに印だけの全文を返す。PDF が返ったら、抜く仕事は保管し（決定の 27、28）、開いたときの
+ * 抜き取りは読まずにやめる（pdfDetected。決定の 14）
  */
 async function extract(
   platform: Pick<Platform, "db" | "content" | "fetch" | "now" | "configValues">,
