@@ -7,7 +7,8 @@ import { toHttpUrl } from "./parse-feed";
 import { MAX_IMAGE_URL_LENGTH } from "./thumbnail";
 
 /*
- * フィードのアイコンを探す（docs/decisions/images.md の 8）。
+ * フィードのアイコンを探す（docs/decisions/images.md の 8）。取得のジョブ（jobs/fetch-feed.ts）が、30 日に 1 回
+ * （ICON_CHECK_INTERVAL_MS）探す。
  */
 
 /** サイトのページのうち、<link> を探す範囲（<head> は先頭にある） */

@@ -1,3 +1,9 @@
+/**
+ * キューと定期実行で動く処理。仕事は SQLite の表（job_queue）に積み、同じプロセスで動かす
+ * （src/platform/node/job-queue.ts、docs/decisions/jobs.md）。仕事は 1 つずつ積み、1 つずつ受け取る形で書く。
+ * 1 つの仕事が扱う量には上限を置き、残りは次の仕事か定期実行に回す（docs/decisions/jobs.md の 4）。
+ * 定期実行の中身は schedule.ts の runScheduled。
+ */
 import { extractPageContentOnce } from "../fetcher/page-content";
 import type { Platform } from "../platform";
 import { analyzeArticles, runAnalysisBackfill } from "./article-analyses";

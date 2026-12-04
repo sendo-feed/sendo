@@ -4,7 +4,7 @@ import { FIXED_VALUES } from "../platform/config-values";
 /*
  * ベルの言葉（docs/decisions/notifications.md の 6、7）。受けた文字列を NFKC にしてから空白で区切り、
  * 区切った言葉がすべて記事にあれば当てる（AND）。比べるときは、言葉と記事の文字を NFKC にして
- * 小文字にし、ASCII の英数字の端だけ、前後に英数字が続かないかを見る。
+ * 小文字にし、ASCII の英数字の端だけ、前後に英数字が続かないかを見る。REST API と MCP で同じものを使う。
  */
 
 /** 1 つのベルの言葉の数の上限 */

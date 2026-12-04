@@ -1,7 +1,7 @@
 /**
  * 重い読み取り（docs/decisions/container.md の 5）。主のスレッドとは別のスレッド（worker）を 1 本持ち、
  * そのスレッドが開いた接続で文を流す。libsql は文を同期で動かすので、主のスレッドで流すと、その間は
- * イベントループが止まる。
+ * イベントループが止まる。この接続は書けない。書く接続は主のスレッドの 1 本（database.ts）だけ。
  */
 import { createRequire } from "node:module";
 import { Worker } from "node:worker_threads";

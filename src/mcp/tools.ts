@@ -73,7 +73,7 @@ import { listTagCandidates } from "../tags/candidates";
 import { MCP_ICON_PATH, MCP_ICON_SIZE, MCP_ICON_TYPE } from "./icon";
 
 /*
- * MCP のツール（docs/decisions/mcp.md の 6、8〜12）。
+ * MCP のツール（docs/decisions/mcp.md の 6、8〜12）。状態を変える処理は db/ と feeds/ に任せる。
  *
  * read だけのトークンで書き込みのツールを呼ばれたら、SDK が 403 insufficient_scope を
  * 返す（scopeChallenge）。

@@ -1,3 +1,8 @@
+/**
+ * 人ごとのデータの変更番号（docs/decisions/sync.md）。人ごとのデータの行を作る ／ 変えるときは、nextSeq で
+ * 変更番号を振る。行を物理的に消すと、表に付けたトリガーが削除と同じ文の中で下限を記録する（受信箱では、同期で
+ * 伝える「消した記録」も残す）。コードで記録しない。フォルダと購読は消さずに消した印（deleted_at）を付ける
+ */
 import { getTableName, type SQL, sql } from "drizzle-orm";
 import {
   type articleTags,

@@ -1,5 +1,6 @@
 /**
  * 設定できる数の値の一覧（docs/decisions/container.md の 11、12、docs/decisions/config-values.md）。
+ * 決定に書いた固定の値（FIXED_VALUES）もここに置く。決定に数を書いた値を実装するときは、この一覧に載せる。
  *
  * 環境変数で変えられる値の、名前、環境変数の名前、既定、範囲、単位、もとの決定、既定の理由、変えるときを
  * ここに集める。使う値は resolve-config-values.ts が起動したときに 1 回だけ求め、`Platform` の
@@ -10,6 +11,9 @@
  * 確かめるため、このファイルは次を守る（container.md の 12）
  * - ほかのモジュールを読み込まない（`import type` も使わない）
  * - 型を消すだけで JavaScript になる書き方だけにする（tsconfig.config-values.json の erasableSyntaxOnly）
+ *
+ * 環境変数にする値を足すか変えたら、`pnpm config:docs` で `.env.example` の数の値の節とセルフホストの手引きの
+ * 表を作り直し、一緒にコミットする（CI で、依存を入れる前に食い違いを検査している）。
  */
 
 /** 値の単位。名前の最後の単位（_MINUTES など）と合わせる */

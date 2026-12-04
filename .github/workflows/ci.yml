@@ -61,6 +61,12 @@ jobs:
       - name: Check decision references
         run: node scripts/check-decision-refs.mjs
 
+      # AGENTS.md の全体と「ディレクトリ」の節の 1 項目が上限以下か、地図のパスが実在するか。
+      # Markdown だけの PR では動かさない（docs/decisions/container.md の 12）。main への push では動く
+      - name: Check AGENTS.md
+        if: steps.changes.outputs.docs_only != 'true'
+        run: node scripts/check-agents.mjs
+
       # .env.example の数の値の節と、セルフホストの手引きの表が、設定できる値の一覧と合っているか。
       # 一覧のファイルがほかのモジュールを読み込んだら、この PR で落ちるよう、依存を入れる前に
       # Node だけで動かす（docs/decisions/container.md の 12）

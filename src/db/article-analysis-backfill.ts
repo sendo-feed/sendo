@@ -1,3 +1,8 @@
+/**
+ * 記事の解析の遡及と拾い直し（docs/decisions/article-analysis.md）。遡及の位置は 1 行で持つ。先頭に戻すたびに
+ * 番号（epoch）を増やし、位置を書く文の中で、読んだときのままであることを確かめる。遡及の仕事は、ジョブの表の枠
+ * （job_queue.slot）で同時に 1 本だけ動く
+ */
 import { type SQL, sql } from "drizzle-orm";
 import { FIXED_VALUES } from "../platform/config-values";
 import { type Database, getRow } from ".";

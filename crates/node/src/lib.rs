@@ -1,5 +1,8 @@
 //! sendo の Rust の処理を、napi-rs で Node から呼ぶための結び（docs/decisions/tech-stack.md の 5）。
 //!
+//! 処理の本体の crate（`extract/` など。`#![forbid(unsafe_code)]`）と、この結びの crate を分ける。
+//! どの crate も外への取得と DB には触らず、TypeScript の側からバイト列を受け取って結果を返す。
+//!
 //! 読み込むのは src/platform/node/ だけ。重い処理は napi の非同期の仕事（AsyncTask）として、
 //! libuv のスレッドプールで動かし、イベントループを止めない。panic はエラーにして JS に返し、
 //! プロセスを落とさない。

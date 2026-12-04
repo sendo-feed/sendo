@@ -10,6 +10,9 @@ import { ErrorSchema, errorBody } from "./schemas";
 /*
  * 画像の中継（docs/decisions/images.md）。sendo-reader は CSP で画像を同じオリジンに限っているので、
  * 記事のサムネイルやフィードのアイコンを、sendo が配信元から取って返す。
+ *
+ * API が返す画像の URL（記事の thumbnailUrl、フィードの iconUrl）は、もとの URL のまま返さない。
+ * db/secrets.ts の imageSigner で、この中継を通る URL にして返す（docs/decisions/images.md の 9）
  */
 
 /** 画像の応答をキャッシュしてよい期間（秒）。URL が同じなら、中身も同じとみなす */

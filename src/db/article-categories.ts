@@ -1,3 +1,7 @@
+/**
+ * 記事のフィードのカテゴリ（docs/decisions/article-analysis.md の 8）。取得の仕事が、記事を入れたあと、ページを抜く
+ * 仕事と解析の仕事を積む前に入れる。整え方はフィードの解析（fetcher/parse-feed.ts）の cleanCategories
+ */
 import { sql } from "drizzle-orm";
 import type { Database } from ".";
 

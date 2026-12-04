@@ -1,3 +1,13 @@
+/**
+ * Claude API で記事を訳す（docs/decisions/translation.md）。Claude API を呼ぶのはこのファイルだけ。公式の SDK
+ * （@anthropic-ai/sdk）に、緩衝層の fetch と、設定（platform/config.ts の readTranslationConfig）のキー
+ * （docs/decisions/translation.md の 15）を渡す。送り先・ログ・テレメトリ・webhook の鍵も明示して、SDK に環境変数を
+ * 読ませない（ANTHROPIC_CUSTOM_HEADERS だけは SDK の設定で止められないので、コンテナに入れない）。記事の中身は
+ * 訳すデータとして JSON で渡し、指示として扱わせない（docs/decisions/translation.md の 11）。
+ *
+ * 訳文の行は db/translations.ts、仕事（決める、その場で訳す、止まったものを戻す、バッチで送り結果を書く）は
+ * jobs/translations.ts
+ */
 import Anthropic from "@anthropic-ai/sdk";
 import { z } from "zod";
 import {

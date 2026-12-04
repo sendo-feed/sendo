@@ -1,3 +1,7 @@
+/**
+ * 受信箱の消した記録の回収（docs/decisions/retention.md、docs/decisions/sync.md）。古い記事そのものの片付けは
+ * storage.ts
+ */
 import { eq, sql } from "drizzle-orm";
 import { FIXED_VALUES } from "../platform/config-values";
 import type { Database } from ".";

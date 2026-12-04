@@ -13,6 +13,10 @@
  *
  * 取り出した仕事を 1 回動かすごとに、実行の記録を 1 行残す（docs/decisions/system-status.md の 1）。
  * 記録は、仕事の行を消すかやり直しに回す前に入れる。記録に失敗しても、仕事の結果は変えない
+ *
+ * 仕事を積んだ・取り出した・終えたことは onChange で知らせる（管理者だけの WebSocket。
+ * docs/decisions/system-status.md の 15）。revision() で、今の状態の API がジョブの表の数を 1 秒だけ
+ * 使い回してよいかを決める
  */
 import {
   and,

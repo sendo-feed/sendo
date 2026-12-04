@@ -6,6 +6,10 @@ import { type Feed, type FeedErrorCode, feeds, type NewFeed, subscriptions } fro
 
 /*
  * フィードは全員で共有する。誰がどのフォルダで購読しているかは subscriptions.ts。
+ *
+ * 記事の一覧のページから作るフィードは、行の page_key（一覧のページの URL を正規化した鍵。全員で共有）で見分ける
+ * （docs/decisions/page-feed-discovery.md の 1）。サイトマップの方式のフィードは、page_key と整えた区切り
+ * （sitemap_prefixes）の組で見分ける（docs/decisions/page-feed-sitemaps.md）。
  */
 
 /** ふつうのフィード（Discord のフィードと、記事の一覧のページから作るフィードを除く）を URL で引く */

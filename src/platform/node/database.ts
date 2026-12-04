@@ -1,5 +1,8 @@
 /**
  * DB（docs/decisions/container.md の 5）。SQLite のファイルを libsql で開く。
+ *
+ * 主の接続は、決まった数の文ごとにイベントループに戻る（STATEMENTS_PER_YIELD）。文を続けて流す処理の中で、
+ * 自分で戻らなくてよい。
  */
 import { setImmediate } from "node:timers";
 import { type Client, createClient } from "@libsql/client";
