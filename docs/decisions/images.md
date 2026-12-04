@@ -1,7 +1,7 @@
 # 画像の中継とサムネイル
 
 - 状態：提案中
-- 関連：[差分同期](sync.md)、[記事の本文](content.md)（23、26、33、35）、[記事の一覧のページからのフィード](page-feeds.md)（10）、[ユーザーと認証](accounts.md)、[古い記事の片付け](retention.md)、[テックスタック](tech-stack.md)、sendo-reader の[ローカルファースト](https://github.com/sendo-feed/sendo-reader/blob/main/docs/decisions/local-first.md)（ページの守り）、[攻撃者の想定](security.md)
+- 関連：[差分同期](sync.md)、[記事の本文](content.md)（23、26、33、35）、[記事の一覧のページからのフィード](page-feeds.md)（10）、[ユーザーと認証](accounts.md)、[古い記事の片付け](retention.md)、[テックスタック](tech-stack.md)、sendo-reader の[ローカルファースト](https://github.com/sendo-feed/sendo-reader/blob/main/docs/decisions/local-first.md)（ページの守り）、[攻撃者の想定](security.md)、[外への取得の共通の守り](fetch.md)
 
 sendo-reader の CSP は、画像を同じオリジンと `data:` に限る（`img-src 'self' data:`）。Sendo はサムネイル、フィードのアイコン、記事の本文に含まれる画像を中継し、sendo-reader が同じオリジンから表示できるようにする。
 
@@ -20,7 +20,7 @@ sendo-reader の CSP は、画像を同じオリジンと `data:` に限る（`i
 3. **中継先は、フィードの取得と同じ決まりで制限する。**
    - http ／ https だけ。取得の前に `toFetchableUrl` を通す（内部の宛先、URL の中の認証情報、標準でないポートを拒む）
    - リダイレクトは自分でたどり（5 回まで）、行き先ごとに同じ確認をかける
-   - 時間切れは、本文を読み終えるまでで 15 秒。大きさは 10MB まで（`Content-Length` が超えていれば読まずにやめ、なくても読んだ量でやめる）
+   - 期限と大きさは[外への取得の共通の守り](fetch.md)の 2 の表の「画像」（大きさは、`Content-Length` が超えていれば読まずにやめ、なくても読んだ量でやめる）。ホストごとの時間の予算を使い切ったホストへは取りにいかず、取れないときと同じ 502 を返す（同じく 3、4）
 4. **配信元には、読者のことを渡さない。** リクエストは sendo が新しく組み立て、ブラウザから来たヘッダーを写さない。
    - 送るのは `User-Agent`（Sendo のもの）と `Accept`（画像）だけ
    - クッキー、`Authorization`、`Referer`、ブラウザの `User-Agent` と `Accept-Language`、`X-Forwarded-For` などの IP の載るヘッダーは送らない
@@ -49,6 +49,7 @@ sendo-reader の CSP は、画像を同じオリジンと `data:` に限る（`i
 8. **フィードにアイコンの URL を持たせる。** フィードの取得のジョブのついでに、30 日に 1 回探す。
    - 探す順：フィード自身のアイコン（JSON Feed の `icon` ／ `favicon`、Atom の `icon`）、サイトのページの `<link rel="icon">` ／ `apple-touch-icon`、サイトの `/favicon.ico`
    - 候補は実際に取得し、5 の決まりで画像と確かめられたものだけを保存する。見つからなければ null
+   - 候補の画像とサイトのページの期限と大きさは、[外への取得の共通の守り](fetch.md)の 2 の表の「アイコン」と「アイコンのページ」。ホストごとの時間の予算を使い切ったホストの候補は、取れなかったものとして扱う（同じく 4）
    - RSS の `<image>` と Atom の `logo` は使わない（横長のロゴが多い）
    - 探すのに失敗しても、フィードの取得は失敗にしない
    - アイコンが変わったら、名前やサイトの URL が変わったときと同じように、トリガーで購読の変更番号を進める
