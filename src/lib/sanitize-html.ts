@@ -14,8 +14,11 @@ import { isTrackingImage } from "./tracking-image";
  * 結果は変わらない。
  */
 
-/** 全文の印に画像を足すために、記事 1 件で oEmbed を取る動画の数（docs/decisions/content.md の 25） */
-const YOUTUBE_VIDEOS_PER_ARTICLE = FIXED_VALUES.youtubeVideosPerArticleCount.value;
+/**
+ * 全文の印に画像を足すために、記事 1 件で取りにいく YouTube の動画と Speaker Deck のスライドの合計
+ * （docs/decisions/content.md の 25、34）
+ */
+const EMBED_IMAGES_PER_ARTICLE = FIXED_VALUES.youtubeVideosPerArticleCount.value;
 
 /** 中身を持たない要素 */
 const VOID_ELEMENTS = new Set(["br", "hr", "img"]);
@@ -160,31 +163,43 @@ type SanitizeOptions = {
    * 1 枚足す。リンクの中にサニタイズのあとに残る画像がすでにあれば、足さない（docs/decisions/content.md の 25）
    */
   youtubeThumbnails?: ReadonlyMap<string, string>;
+  /**
+   * Speaker Deck のスライドの表紙の画像（スライドの ID → 画像の URL）。印のリンクの中の先頭に、この画像を 1 枚足す。
+   * 足し方は YouTube と同じ（docs/decisions/content.md の 34）
+   */
+  speakerdeckCovers?: ReadonlyMap<string, string>;
 };
+
+/** 画像を足す対象の、埋め込みの印（docs/decisions/content.md の 25、34） */
+export type EmbedMarker = { service: "youtube" | "speakerdeck"; id: string };
 
 function sanitizeToParts(
   html: string,
   baseUrl: string,
   options: SanitizeOptions = {},
-): { parts: Part[]; imgurPosts: string[]; youtubeVideos: string[] } {
+): { parts: Part[]; imgurPosts: string[]; embeds: EmbedMarker[] } {
   const parts: Part[] = [];
   /** 投稿のページを書いた公式埋め込みの、取りにいく URL（出てきた順、重なりなし） */
   const imgurPosts: string[] = [];
   /**
-   * 画像のない YouTube の印のリンクの、動画の ID（出てきた順、重なりなし）。取りにいくのは最初の
-   * YOUTUBE_VIDEOS_PER_ARTICLE 件だけなので、それより多くは集めない（docs/decisions/content.md の 25）
+   * 画像のない YouTube と Speaker Deck の印のリンク（出てきた順、重なりなし。鍵は `<サービス>:<ID>`）。
+   * 取りにいくのは、表紙の画像をすでに知っているスライドを除いた最初の EMBED_IMAGES_PER_ARTICLE 件だけで、知っている
+   * スライドは 1 つまでなので、それより多くは集めない（docs/decisions/content.md の 25、34）
    */
-  const youtubeVideos = new Set<string>();
+  const embeds = new Map<string, EmbedMarker>();
   /**
-   * 開いている YouTube の印のリンク。depth は、リンクを開いたあとの open の長さ、slot は、開きタグのすぐあとに
-   * 置いた空の部品の位置（閉じるときに、足す画像に替える）。リンクの中に画像が残れば hasImage を立てる
+   * 開いている YouTube か Speaker Deck の印のリンク。depth は、リンクを開いたあとの open の長さ、slot は、開きタグの
+   * すぐあとに置いた空の部品の位置（閉じるときに、足す画像に替える）。リンクの中に画像が残れば hasImage を立てる
    */
-  let marker: { videoId: string; depth: number; slot: number; hasImage: boolean } | null = null;
-  /** 画像のない印のリンクの動画を数え、oEmbed の画像があれば返す（決定の 25） */
-  const markerImage = (videoId: string): string | undefined => {
-    // 印がいくつあっても線形の時間で済むよう、重なりは Set で確かめる
-    if (youtubeVideos.size < YOUTUBE_VIDEOS_PER_ARTICLE) youtubeVideos.add(videoId);
-    return options.youtubeThumbnails?.get(videoId);
+  let marker: { embed: EmbedMarker; depth: number; slot: number; hasImage: boolean } | null = null;
+  /** 画像のない印のリンクを数え、足す画像があれば返す（決定の 25、34） */
+  const markerImage = (embed: EmbedMarker): string | undefined => {
+    // 印がいくつあっても線形の時間で済むよう、重なりは Map で確かめる
+    const key = `${embed.service}:${embed.id}`;
+    if (embeds.size <= EMBED_IMAGES_PER_ARTICLE) embeds.set(key, embed);
+    return embed.service === "youtube"
+      ? options.youtubeThumbnails?.get(embed.id)
+      : options.speakerdeckCovers?.get(embed.id);
   };
   /** 開いている（閉じタグを出していない）要素 */
   const open: string[] = [];
@@ -233,7 +248,7 @@ function sanitizeToParts(
   const closeTop = () => {
     if (marker && open.length === marker.depth) {
       if (!marker.hasImage) {
-        const image = markerImage(marker.videoId);
+        const image = markerImage(marker.embed);
         if (image !== undefined) parts[marker.slot] = { image, rest: "" };
       }
       marker = null;
@@ -319,12 +334,15 @@ function sanitizeToParts(
           const watch = youtubeWatchUrl(videoId);
           pushLink(watch, youtubeLink(videoId));
           // 印のリンクの中の先頭に、oEmbed の画像を足す（決定の 25）
-          const image = markerImage(videoId);
+          const image = markerImage({ service: "youtube", id: videoId });
           if (image !== undefined) parts.push({ image, rest: "" });
           parts.push(escapeHtml(watch), "</a>");
         } else if (slideId !== null) {
           const player = speakerdeckPlayerUrl(slideId);
           pushLink(player, speakerdeckLink(slideId));
+          // 印のリンクの中の先頭に、表紙の画像を足す（決定の 34）
+          const image = markerImage({ service: "speakerdeck", id: slideId });
+          if (image !== undefined) parts.push({ image, rest: "" });
           parts.push(escapeHtml(player), "</a>");
         } else if (src) {
           pushLink(src);
@@ -389,10 +407,16 @@ function sanitizeToParts(
         tag = speakerdeckLink(slideId);
       }
       pushLink(href, tag);
-      if (videoId !== null) {
+      const embed: EmbedMarker | null =
+        videoId !== null
+          ? { service: "youtube", id: videoId }
+          : slideId !== null
+            ? { service: "speakerdeck", id: slideId }
+            : null;
+      if (embed !== null) {
         // 足す画像の場所。足さなければ空のまま
         parts.push("");
-        marker = { videoId, depth: open.length + 1, slot: parts.length - 1, hasImage: false };
+        marker = { embed, depth: open.length + 1, slot: parts.length - 1, hasImage: false };
       }
       // 当てはまるリンクがいくつもあれば、最初の 1 つを使う
       if (imgur && imgur.image === null && isImgurImageUrl(href)) imgur.image = href;
@@ -429,7 +453,7 @@ function sanitizeToParts(
   }
 
   while (open.length > 0) closeTop();
-  return { parts, imgurPosts, youtubeVideos: [...youtubeVideos] };
+  return { parts, imgurPosts, embeds: [...embeds.values()] };
 }
 
 function link(href: string): string {
@@ -476,11 +500,12 @@ export function findImgurPosts(html: string, baseUrl: string): string[] {
 }
 
 /**
- * サニタイズと同じ読み方で、画像のない YouTube の印のリンクを探し、動画の ID を出てきた順に、取りにいく
- * 最初の 12 件まで返す（重なりなし。docs/decisions/content.md の 25）。サニタイズした本文に使う
+ * サニタイズと同じ読み方で、画像のない YouTube と Speaker Deck の印のリンクを探し、出てきた順に返す（重なりなし。
+ * docs/decisions/content.md の 25、34）。取りにいく 12 件に、表紙の画像をすでに知っているスライド（1 つまで）を
+ * 足した 13 件まで返し、それより多くは集めない。サニタイズした本文に使う
  */
-export function findYoutubeVideos(html: string, baseUrl: string): string[] {
-  return sanitizeToParts(html, baseUrl).youtubeVideos;
+export function findEmbedMarkers(html: string, baseUrl: string): EmbedMarker[] {
+  return sanitizeToParts(html, baseUrl).embeds;
 }
 
 /**

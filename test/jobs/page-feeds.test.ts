@@ -2734,11 +2734,13 @@ describe("YouTube の動画の記事（docs/decisions/page-feeds.md の 10、con
   );
 });
 
-describe("Speaker Deck のスライドのページの記事（docs/decisions/page-feeds.md の 6、content.md の 33）", () => {
+describe("Speaker Deck のスライドのページの記事（docs/decisions/page-feeds.md の 6、content.md の 33、34）", () => {
   const SLIDE_PAGE = "https://speakerdeck.com/tascript/jmap-is-game-changer";
   const SLIDE_ID = "34fdb086664c4af3b97c5694903700fa";
   const PLAYER = `https://speakerdeck.com/player/${SLIDE_ID}`;
-  const MARKER = `<p><a href="${PLAYER}" rel="noopener noreferrer nofollow" data-embed="speakerdeck:${SLIDE_ID}">${PLAYER}</a></p>`;
+  // 表紙の画像は、取ったスライドのページの og:image（content.md の 34）
+  const COVER = `https://files.speakerdeck.com/presentations/${SLIDE_ID}/slide_0.jpg?41470359`;
+  const MARKER = `<p><a href="${PLAYER}" rel="noopener noreferrer nofollow" data-embed="speakerdeck:${SLIDE_ID}"><img src="${COVER}">${PLAYER}</a></p>`;
   const OEMBED = `https://speakerdeck.com/oembed.json?url=${encodeURIComponent(SLIDE_PAGE)}`;
   // test/jobs/speakerdeck-article.test.ts と同じ、検証用の文に置き換えたスライドのページ
   const SLIDE_PAGE_HTML = readFileSync(
@@ -2746,7 +2748,7 @@ describe("Speaker Deck のスライドのページの記事（docs/decisions/pag
     "utf8",
   );
 
-  it("一覧のカードのスライドのページは、記事を作る仕事が oEmbed で ID を知り、抜いた全文の先頭に印の段落を足して置く", async () => {
+  it("一覧のカードのスライドのページは、記事を作る仕事が oEmbed で ID を知り、抜いた全文の先頭に、取ったページの og:image の画像を足した印の段落を足して置く", async () => {
     const world = createWorld();
     world.pages.set(`${SLIDE_PAGE}?slide=2`, () => html(SLIDE_PAGE_HTML));
     world.pages.set(OEMBED, () =>
@@ -2777,5 +2779,7 @@ describe("Speaker Deck のスライドのページの記事（docs/decisions/pag
     expect(world.fetched.map((call) => call.url).filter((url) => url.includes("oembed"))).toEqual([
       OEMBED,
     ]);
+    // 表紙の画像のために、プレイヤーのページは取らない
+    expect(world.fetched.some((call) => call.url.includes("/player/"))).toBe(false);
   });
 });

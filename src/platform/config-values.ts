@@ -1424,11 +1424,14 @@ export const FIXED_VALUES = {
     unit: "times",
     decision: { file: "content.md", item: "23、33" },
   },
-  /** 全文の印に画像を足すために、記事 1 件で oEmbed を取る動画（本文に出る順で最初の件数） */
+  /**
+   * 全文の印に画像を足すために、記事 1 件で oEmbed を取る動画と、プレイヤーのページを取る Speaker Deck のスライドの
+   * 合計（本文に出る順で最初の件数）
+   */
   youtubeVideosPerArticleCount: {
     value: 12,
     unit: "count",
-    decision: { file: "content.md", item: "25" },
+    decision: { file: "content.md", item: "25、34" },
   },
   /** 1 回の取得で、記事のサムネイルのために oEmbed を取る記事（取れなかった記事も数える） */
   youtubeOembedPerFetchCount: {

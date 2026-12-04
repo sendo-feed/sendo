@@ -19,8 +19,6 @@ const OEMBED_TIMEOUT_MS = FIXED_VALUES.oembedFetchSeconds.value * 1000;
 const OEMBED_REDIRECTS = FIXED_VALUES.oembedRedirectsCount.value;
 /** title と author_name を切る長さ（記事の一覧のページのタイトルと同じ） */
 const TEXT_CHARS = FIXED_VALUES.pageArticleTitleChars.value;
-/** 全文の印に画像を足すために、記事 1 件で oEmbed を取る動画の数（content.md の 25） */
-export const YOUTUBE_CONTENT_VIDEO_LIMIT = FIXED_VALUES.youtubeVideosPerArticleCount.value;
 
 /** oEmbed から使う値。どれも、使える形でなければ null */
 export type YoutubeOembed = {
@@ -105,34 +103,6 @@ export async function fetchYoutubeOembed(
       thumbnailUrl: imageUrl(json.thumbnail_url),
     },
   };
-}
-
-/**
- * 全文の中の YouTube の印に足す画像を、動画ごとに oEmbed から取る（content.md の 25。動画の ID → thumbnail_url）。
- * 本文に出る順で最初の YOUTUBE_CONTENT_VIDEO_LIMIT 件まで、1 件ずつ取る。上限（budget）を使い切ったら取りにいかない。
- * 取れなかった動画と、thumbnail_url が使えない動画は、結果に入れない
- */
-export async function resolveYoutubeThumbnails(
-  platform: Pick<Platform, "fetch" | "now">,
-  videoIds: readonly string[],
-  ticket: GateTicket,
-  budget: PageFetchBudget,
-): Promise<Map<string, string>> {
-  const thumbnails = new Map<string, string>();
-  for (const videoId of videoIds.slice(0, YOUTUBE_CONTENT_VIDEO_LIMIT)) {
-    if (budget.exhausted()) break;
-    const result = await fetchYoutubeOembed(platform, videoId, ticket, { budget });
-    if (!result.ok) {
-      // 非公開・削除済み、時間切れ、上限切れなどでも、印は画像なしで残す。理由はログにだけ出す
-      console.warn("could not fetch the youtube oembed of a video in the content", {
-        code: result.code,
-        httpStatus: result.httpStatus,
-      });
-      continue;
-    }
-    if (result.oembed.thumbnailUrl !== null) thumbnails.set(videoId, result.oembed.thumbnailUrl);
-  }
-  return thumbnails;
 }
 
 function isTransient(code: FetchPageError["code"], httpStatus: number | undefined): boolean {
