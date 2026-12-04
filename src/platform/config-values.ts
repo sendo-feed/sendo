@@ -19,6 +19,8 @@ export type ConfigValueUnit =
   | "hours"
   | "days"
   | "mib"
+  /** 百分率の整数（0〜100） */
+  | "percent"
   | "chars"
   /** 件数 */
   | "count"
@@ -145,6 +147,33 @@ export const CONFIG_VALUES = {
       "ふつうの資料の PDF が収まり、取ってから文字を抜くまでメモリに持つ PDF の本体を、同時に動く仕事（4 つ）を合わせても 100MiB ほどに抑える（抜く処理が伸ばしたデータの分は別）",
     whenToChange:
       "大きな PDF の記事が多く、リンクだけになるのが困るときは増やす。メモリかディスクが小さいときは減らす。増やすと、仕事が同時に持つ PDF の分だけメモリが増える（最大の 100 で 400MiB ほど）",
+  },
+  pdfStoragePercent: {
+    env: "PDF_STORAGE_PERCENT",
+    default: 25,
+    min: 1,
+    max: 100,
+    unit: "percent",
+    decision: { file: "content.md", item: "28" },
+    summary:
+      "保管した PDF の合計の上限。保存容量の上限（STORAGE_LIMIT_MIB）に対する割合。超える PDF は保管せず、元の URL へのリンクだけにする",
+    reason:
+      "フィードを出す側が PDF の記事を大量に出しても、保存容量の 4 分の 3 を、PDF でない記事と本文のために残す",
+    whenToChange:
+      "PDF の記事を多く読み、リンクだけになるのが困るときは増やす（PDF は記事と一緒にしか消えないので、届くと、記事が片付けられるまで新しい PDF はリンクだけになる）。PDF でない記事の保管を優先したいときは減らす",
+  },
+  pdfPerFeedPerDayCount: {
+    env: "PDF_PER_FEED_PER_DAY_COUNT",
+    default: 20,
+    min: 1,
+    max: 200,
+    unit: "count",
+    decision: { file: "content.md", item: "28" },
+    summary:
+      "1 つのフィードが、直前の 24 時間（UTC の 1 日ではない）に保管できる PDF の数。超えた分は保管せず、元の URL へのリンクだけにする",
+    reason:
+      "IR の資料のように PDF を出すフィードの 1 日の数が収まり、1 つのフィードが 1 日に使う量を、既定の大きさの上限（20MiB）で 400MiB ほどに抑える",
+    whenToChange: "1 日に多くの PDF を出すフィードで、リンクだけになるのが困るときは増やす",
   },
   storageLimitMib: {
     env: "STORAGE_LIMIT_MIB",

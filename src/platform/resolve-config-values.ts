@@ -36,6 +36,7 @@ const UNIT_LABELS: Record<ConfigValueDefinition["unit"], string> = {
   hours: "hours",
   days: "days",
   mib: "MiB",
+  percent: "percent",
   chars: "characters",
   count: "items",
   rows: "rows",

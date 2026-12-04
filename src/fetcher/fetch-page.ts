@@ -55,9 +55,10 @@ export type FetchPageOptions = {
   /**
    * PDF の応答も受ける（記事の URL が PDF のとき。docs/decisions/content.md の 27）。Content-Type が PDF を表す型なら、
    * 大きさと時間の上限を、ここの値に替える（時間は、取りにいき始めたときから数える）。省くと、PDF は HTML でない応答と
-   * 同じく受けない
+   * 同じく受けない。detectOnly なら、PDF と分かったところで本文を読まずにやめ、bytes を空で返す（開いたときの抜き取り。
+   * docs/decisions/content.md の 14）
    */
-  pdf?: { maxBytes: number; timeoutMs: number };
+  pdf?: { maxBytes: number; timeoutMs: number } | { detectOnly: true };
 };
 
 export type FetchedPage = {
@@ -152,7 +153,8 @@ export async function fetchPage(url: string, options: FetchPageOptions): Promise
   let current = guard(url, options.allowUrl);
   await checkRobots(current, options, 0);
   // 時間の上限は、PDF の応答と分かったら PDF の上限に替える。どちらも取りにいき始めたときから数える
-  const deadline = new Deadline(timeoutMs, options.pdf?.timeoutMs);
+  const pdfLimits = options.pdf && "maxBytes" in options.pdf ? options.pdf : undefined;
+  const deadline = new Deadline(timeoutMs, pdfLimits?.timeoutMs);
   const signal =
     options.signal === undefined
       ? deadline.signal
@@ -187,11 +189,15 @@ export async function fetchPage(url: string, options: FetchPageOptions): Promise
       const contentType = res.headers.get("content-type");
       const mediaType = contentType?.split(";")[0]?.trim().toLowerCase() ?? "";
       if (options.pdf && PDF_TYPES.has(mediaType)) {
+        if (pdfLimits === undefined) {
+          await res.body?.cancel().catch(() => {});
+          return { url: current.href, contentType, bytes: new Uint8Array(), pdf: true };
+        }
         deadline.extend();
         const bytes = await readLimited(
           res.body,
           res.headers.get("content-length"),
-          options.pdf.maxBytes,
+          pdfLimits.maxBytes,
         );
         return { url: current.href, contentType, bytes, pdf: true };
       }

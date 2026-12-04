@@ -40,7 +40,7 @@ import {
   subscriptions,
 } from "../../db/schema";
 import { recordJobRun } from "../../db/system-status";
-import { type Job, jobSchema } from "../../jobs/job";
+import { extractPageSlot, type Job, jobSchema } from "../../jobs/job";
 import { errorKind } from "../../lib/error-kind";
 import { loggableError } from "../../lib/log-error";
 import type { JobQueue, RunningJob } from "..";
@@ -105,6 +105,8 @@ function slotOf(job: Job): string | null {
   if (job.type === "judge-tags") return `tag-judge:${job.userId}`;
   // 記事の一覧のページで見つけた URL を記事にする仕事は、フィードごとに 1 つ（docs/decisions/page-feeds.md の 5）
   if (job.type === "fetch-page-articles") return `page-article:${job.feedId}`;
+  // 読者が開いたときに積む、ページから抜く仕事は、記事ごとに 1 つ（docs/decisions/content.md の 14）
+  if (job.type === "extract-page" && job.interactive) return extractPageSlot(job.articleId);
   return null;
 }
 

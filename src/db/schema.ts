@@ -1766,8 +1766,19 @@ export const contentSizes = sqliteTable(
     bytes: integer("bytes"),
     /** 本文と一緒に確保する記事情報と受信箱の分。記事を入れる同じ文で引き渡す */
     articleBytes: integer("article_bytes").notNull().default(0),
+    /**
+     * 記事の URL の PDF（docs/decisions/content.md の 28）の確保だけに入れる、どのフィードの、どの記事の PDF か。フィード
+     * ごとの上限を数えるのに使う。記事が消えても、確保を片付けるまで残す（片付けるまでは上限に数える）
+     */
+    feedId: text("feed_id"),
+    articleId: text("article_id"),
+    /** PDF の確保だけに入れる、確保した時刻（DB の時計）。フィードごとの上限で、遡る 24 時間に入るかを見る */
+    reservedAt: integer("reserved_at", { mode: "timestamp_ms" }),
   },
-  (t) => [index("content_sizes_unmeasured_idx").on(t.bytes).where(sql`bytes is null`)],
+  (t) => [
+    index("content_sizes_unmeasured_idx").on(t.bytes).where(sql`bytes is null`),
+    index("content_sizes_pdf_feed_idx").on(t.feedId, t.reservedAt).where(sql`feed_id is not null`),
+  ],
 );
 
 /** トリガーが書き込みと同時に更新する、記事の保管量。id = 1 の 1 行だけ */

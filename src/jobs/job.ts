@@ -132,8 +132,15 @@ export const jobSchema = z.discriminatedUnion("type", [
    * 続きの仕事、裏の区切りの拾い直しが積む
    */
   z.object({ type: z.literal("fetch-page-articles"), feedId: z.string().min(1) }),
-  /** 記事のページから本文を抜く（docs/decisions/content.md の 10）。取得の仕事のあとで積む */
-  z.object({ type: z.literal("extract-page"), articleId: z.string().min(1) }),
+  /**
+   * 記事のページから本文を抜く（docs/decisions/content.md の 10）。取得の仕事のあとで積む。読者が開いたときに積む
+   * 仕事は interactive の印を持ち、記事ごとの一意の枠に置く（決定の 14。extractPageSlot）
+   */
+  z.object({
+    type: z.literal("extract-page"),
+    articleId: z.string().min(1),
+    interactive: z.literal(true).optional(),
+  }),
   z.object({
     type: z.literal("import-feeds"),
     /** 誰の購読としてインポートするか */
@@ -152,3 +159,11 @@ export const jobSchema = z.discriminatedUnion("type", [
 ]);
 
 export type Job = z.infer<typeof jobSchema>;
+
+/**
+ * 読者が開いたときに積む、ページから抜く仕事の枠の名前（記事ごとに 1 つ。docs/decisions/content.md の 14）。開いたとき
+ * に、この枠にまだ終わっていない仕事があるかも、この名前で見る
+ */
+export function extractPageSlot(articleId: string): string {
+  return `extract-page:${articleId}`;
+}

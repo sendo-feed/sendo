@@ -94,7 +94,9 @@ export async function runJob(platform: Platform, job: Job): Promise<void> {
       return;
     }
     case "extract-page": {
-      await extractPageContentOnce(platform, platform.pageContent, job.articleId);
+      await extractPageContentOnce(platform, platform.pageContent, job.articleId, {
+        interactive: job.interactive === true,
+      });
       return;
     }
     case "import-feeds": {

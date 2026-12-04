@@ -5,11 +5,14 @@ import { CONTENT_NOTE_GRACE_MS, noteContentKeys } from "../../src/db/content";
 import { getPageContent } from "../../src/db/page-contents";
 import { articles } from "../../src/db/schema";
 import { readEvictionCandidates, readStorageUsage } from "../../src/db/storage";
+import { pdfTotalLimitBytes } from "../../src/fetcher/article-pdf";
 import { runJob } from "../../src/jobs";
 import { runCleanUp } from "../../src/jobs/clean-up";
 import { runFetchFeed } from "../../src/jobs/fetch-feed";
 import type { ObjectStore, PageContentExtractor, Platform } from "../../src/platform";
-import { FIXED_VALUES } from "../../src/platform/config-values";
+import { type ConfigValues, FIXED_VALUES } from "../../src/platform/config-values";
+import { createSqliteJobQueue } from "../../src/platform/node/job-queue";
+import { defaultConfigValues } from "../../src/platform/resolve-config-values";
 import { testDb } from "../db";
 import {
   createTestPlatform,
@@ -20,6 +23,7 @@ import {
   statementHook,
   subscribeFeed,
   unusedReadArticlePage,
+  withStorageLimitBytes,
 } from "../helpers";
 
 /*
@@ -38,9 +42,9 @@ function pdfBytes(size = 1024): Uint8Array {
   return bytes;
 }
 
-const rss = (link: string) =>
+const rss = (links: readonly string[]) =>
   `<rss version="2.0"><channel><title>IR</title><link>https://ir.example/</link>
-    <item><title>決算短信</title><link>${link}</link><guid>1</guid><description>要約</description></item>
+    ${links.map((link, i) => `<item><title>決算短信 ${i}</title><link>${link}</link><guid>${i}</guid><description>要約</description></item>`).join("")}
   </channel></rss>`;
 
 /** 抜く処理は呼ばれないはず（PDF は抜く処理に渡さない。文字を抜くのは #656） */
@@ -64,11 +68,23 @@ async function setUp(
     robots?: string;
     link?: string;
     content?: (store: ObjectStore) => ObjectStore;
+    /** フィードに並べる PDF の記事の数（既定 1） */
+    count?: number;
+    /** 本物のジョブの表を使う（開いたときの抜く仕事の枠を確かめる） */
+    queue?: boolean;
+    configValues?: Partial<ConfigValues>;
   } = {},
 ) {
   const user = await createUser();
   const host = `${crypto.randomUUID()}.example.com`;
   const link = options.link ?? `https://${host}/ja/ir/news/__icsFiles/afieldfile/ITC_J.pdf`;
+  const links = [
+    link,
+    ...Array.from(
+      { length: (options.count ?? 1) - 1 },
+      (_, i) => `https://${i + 1}-${host}/ir/report.pdf`,
+    ),
+  ];
   const bytes = pdfBytes();
   let now = new Date();
   let respond: Respond =
@@ -83,27 +99,53 @@ async function setUp(
         ? new Response("", { status: 404 })
         : new Response(options.robots, { headers: { "content-type": "text/plain" } });
     }
-    if (url.href === link) return respond();
-    return new Response(rss(link));
+    if (links.includes(url.href)) return respond();
+    return new Response(rss(links));
   });
   const page = unusedExtractor();
+  const clock = () => now;
+  const jobs = options.queue
+    ? createSqliteJobQueue(createTestPlatform().platform.db, { now: clock })
+    : undefined;
   const { platform: base, enqueued } = createTestPlatform({
     fetch: fetched.fetch,
-    now: () => now,
+    now: clock,
     pageContent: page.extractor,
+    ...(jobs && { jobs }),
+    configValues: { ...defaultConfigValues(), ...options.configValues },
   });
   const platform: Platform = options.content
     ? { ...base, content: options.content(base.content) }
     : base;
   const feed = await subscribeFeed(platform, { userId: user.id });
   await runFetchFeed(platform, feed.id);
-  const article = await platform.db
-    .select()
-    .from(articles)
-    .where(eq(articles.feedId, feed.id))
-    .get();
+  const byLink = new Map(
+    (await platform.db.select().from(articles).where(eq(articles.feedId, feed.id))).map((row) => [
+      row.url,
+      row,
+    ]),
+  );
+  const feedArticles = links.map((url) => {
+    const row = byLink.get(url);
+    if (!row) throw new Error(`no article for ${url}`);
+    return row;
+  });
+  const [article] = feedArticles;
   if (!article) throw new Error("no article");
   return {
+    feedArticles,
+    /** 本物のジョブの表の、ページから抜く仕事を動かす（ほかの種類の仕事は、動かさずに終える） */
+    runExtractJobs: async () => {
+      if (!jobs) throw new Error("no queue");
+      for (let round = 0; round < 20; round++) {
+        const ran = await jobs.runDue(
+          (job) => (job.type === "extract-page" ? runJob(platform, job) : Promise.resolve()),
+          50,
+        );
+        if (ran === 0) return;
+      }
+      throw new Error("jobs kept coming");
+    },
     platform,
     enqueued,
     user,
@@ -112,6 +154,7 @@ async function setUp(
     bytes,
     extractorCalls: page.calls,
     pdfFetches: () => fetched.calls.filter((call) => call.url === link),
+    allPdfFetches: () => fetched.calls.filter((call) => links.includes(call.url)),
     setRespond: (next: Respond) => {
       respond = next;
     },
@@ -127,6 +170,15 @@ type Setup = Awaited<ReturnType<typeof setUp>>;
 
 const extractJob = (t: Setup, platform: Platform = t.platform) =>
   runJob(platform, { type: "extract-page", articleId: t.article.id });
+
+/** 開いたときに積んだ、記事の抜く仕事（記事ごとの枠） */
+const queuedInteractive = async (articleId: string) =>
+  (
+    await testDb
+      .prepare("SELECT attempts FROM job_queue WHERE slot = ?")
+      .bind(`extract-page:${articleId}`)
+      .all()
+  ).results;
 
 /** 書き留めの行 */
 const notes = async (keys: readonly string[]) =>
@@ -200,18 +252,67 @@ describe("記事の URL が PDF のとき、保管して配る", () => {
     expect(t.pdfFetches()).toHaveLength(1);
   });
 
-  it("開いたときの抜き取りでも PDF を保管し、1 日たっても取りにいき直さない", async () => {
-    const t = await setUp();
+  it("開いたときの抜き取りは、PDF を読まずにやめて抜く仕事を積むだけにし、その仕事が保管する", async () => {
+    const t = await setUp({ queue: true });
+    // 取り込んだときの抜く仕事はまだ動いていない（取り込みのあとすぐに開いた）
     const first = await requestApp(t.platform, t.contentPath, { token: t.user.token });
-    expect(await first.json()).toEqual({ html: "", source: "page", hasPdf: true });
+    expect(first.status).toBe(404);
+    expect(await first.json()).toMatchObject({ error: { code: "page_content_unavailable" } });
+    // 取りにいったが、PDF と分かったところでやめ、置かず、抜けなかったとも記録しない
+    expect(t.pdfFetches()).toHaveLength(1);
+    expect(await getArticlePdfKey(t.platform.db, t.article.id)).toBeUndefined();
+    expect(await getPageContent(t.platform.db, t.article.id)).toBeUndefined();
+    expect(await queuedInteractive(t.article.id)).toEqual([{ attempts: 0 }]);
+
+    // 仕事がまだ終わっていない間は、何度開いても取りにいかず、仕事も積まない
+    for (let i = 0; i < 3; i++) {
+      const again = await requestApp(t.platform, t.contentPath, { token: t.user.token });
+      expect(again.status).toBe(404);
+    }
+    expect(t.pdfFetches()).toHaveLength(1);
+    expect(await queuedInteractive(t.article.id)).toHaveLength(1);
+
+    // 仕事（取り込んだときの仕事と、開いたときの仕事）が PDF を保管する。取りにいくのは仕事の 1 回だけ
+    await t.runExtractJobs();
+    expect(t.pdfFetches()).toHaveLength(2);
+    await expectStoredOnce(t);
+    expect(await queuedInteractive(t.article.id)).toEqual([]);
+    const done = await requestApp(t.platform, t.contentPath, { token: t.user.token });
+    expect(await done.json()).toEqual({ html: "", source: "page", hasPdf: true });
+    expect(t.pdfFetches()).toHaveLength(2);
+  });
+
+  it("抜けなかった記録から 1 日たって開くと、開いたときの仕事が取りにいき直して保管する。PDF のある記事は取りにいかない", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const t = await setUp({
+      queue: true,
+      pdf: () => new Response("unavailable", { status: 503 }),
+    });
+    await t.runExtractJobs();
+    expect(await getPageContent(t.platform.db, t.article.id)).toMatchObject({ status: "failed" });
+    expect(t.pdfFetches()).toHaveLength(1);
+
+    // 1 日たつまでは、開いても取りにいかず、仕事も積まない
+    t.setRespond(() => new Response(t.bytes, { headers: { "content-type": "application/pdf" } }));
+    await requestApp(t.platform, t.contentPath, { token: t.user.token });
+    expect(t.pdfFetches()).toHaveLength(1);
+    expect(await queuedInteractive(t.article.id)).toEqual([]);
+
+    // 1 日たって開くと、PDF と分かったところでやめて仕事を積み、仕事が取りにいき直して保管する
+    t.advance(FIXED_VALUES.pageContentRetryDays.value * 24 * 60 * 60 * 1000 + 60_000);
+    const res = await requestApp(t.platform, t.contentPath, { token: t.user.token });
+    expect(res.status).toBe(404);
+    expect(await queuedInteractive(t.article.id)).toHaveLength(1);
+    await t.runExtractJobs();
+    expect(t.pdfFetches()).toHaveLength(3);
     await expectStoredOnce(t);
 
+    // PDF のある記事は、さらに 1 日たっても、開いたときにも仕事でも取りにいかない
     t.advance(FIXED_VALUES.pageContentRetryDays.value * 24 * 60 * 60 * 1000 + 60_000);
-    const again = await requestApp(t.platform, t.contentPath, { token: t.user.token });
-    expect(await again.json()).toEqual({ html: "", source: "page", hasPdf: true });
-    // 抜く仕事があとから動いても、取りにいかない
-    await extractJob(t);
-    expect(t.pdfFetches()).toHaveLength(1);
+    const stored = await requestApp(t.platform, t.contentPath, { token: t.user.token });
+    expect(await stored.json()).toEqual({ html: "", source: "page", hasPdf: true });
+    await t.runExtractJobs();
+    expect(t.pdfFetches()).toHaveLength(3);
   });
 
   it("application/x-pdf も PDF として保管する", async () => {
@@ -602,5 +703,89 @@ describe("容量が圧迫したときの片付け", () => {
       await testDb.exec(`UPDATE storage_usage SET bytes = bytes - ${fake - original} WHERE id = 1`);
       setStorageLimitBytes(t.platform, 10240 * MIB);
     }
+  });
+});
+
+describe("保管する PDF の量の上限（PDF_STORAGE_PERCENT、PDF_PER_FEED_PER_DAY_COUNT）", () => {
+  /** 今ある PDF の確保の合計 */
+  const reservedPdfBytes = async () =>
+    (
+      await testDb
+        .prepare(
+          "SELECT coalesce(sum(bytes), 0) AS total FROM content_sizes WHERE key >= 'pdf/' AND key < 'pdf0'",
+        )
+        .all<{ total: number }>()
+    ).results[0]?.total ?? 0;
+
+  it.each([
+    ["ちょうど上限に収まる", 0, true],
+    ["1 バイト超える", 1, false],
+  ])("PDF の合計が保存容量の上限の割合に%sなら、%s", async (_, over, stored) => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const t = await setUp();
+    // 合計の上限（保存容量の上限の 1%）を、今の PDF の合計（ほかのテストの分を含む）より十分大きく作る
+    const existing = await reservedPdfBytes();
+    const limitBytes = Math.ceil(((existing + 4 * MIB) * 100) / MIB) * MIB;
+    const platform = withStorageLimitBytes(
+      { ...t.platform, configValues: { ...t.platform.configValues, pdfStoragePercent: 1 } },
+      limitBytes,
+    );
+    const room = pdfTotalLimitBytes(platform) - existing;
+    // 空きを、この PDF の大きさ（＋over）だけ残すように、ほかの PDF の確保を足す（片付けまで数える）
+    const filler = room - t.bytes.length + over;
+    expect(filler).toBeGreaterThanOrEqual(0);
+    await testDb
+      .prepare("INSERT INTO content_sizes (key, bytes) VALUES (?, ?)")
+      .bind(`pdf/filler${crypto.randomUUID().replaceAll("-", "")}`, filler)
+      .run();
+    try {
+      await extractJob(t, platform);
+      expect((await getArticlePdfKey(t.platform.db, t.article.id)) !== undefined).toBe(stored);
+      if (!stored) {
+        expect(await getPageContent(t.platform.db, t.article.id)).toMatchObject({
+          status: "failed",
+        });
+      }
+    } finally {
+      await testDb.exec("DELETE FROM content_sizes WHERE key LIKE 'pdf/filler%'");
+    }
+  });
+
+  it("1 つのフィードが 24 時間に保管できる PDF は 20 件までで、21 件目はリンクだけになる。24 時間たてば、ふたたび保管できる", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const t = await setUp({ count: 21 });
+    expect(t.platform.configValues.pdfPerFeedPerDayCount).toBe(20);
+    for (const article of t.feedArticles) {
+      await runJob(t.platform, { type: "extract-page", articleId: article.id });
+    }
+    const stored = await Promise.all(
+      t.feedArticles.map(async (article) => getArticlePdfKey(t.platform.db, article.id)),
+    );
+    expect(stored.slice(0, 20).every((key) => key !== undefined)).toBe(true);
+    const last = t.feedArticles[20]?.id ?? "";
+    expect(stored[20]).toBeUndefined();
+    expect(await getPageContent(t.platform.db, last)).toMatchObject({ status: "failed" });
+
+    // 確保の時刻を 24 時間より前にすると（DB の時計で数える）、21 件目も置ける
+    await testDb
+      .prepare("UPDATE content_sizes SET reserved_at = reserved_at - 86400001 WHERE feed_id = ?")
+      .bind(t.article.feedId)
+      .run();
+    t.advance(FIXED_VALUES.pageContentRetryDays.value * 24 * 60 * 60 * 1000 + 60_000);
+    await runJob(t.platform, { type: "extract-page", articleId: last, interactive: true });
+    expect(await getArticlePdfKey(t.platform.db, last)).toBeDefined();
+  });
+
+  it("同じ記事の PDF を重ねて確保しても、フィードごとの件数では 1 件と数える", async () => {
+    const t = await setUp({ configValues: { pdfPerFeedPerDayCount: 1 } });
+    // 別のプロセスが同じ記事の PDF を確保した（行はまだ入っていない）
+    await testDb
+      .prepare(
+        "INSERT INTO content_sizes (key, bytes, feed_id, article_id, reserved_at) VALUES (?, 10, ?, ?, cast(unixepoch('subsec') * 1000 as integer))",
+      )
+      .bind(`pdf/other${crypto.randomUUID().replaceAll("-", "")}`, t.article.feedId, t.article.id)
+      .run();
+    await extractJob(t);
+    await expectStoredOnce(t);
   });
 });

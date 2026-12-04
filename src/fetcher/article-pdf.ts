@@ -5,10 +5,11 @@
  * から容量を確保し、PDF を置き、そのあとで PDF の行を入れ、行に入った名前の書き留めを消す。途中で落ちても、行に
  * 入らなかった名前は書き留めに残り、1 日 1 回の片付けが PDF と容量の確保を消す。
  */
-import { getArticlePdfKey, recordArticlePdf } from "../db/article-pdfs";
-import { clearUsedContentNotes, noteContentKeys, reserveContents } from "../db/content";
+import { getArticlePdfKey, recordArticlePdf, reserveArticlePdf } from "../db/article-pdfs";
+import { clearUsedContentNotes, noteContentKeys } from "../db/content";
 import type { Platform } from "../platform";
 import { FIXED_VALUES } from "../platform/config-values";
+import { storageLimitBytes } from "../platform/resolve-config-values";
 
 /** PDF の先頭のバイト（docs/decisions/content.md の 27） */
 const PDF_SIGNATURE = new TextEncoder().encode("%PDF-");
@@ -30,12 +31,19 @@ export function pdfFetchLimits(platform: Pick<Platform, "configValues">): {
   };
 }
 
+/** 保管した PDF の合計の上限（保存容量の上限の PDF_STORAGE_PERCENT。決定の 28） */
+export function pdfTotalLimitBytes(platform: Pick<Platform, "configValues">): number {
+  return Math.floor(
+    (storageLimitBytes(platform.configValues) * platform.configValues.pdfStoragePercent) / 100,
+  );
+}
+
 export type StoreArticlePdfResult =
   | { status: "stored"; key: string }
   /** 先頭のバイトが PDF でない */
   | { status: "not_pdf" }
-  /** 保存容量の上限を超えるので置かなかった */
-  | { status: "storage_full" }
+  /** 保存容量か、PDF の合計・フィードごとの上限を超えるので置かなかった（決定の 28） */
+  | { status: "over_limit" }
   /** 記事がもうない（片付けられた） */
   | { status: "article_gone" };
 
@@ -45,7 +53,7 @@ export type StoreArticlePdfResult =
  * 残って片付けが消す
  */
 export async function storeArticlePdf(
-  platform: Pick<Platform, "db" | "content">,
+  platform: Pick<Platform, "db" | "content" | "configValues">,
   input: { articleId: string; bytes: Uint8Array },
 ): Promise<StoreArticlePdfResult> {
   const { db } = platform;
@@ -55,9 +63,16 @@ export async function storeArticlePdf(
 
   const key = newPdfKey();
   await noteContentKeys(db, [key]);
-  // 置く前に、名前ごとに PDF のバイト数を確保する。上限を超えるなら置かない（docs/decisions/retention.md の 2、4）
-  const reserved = await reserveContents(db, [{ key, bytes: input.bytes.byteLength }]);
-  if (!reserved.has(key)) return { status: "storage_full" };
+  // 置く前に、名前ごとに PDF のバイト数を確保する。保存容量と、PDF の合計・フィードごとの上限を超えるなら置かない
+  // （docs/decisions/retention.md の 2、4、content.md の 28）
+  const reserved = await reserveArticlePdf(db, {
+    key,
+    bytes: input.bytes.byteLength,
+    articleId: input.articleId,
+    maxTotalBytes: pdfTotalLimitBytes(platform),
+    perFeedPerDay: platform.configValues.pdfPerFeedPerDayCount,
+  });
+  if (!reserved) return { status: "over_limit" };
   await platform.content.put(key, input.bytes);
   const stored = await recordArticlePdf(db, { articleId: input.articleId, key });
   // 行に入った名前の書き留めを消す。入らなかった名前（先に入った行があった、記事が消えた）は残り、片付けが消す
