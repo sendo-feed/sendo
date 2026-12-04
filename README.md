@@ -11,7 +11,7 @@ Sendo は、オープンソースのフィード集約サーバーです。
 - **自分で持てる**：セルフホストして、データも設定も手元に置ける
 
 > [!NOTE]
-> Phase 1（MVP）は完了し、Feedly の OPML を移して sendo-reader で毎日読む段階に入りました。いまは Phase 2 と Phase 3 を並べて進めています。Phase 2 は、全文抽出、全文検索、通知（Web Push）、RSS のないサイトのフィード化が実装済みで、Phase 3 は、翻訳、自動のタグ付け、閲覧の記録が実装済みです。[機能と達成状況](docs/features.md)
+> Phase 1（MVP）は完了し、Feedly の OPML を移して sendo-reader で毎日読む段階に入りました。いまは Phase 2 と Phase 3 を並べて進めています。Phase 2 は、全文抽出（PDF を除く）、全文検索、通知（Web Push）、RSS のないサイトのフィード化（記事の一覧のページとサイトマップ）が実装済みで、Phase 3 は、翻訳、自動のタグ付け、閲覧の記録が実装済みです。[機能と達成状況](docs/features.md)
 
 ## 動かす
 
@@ -245,14 +245,17 @@ sendo/
 │   ├── translation/    # 記事の翻訳（Claude API）
 │   ├── user-health/    # 利用者の健全性の指標
 │   └── platform/       # 緩衝層（実行環境の入出力）のインターフェース
-│       └── node/       # 緩衝層の実装と入口（SQLite、ファイル、ジョブの表、Rust の読み込み）
+│       ├── node/       # 緩衝層の実装と入口（SQLite、ファイル、ジョブの表、Rust の読み込み）
+│       └── sqlite/     # SQLite に固有の処理（検索の索引）
 ├── crates/             # Rust（重い処理と、napi-rs の結び）
 ├── models/             # 埋め込みのモデルの版と SHA-256（pnpm model:prepare で、ここにモデルを用意する）
 ├── migrations/         # マイグレーション（pnpm db:generate で作る。起動時に当たる）
 ├── spec/openapi.json   # API の定義（pnpm openapi:generate で書き出す。sendo-reader が型を作る）
 ├── test/               # テスト（Vitest）
+├── scripts/            # 手元と CI で動かす道具（pnpm dev、設定の表の作り直し、モデルの用意など）
 ├── docs/
 │   ├── decisions/      # 今の決定
+│   ├── research/       # 決める前に調べたこと
 │   ├── self-hosting.md # セルフホストの手引き
 │   ├── development-flow.md # 開発の流れ（Issue からマージまでの図）
 │   ├── inception-deck.md
