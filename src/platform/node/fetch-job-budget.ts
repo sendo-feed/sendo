@@ -66,13 +66,20 @@ export const FETCH_JOB_BYTES = {
   /**
    * ページから抜く仕事と、記事の一覧のページから作るフィードの記事のページの仕事：「記事のページ」3MiB ＋ 記事 1 件の
    * 本文の画像と画像のページの合計 25MiB（docs/decisions/content.md の 20）。応答が PDF なら代わりに PDF_MAX_MIB を
-   * 持つので、PDF を保管するようになったら（PDF_MAX_MIB を入れたら）、その大きいほうにする
+   * 持つ（同じく 27）ので、確保するのは、これと PDF_MAX_MIB の大きいほう（fetchJobBytes）
    */
   content: FIXED_VALUES.pageFetchBytes.value + FIXED_VALUES.pageImageBytes.value,
 } as const;
 
-/** 外の仕事が確保する量。fetch-feed はフィードの方式で分ける（フィードの行がなければ、ふつうのフィードとして数える） */
-export function fetchJobBytes(type: FetchJobType, method: FeedFetchMethod | null): number {
+/**
+ * 外の仕事が確保する量。fetch-feed はフィードの方式で分ける（フィードの行がなければ、ふつうのフィードとして数える）。
+ * 記事の中身の仕事は、FETCH_JOB_BYTES.content と、PDF の大きさの上限（pdfMaxMib。PDF_MAX_MIB）の大きいほう
+ */
+export function fetchJobBytes(
+  type: FetchJobType,
+  method: FeedFetchMethod | null,
+  pdfMaxMib: number,
+): number {
   switch (type) {
     case "fetch-feed":
       return FETCH_JOB_BYTES[method ?? "feed"];
@@ -80,7 +87,7 @@ export function fetchJobBytes(type: FetchJobType, method: FeedFetchMethod | null
       return FETCH_JOB_BYTES.discord;
     case "extract-page":
     case "fetch-page-articles":
-      return FETCH_JOB_BYTES.content;
+      return Math.max(FETCH_JOB_BYTES.content, pdfMaxMib * MIB);
   }
 }
 

@@ -63,7 +63,7 @@ import {
 } from "../../db/schema";
 import { recordJobRun } from "../../db/system-status";
 import type { SameHostCheck } from "../../jobs/fetch-host";
-import { type Job, jobSchema } from "../../jobs/job";
+import { extractPageSlot, type Job, jobSchema } from "../../jobs/job";
 import { errorKind } from "../../lib/error-kind";
 import { loggableError } from "../../lib/log-error";
 import type { JobQueue, RunningJob } from "..";
@@ -149,6 +149,8 @@ function slotOf(job: Job): string | null {
   if (job.type === "judge-tags") return `tag-judge:${job.userId}`;
   // 記事の一覧のページで見つけた URL を記事にする仕事は、フィードごとに 1 つ（docs/decisions/page-feeds.md の 5）
   if (job.type === "fetch-page-articles") return `page-article:${job.feedId}`;
+  // 読者が開いたときに積む、ページから抜く仕事は、記事ごとに 1 つ（docs/decisions/content.md の 14）
+  if (job.type === "extract-page" && job.interactive) return extractPageSlot(job.articleId);
   return null;
 }
 
@@ -264,6 +266,11 @@ export function createSqliteJobQueue(
     /** 外の仕事のメモリの予算（MiB。FETCH_JOBS_MEMORY_MIB）。省くと既定 */
     fetchJobsMemoryMib?: number;
     /**
+     * PDF の大きさの上限（MiB。PDF_MAX_MIB）。記事の中身の仕事が確保する量に使う（fetch-job-budget.ts の
+     * fetchJobBytes）。省くと既定
+     */
+    pdfMaxMib?: number;
+    /**
      * 外の仕事を取り出す前に、最初の取得が同じホストの順番に並ぶかを確かめる（jobs/fetch-host.ts）。省くと確かめない
      * （同じホストの順番を扱わないテスト）
      */
@@ -280,6 +287,7 @@ export function createSqliteJobQueue(
   const budget = new FetchJobBudget(
     options.fetchJobsMemoryMib ?? CONFIG_VALUES.fetchJobsMemoryMib.default,
   );
+  const pdfMaxMib = options.pdfMaxMib ?? CONFIG_VALUES.pdfMaxMib.default;
 
   /**
    * ジョブの表が変わった回数（このプロセスの中）。書き込みが終わってから増やすので、増えたあとに読み始めた
@@ -444,7 +452,7 @@ export function createSqliteJobQueue(
           attempts: row.attempts,
           orderAt: Number(row.orderAt),
           category,
-          bytes: fetchJobBytes(row.type, row.method),
+          bytes: fetchJobBytes(row.type, row.method, pdfMaxMib),
           job: parsed,
         },
       ];

@@ -26,6 +26,11 @@ export const jobSchema = z.discriminatedUnion("type", [
    * 片付けと、この仕事が、最後の文まで満杯に消したときに積む
    */
   z.object({ type: z.literal("clean-up-job-runs") }),
+  /**
+   * 片付けで消しきれなかった、24 時間より古い PDF の試みの記録の続き（docs/decisions/content.md の 27）。片付けと、
+   * この仕事が、最後の文まで満杯に消したときに積む
+   */
+  z.object({ type: z.literal("clean-up-pdf-fetch-attempts") }),
   z.object({ type: z.literal("index-article-search") }),
   /**
    * 未処理・古い版の言語判定を小分けに進める。定期実行と起動時に積む。articleIds があれば、その記事
@@ -132,8 +137,15 @@ export const jobSchema = z.discriminatedUnion("type", [
    * 続きの仕事、裏の区切りの拾い直しが積む
    */
   z.object({ type: z.literal("fetch-page-articles"), feedId: z.string().min(1) }),
-  /** 記事のページから本文を抜く（docs/decisions/content.md の 10）。取得の仕事のあとで積む */
-  z.object({ type: z.literal("extract-page"), articleId: z.string().min(1) }),
+  /**
+   * 記事のページから本文を抜く（docs/decisions/content.md の 10）。取得の仕事のあとで積む。読者が開いたときに積む
+   * 仕事は interactive の印を持ち、記事ごとの一意の枠に置く（決定の 14。extractPageSlot）
+   */
+  z.object({
+    type: z.literal("extract-page"),
+    articleId: z.string().min(1),
+    interactive: z.literal(true).optional(),
+  }),
   z.object({
     type: z.literal("import-feeds"),
     /** 誰の購読としてインポートするか */
@@ -152,3 +164,11 @@ export const jobSchema = z.discriminatedUnion("type", [
 ]);
 
 export type Job = z.infer<typeof jobSchema>;
+
+/**
+ * 読者が開いたときに積む、ページから抜く仕事の枠の名前（記事ごとに 1 つ。docs/decisions/content.md の 14）。開いたとき
+ * に、この枠にまだ終わっていない仕事があるかも、この名前で見る
+ */
+export function extractPageSlot(articleId: string): string {
+  return `extract-page:${articleId}`;
+}

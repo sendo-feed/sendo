@@ -250,6 +250,8 @@ export function toPageFeedError(error: FetchPageError): PageFeedFetchError {
     case "http_status":
       return new PageFeedFetchError(statusCode(httpStatus), error.message, retryAfterMs);
     case "not_html":
+    // 一覧のページの取得は PDF を受けないので、PDF の試みの上限（pdf_limit）は起きない
+    case "pdf_limit":
       return new PageFeedFetchError("invalid_feed", error.message);
     default:
       return new PageFeedFetchError(error.code, error.message);

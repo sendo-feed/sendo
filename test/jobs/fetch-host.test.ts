@@ -1,8 +1,13 @@
 import { eq } from "drizzle-orm";
 import { beforeEach, describe, expect, it } from "vitest";
+import { recordArticlePdf } from "../../src/db/article-pdfs";
 import { insertArticles } from "../../src/db/articles";
 import { insertFeed } from "../../src/db/feeds";
-import { recordFailedPageContent } from "../../src/db/page-contents";
+import {
+  PAGE_CONTENT_RETRY_MS,
+  recordExtractedPageContent,
+  recordFailedPageContent,
+} from "../../src/db/page-contents";
 import { feeds, pageArticleQueue } from "../../src/db/schema";
 import { HostGate } from "../../src/fetcher/host-gate";
 import { createSameHostCheck, firstFetchHost } from "../../src/jobs/fetch-host";
@@ -60,6 +65,53 @@ describe("ページから抜く仕事", () => {
       await firstFetchHost(db, { type: "extract-page", articleId: page.articleId }, NOW),
     ).toBeNull();
     expect(await firstFetchHost(db, { type: "extract-page", articleId: "gone" }, NOW)).toBeNull();
+  });
+  it("開いたときに積んだ抜く仕事は、抜けなかった記録からちょうど 1 日たてば確かめ、1 日に満たなければ確かめない（取りにいく条件と同じ）", async () => {
+    const page = await feedWithArticle("https://news.example.com/posts/retry");
+    await recordFailedPageContent(db, { articleId: page.articleId, now: NOW });
+    const interactive = {
+      type: "extract-page",
+      articleId: page.articleId,
+      interactive: true,
+    } as const;
+    const plain = { type: "extract-page", articleId: page.articleId } as const;
+    const dayLater = new Date(NOW.getTime() + PAGE_CONTENT_RETRY_MS);
+    const justBefore = new Date(dayLater.getTime() - 1);
+    expect(await firstFetchHost(db, interactive, justBefore)).toBeNull();
+    expect(await firstFetchHost(db, interactive, dayLater)).toBe("news.example.com");
+    // 印のない仕事は、抜けなかった記録があればやり直さない（docs/decisions/content.md の 14）
+    expect(await firstFetchHost(db, plain, dayLater)).toBeNull();
+    // 抜けた行があれば、開いたときの仕事でも取りにいかない
+    const extracted = await feedWithArticle("https://news.example.com/posts/done");
+    await recordExtractedPageContent(db, {
+      articleId: extracted.articleId,
+      html: "<p>本文</p>",
+      now: NOW,
+    });
+    expect(
+      await firstFetchHost(
+        db,
+        { type: "extract-page", articleId: extracted.articleId, interactive: true },
+        dayLater,
+      ),
+    ).toBeNull();
+  });
+
+  it("PDF を保管した記事の抜く仕事は、保管した PDF から抜き直すので（取りにいかない）確かめない", async () => {
+    const page = await feedWithArticle("https://pdf.example.com/report.pdf");
+    await recordArticlePdf(db, { articleId: page.articleId, key: `pdf/${crypto.randomUUID()}` });
+    expect(
+      await firstFetchHost(db, { type: "extract-page", articleId: page.articleId }, NOW),
+    ).toBeNull();
+    await recordFailedPageContent(db, { articleId: page.articleId, now: NOW });
+    const dayLater = new Date(NOW.getTime() + PAGE_CONTENT_RETRY_MS);
+    expect(
+      await firstFetchHost(
+        db,
+        { type: "extract-page", articleId: page.articleId, interactive: true },
+        dayLater,
+      ),
+    ).toBeNull();
   });
 });
 

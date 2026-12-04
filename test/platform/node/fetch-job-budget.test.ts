@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { RustWorkArea } from "../../../src/fetcher/rust-work-area";
-import { FETCH_JOB_BYTES, FetchJobBudget } from "../../../src/platform/node/fetch-job-budget";
+import { CONFIG_VALUES } from "../../../src/platform/config-values";
+import {
+  FETCH_JOB_BYTES,
+  FetchJobBudget,
+  fetchJobBytes,
+} from "../../../src/platform/node/fetch-job-budget";
 
 /*
  * 外の仕事のメモリの予算と取り分（docs/decisions/jobs.md の 2）。ジョブの表が取り出すときの確かめ（canStart）を、
@@ -18,6 +23,27 @@ describe("外の仕事が確保する量", () => {
       discord: 10 * MIB,
       content: 28 * MIB,
     });
+  });
+});
+
+describe("記事の中身の仕事が確保する量（28MiB と PDF_MAX_MIB の大きいほう）", () => {
+  it.each([
+    { pdf: CONFIG_VALUES.pdfMaxMib.default, bytes: 28 * MIB },
+    { pdf: 28, bytes: 28 * MIB },
+    { pdf: 29, bytes: 29 * MIB },
+    { pdf: CONFIG_VALUES.pdfMaxMib.max, bytes: 100 * MIB },
+  ])("PDF_MAX_MIB が $pdf MiB なら $bytes バイト", ({ pdf, bytes }) => {
+    expect(fetchJobBytes("extract-page", null, pdf)).toBe(bytes);
+    expect(fetchJobBytes("fetch-page-articles", null, pdf)).toBe(bytes);
+    // フィードの取得の量は変わらない
+    expect(fetchJobBytes("fetch-feed", null, pdf)).toBe(FETCH_JOB_BYTES.feed);
+    expect(fetchJobBytes("fetch-discord", null, pdf)).toBe(FETCH_JOB_BYTES.discord);
+  });
+
+  it("予算の最小（134MiB）でも、PDF_MAX_MIB の最大の仕事は、相手の取り分を残して 1 本動ける", () => {
+    const budget = new FetchJobBudget(CONFIG_VALUES.fetchJobsMemoryMib.min);
+    const bytes = fetchJobBytes("extract-page", null, CONFIG_VALUES.pdfMaxMib.max);
+    expect(budget.canStart("content", bytes, true)).toBe(true);
   });
 });
 

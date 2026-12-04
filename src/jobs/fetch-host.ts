@@ -1,8 +1,9 @@
 import { eq } from "drizzle-orm";
 import type { Database } from "../db";
+import { getArticlePdfKey } from "../db/article-pdfs";
 import { findArticleByGuid, getArticlePageUrl } from "../db/articles";
 import { nextPageArticleCandidate } from "../db/page-article-queue";
-import { getPageContent } from "../db/page-contents";
+import { getPageContent, PAGE_CONTENT_RETRY_MS } from "../db/page-contents";
 import { feeds } from "../db/schema";
 import type { HostGate } from "../fetcher/host-gate";
 import { youtubeVideoId } from "../fetcher/youtube";
@@ -17,8 +18,10 @@ import type { Job } from "./job";
  * - 対象は、ページから抜く仕事（記事の URL のホスト。YouTube の動画の記事は oEmbed のホスト）、記事の一覧のページから
  *   作るフィードの記事のページの仕事（次に取る待ちの行の URL のホスト）、記事の一覧のページとサイトマップの方式の
  *   フィードの取得（一覧のページのホスト。サイトマップも同じホスト）
- * - ふつうのフィードと Discord の取得は、順番に並ばないので確かめない。抜けた行（抜けなかった記録を含む）がすでにある
- *   抜く仕事や、待ちの行の記事がすでにある記事のページの仕事のように、取りにいかないと分かる仕事も確かめない
+ * - ふつうのフィードと Discord の取得は、順番に並ばないので確かめない。抜けた行がすでにある抜く仕事、抜けなかった記録が
+ *   ある抜く仕事（開いたときに積んだ仕事は、記録から 1 日たつまで。docs/decisions/content.md の 14）、保管した PDF から
+ *   抜き直す抜く仕事（同じく 14、31）、待ちの行の記事がすでにある記事のページの仕事のように、取りにいかないと分かる
+ *   仕事も確かめない
  * - 読むのは行の中身と、行が指す記事や待ちの行（DB）と、プロセスのメモリ（同じホストへの順番）だけ。何も書かない
  */
 
@@ -30,7 +33,16 @@ export const SAME_HOST_REQUEUE_MAX_MS =
 export async function firstFetchHost(db: Database, job: Job, now: Date): Promise<string | null> {
   switch (job.type) {
     case "extract-page": {
-      if (await getPageContent(db, job.articleId)) return null;
+      // 抜く仕事（page-content.ts の extractPageContentOnce）と同じ条件で、取りにいくかを決める
+      const row = await getPageContent(db, job.articleId);
+      if (row?.status === "extracted") return null;
+      if (
+        row !== undefined &&
+        (!job.interactive || now.getTime() - row.attemptedAt.getTime() < PAGE_CONTENT_RETRY_MS)
+      ) {
+        return null;
+      }
+      if ((await getArticlePdfKey(db, job.articleId)) !== undefined) return null;
       const article = await getArticlePageUrl(db, job.articleId);
       if (!article?.url) return null;
       const videoId = youtubeVideoId(article.url);

@@ -81,6 +81,8 @@ type World = {
 async function createWorld(options: {
   links: string[];
   fetchJobsMemoryMib?: number;
+  /** PDF_MAX_MIB。省くと既定 */
+  pdfMaxMib?: number;
   images?: PageImageProcessor;
   /** 待たせずに返すページの URL */
   respond?: (url: URL) => Response | undefined;
@@ -118,6 +120,7 @@ async function createWorld(options: {
     now,
     // 本番の起動（main.ts）と同じく、設定の値と同じホストの順番を渡す
     fetchJobsMemoryMib: options.fetchJobsMemoryMib ?? readConfigValues({}).fetchJobsMemoryMib,
+    pdfMaxMib: options.pdfMaxMib ?? readConfigValues({}).pdfMaxMib,
     sameHostCheck: createSameHostCheck(db, hostGate),
   });
   const extractor: PageContentExtractor = {
@@ -265,6 +268,28 @@ describe("外の仕事のメモリの予算（ちょうどまでは入り、超�
       world.releaseOne();
       await vi.waitFor(async () => expect(await waitingExtracts()).toBe(8 - extract - 1));
       await vi.waitFor(() => expect(world.hanging()).toBe(extract));
+      expect(runningOf(world.queue, "extract-page")).toBe(extract);
+    },
+  );
+
+  it.each([
+    // PDF_MAX_MIB が 28MiB 以下なら 28MiB（ちょうどの 28 でも同じ）。超えたら PDF_MAX_MIB を確保する
+    { pdf: 28, mib: 140, extract: 5 },
+    { pdf: 35, mib: 140, extract: 4 },
+    { pdf: 35, mib: 139, extract: 3 },
+  ])(
+    "PDF_MAX_MIB が $pdf MiB なら、記事の中身の仕事は 28MiB と PDF_MAX_MIB の大きいほうを確保し、予算 $mib MiB で $extract 本動く",
+    async ({ pdf, mib, extract }) => {
+      const pdfMaxMib = readConfigValues({ PDF_MAX_MIB: String(pdf) }).pdfMaxMib;
+      const world = await createWorld({
+        links: distinctLinks(8),
+        fetchJobsMemoryMib: mib,
+        pdfMaxMib,
+      });
+      await vi.waitFor(() => expect(runningOf(world.queue, "extract-page")).toBe(extract));
+      world.advance(1);
+      await world.queue.enqueue([{ type: "clean-up-job-runs" }]);
+      await vi.waitFor(() => expect(world.ran).toContain("clean-up-job-runs"));
       expect(runningOf(world.queue, "extract-page")).toBe(extract);
     },
   );

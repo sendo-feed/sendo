@@ -1,4 +1,5 @@
 import { createRoute, OpenAPIHono, z } from "@hono/zod-openapi";
+import { getArticlePdfKey } from "../db/article-pdfs";
 import { isActiveTag, listArticleTagsFor } from "../db/article-tags";
 import { isDiscordArticle } from "../db/articles";
 import { dbNow } from "../db/clock";
@@ -16,8 +17,10 @@ import {
 import { imageSigner } from "../db/secrets";
 import { listSubscriptions } from "../db/subscriptions";
 import { loadPageContent } from "../fetcher/page-content";
+import { createResponseSlots, guardResponseBody, type ResponseSlots } from "../lib/response-slots";
 import { sanitizeHtmlWithImages } from "../lib/sanitize-html";
 import type { Platform } from "../platform";
+import { FIXED_VALUES } from "../platform/config-values";
 import type { AuthVariables } from "./auth";
 import { defaultHook } from "./hook";
 import {
@@ -117,6 +120,7 @@ const contentRoute = createRoute({
     "記事の本文（HTML）を返す。出どころは 2 つあり、source で選ぶ。",
     "- feed（既定）：フィードに入っていた本文。記事の hasContent が true のときだけ、取りにいく。",
     "- page：全文。記事のページから抜いた本文で、まだ抜いていなければ、このリクエストの中でページを取りにいって抜く（数秒かかることがある）。抜けなかったら 404（page_content_unavailable）で、1 日たつまで取りにいき直さない。Discord の投稿では、ページを取りにいかず、フィードの本文（投稿のテキストと埋め込み）を全文として返す。本文がなければ 404（page_content_unavailable）。",
+    "記事の URL が PDF で、Sendo が PDF を保管した記事では、page の応答に hasPdf（true）が付く。PDF は GET /api/v1/articles/{id}/pdf で取る。PDF から文字が抜けていなければ、404 にせず、html を空の文字列にして返す。",
     "HTML は Sendo がサニタイズしてある（決めたタグと属性だけ。スクリプトやスタイルはない）。それでも外部から来たデータなので、クライアントの側でも、信頼できない HTML として扱う。",
     "本文の中の画像は、中継を通る URL（/api/v1/images?…。オリジンは付けない）に書き換えてある。リンクは絶対の URL。",
     "引用（blockquote）の data-x-post 属性は、X の投稿の引用の印で、値は投稿の ID（数字だけの文字列）。Sendo が、引用の中の投稿のリンクから付けたもので、そのリンクと同じ投稿を指す。",
@@ -149,6 +153,10 @@ const contentRoute = createRoute({
                 description:
                   "求めた本文の種類（クエリの source と同じ）。feed はフィードに入っていた本文、page は全文（記事のページから抜いた本文。Discord の投稿では、フィードの本文）",
               }),
+              hasPdf: z.literal(true).optional().openapi({
+                description:
+                  "記事の URL が PDF で、Sendo が PDF を保管してある（source が page のときだけ付く。PDF のない記事では付かない）。PDF は GET /api/v1/articles/{id}/pdf で取る",
+              }),
             })
             .openapi("ArticleContent"),
         },
@@ -161,6 +169,87 @@ const contentRoute = createRoute({
     },
   },
 });
+
+const pdfRoute = createRoute({
+  method: "get",
+  path: "/articles/{id}/pdf",
+  summary: "記事の URL の PDF",
+  description: [
+    "記事の URL を取りにいって PDF が返った記事の、Sendo が保管した PDF を返す。全文（GET /api/v1/articles/{id}/content?source=page）の応答に hasPdf が付いた記事だけ、取りにいく。",
+    "保管したバイト列をそのまま、いつも全体で返す（Range 要求は受けない）。中身はあとから変わらない。",
+    "PDF は外部から来た信頼できないデータ。ブラウザーの PDF ビューアーで開かせず、クライアントの側で描く。",
+  ].join("\n"),
+  request: {
+    params: z.object({
+      id: z
+        .string()
+        .min(1)
+        .max(64)
+        .openapi({ param: { name: "id", in: "path" } }),
+    }),
+  },
+  responses: {
+    200: {
+      description: "PDF",
+      content: { "application/pdf": { schema: z.string().openapi({ format: "binary" }) } },
+    },
+    404: error("記事がない（not_found）か、その記事に保管した PDF がない（no_pdf）"),
+    429: {
+      description:
+        "同時に送っている PDF の応答の数が上限（同じ利用者で 4 本、全体で 32 本）に達した（too_many_pdf_responses）。Retry-After の秒数のあとで取り直す",
+      headers: z.object({
+        "Retry-After": z.string().openapi({ description: "取り直すまで待つ秒数" }),
+      }),
+      content: { "application/json": { schema: ErrorSchema } },
+    },
+  },
+});
+
+/**
+ * PDF を配る応答の枠（決定の 29）。プロセスのメモリに持つ。Platform ごとに 1 つ（本番では 1 つ。テストでは Platform
+ * を作るたびに新しくなる）
+ */
+const pdfResponseSlots = new WeakMap<Platform, ResponseSlots>();
+
+function pdfSlotsOf(platform: Platform): ResponseSlots {
+  let slots = pdfResponseSlots.get(platform);
+  if (slots === undefined) {
+    slots = createResponseSlots({
+      perUser: FIXED_VALUES.pdfResponsesPerUserCount.value,
+      total: FIXED_VALUES.pdfResponsesCount.value,
+    });
+    pdfResponseSlots.set(platform, slots);
+  }
+  return slots;
+}
+
+/** 上限に当たったときに、取り直すまで待たせる秒数（決定の 29 は、秒数を使う場所に置く） */
+const PDF_RETRY_AFTER_SECONDS = 5;
+
+/** PDF を配る応答を、送り始めてから送り終えるまでの期限（決定の 29） */
+const PDF_RESPONSE_TIMEOUT_MS = FIXED_VALUES.pdfResponseMinutes.value * 60 * 1000;
+
+/** PDF の応答をキャッシュしてよい期間（秒）。中身は変わらないので長めにし、本人の端末にだけ置かせる（決定の 29） */
+const PDF_MAX_AGE_SECONDS = 365 * 24 * 60 * 60;
+
+/**
+ * PDF の応答に付けるヘッダー（docs/decisions/content.md の 29）。PDF は相手が作った信頼できないデータなので、
+ * 同じオリジンで直接開かれても、スクリプトを動かさず、埋め込ませず、保存させる
+ */
+const PDF_HEADERS = {
+  "content-type": "application/pdf",
+  "x-content-type-options": "nosniff",
+  "content-security-policy": "default-src 'none'; sandbox",
+  "cross-origin-resource-policy": "same-origin",
+  "referrer-policy": "no-referrer",
+  "cache-control": `private, max-age=${PDF_MAX_AGE_SECONDS}, immutable`,
+  "accept-ranges": "none",
+};
+
+/** 保存するときの名前（記事の ID。元の名前は使わない）。名前に使えない文字は _ にする */
+function pdfFileName(articleId: string): string {
+  return `${articleId.replace(/[^A-Za-z0-9_-]/g, "_")}.pdf`;
+}
 
 const updateRoute = createRoute({
   method: "patch",
@@ -310,10 +399,12 @@ export function articlesApi(platform: Platform) {
       const pageUnavailable = () =>
         c.json(errorBody("page_content_unavailable", "could not extract the article page"), 404);
       let stored: string | null;
+      let hasPdf = false;
       if (source === "page" && !(await isDiscordArticle(db, id))) {
         const result = await loadPageContent(platform, platform.pageContent, id);
         if (result.status !== "ok") return pageUnavailable();
         stored = result.html;
+        hasPdf = result.pdf;
       } else {
         // フィードの本文。Discord の投稿では、全文（source=page）としても返す。ページを取りにいかず、
         // 抜けなかった記録も付けない。置き場を読むのに失敗したら、そのまま 5xx にする
@@ -332,7 +423,55 @@ export function articlesApi(platform: Platform) {
       const html = await sanitizeHtmlWithImages(stored, "about:blank", (url) =>
         images.toRelayUrl(url),
       );
-      return c.json({ html, source }, 200);
+      return c.json({ html, source, ...(hasPdf && { hasPdf: true as const }) }, 200);
+    })
+    .openapi(pdfRoute, async (c) => {
+      const { id } = c.req.valid("param");
+      // 読めるのは、全文と同じく、その記事が受信箱にある人だけ（決定の 29）
+      const article = await getInboxArticle(db, { userId: c.get("user").id, articleId: id });
+      if (!article) return c.json(errorBody("not_found", "article does not exist"), 404);
+      const key = await getArticlePdfKey(db, article.id);
+      if (key === undefined) return c.json(errorBody("no_pdf", "article has no pdf"), 404);
+      // 置き場のファイルを開く前に、同時に送っている応答の枠を取る。上限なら開かずに断る（決定の 29）
+      const release = pdfSlotsOf(platform).acquire(c.get("user").id);
+      if (release === null) {
+        return c.json(
+          errorBody("too_many_pdf_responses", "too many pdf responses are being sent"),
+          429,
+          { "retry-after": String(PDF_RETRY_AFTER_SECONDS) },
+        );
+      }
+      // 置き場を読むのに失敗したら、枠を返してから、そのまま 5xx にする。全体をメモリに読まず、少しずつ返す
+      let pdf: Awaited<ReturnType<typeof platform.content.openBytes>>;
+      try {
+        pdf = await platform.content.openBytes(key);
+      } catch (cause) {
+        release();
+        throw cause;
+      }
+      if (pdf === null) {
+        release();
+        return c.json(errorBody("no_pdf", "article has no pdf"), 404);
+      }
+      const headers = {
+        ...PDF_HEADERS,
+        "content-length": String(pdf.size),
+        "content-disposition": `attachment; filename="${pdfFileName(article.id)}"`,
+      };
+      // HEAD は本文を送らない（HTTP のサーバーは本文を読まずに捨て、取り消さない）。開いたファイルをすぐ閉じて枠を返す
+      if (c.req.method === "HEAD") {
+        await pdf.body.cancel().catch(() => {});
+        release();
+        return c.body(null, 200, headers);
+      }
+      // 送り終える・切断（書き始める前を含む）・送り始めてから期限での打ち切りのどれかで、ファイルを閉じて枠を返す
+      const body = guardResponseBody(pdf.body, {
+        release,
+        timeoutMs: PDF_RESPONSE_TIMEOUT_MS,
+        signal: c.req.raw.signal,
+      });
+      // c.body で返す（認証のミドルウェアが延ばしたセッションのクッキーも、一緒に返るように）
+      return c.body(body, 200, headers);
     })
     .openapi(updateRoute, async (c) => {
       const { id } = c.req.valid("param");

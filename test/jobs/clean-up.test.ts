@@ -79,6 +79,7 @@ describe("runCleanUp", () => {
       bellNotifications: 0,
       contents: 0,
       candidates: 0,
+      pdfFetchAttempts: 0,
       jobRuns: 0,
       systemSamples: 0,
       healthEvents: 0,

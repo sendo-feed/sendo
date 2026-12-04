@@ -529,6 +529,22 @@ export const pageContents = sqliteTable("page_contents", {
 });
 
 /**
+ * 記事の URL を取りにいって返った PDF の、置き場の名前（docs/decisions/content.md の 27〜30）。記事ごとに 1 行。
+ * 全員で共有する。PDF は置き場（ファイル）に `pdf/` で始まる名前で置き、記事の行は変えない（同期の 7）。
+ *
+ * - 書き留めてから PDF を置き、そのあとでこの行を入れる（決定の 4、28）。行はあとから変えない
+ * - 記事の行が消えると連鎖で消え、トリガーが削除と同じ文の中で名前を書き留める。1 日 1 回の片付けが PDF を消す
+ * - 保存容量は、名前ごとの管理行（content_sizes）で数える（docs/decisions/retention.md の 2）
+ */
+export const articlePdfs = sqliteTable("article_pdfs", {
+  articleId: text("article_id")
+    .primaryKey()
+    .references(() => articles.id, { onDelete: "cascade" }),
+  key: text("key").notNull().unique(),
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
+});
+
+/**
  * 記事の一覧のページで見つけて、まだ記事にしていない URL の待ちの行（docs/decisions/page-feeds.md の 1）。フィードと
  * 記事を見分ける鍵（guid）の組ごとに 1 行。全員で共有する。記事にした行は消し、諦めた行は 30 日残してから 1 日 1 回の
  * 片付けが消す。フィードが消えると連鎖で消える。保存容量に数える（トリガー。docs/decisions/retention.md の 2）
@@ -1758,6 +1774,26 @@ export const contentSizes = sqliteTable(
     articleBytes: integer("article_bytes").notNull().default(0),
   },
   (t) => [index("content_sizes_unmeasured_idx").on(t.bytes).where(sql`bytes is null`)],
+);
+
+/**
+ * フィードごとに PDF を読みにいった試みの記録（docs/decisions/content.md の 27）。応答が PDF と分かった時点で、本文を
+ * 読む前に 1 行足し、同じ文の中で直前 24 時間の数が上限に満たないことを確かめる。結果によらず数え、取り消さない。
+ * 記事の行とは結ばない（記事が消えても 24 時間は数える）。保存容量には数えない。24 時間より古い行は、1 日 1 回の片付けが
+ * 消す
+ */
+export const pdfFetchAttempts = sqliteTable(
+  "pdf_fetch_attempts",
+  {
+    id: text("id").primaryKey(),
+    feedId: text("feed_id").notNull(),
+    /** 試みを確保した時刻（DB の時計） */
+    attemptedAt: integer("attempted_at", { mode: "timestamp_ms" }).notNull(),
+  },
+  (t) => [
+    index("pdf_fetch_attempts_feed_idx").on(t.feedId, t.attemptedAt),
+    index("pdf_fetch_attempts_time_idx").on(t.attemptedAt),
+  ],
 );
 
 /** トリガーが書き込みと同時に更新する、記事の保管量。id = 1 の 1 行だけ */

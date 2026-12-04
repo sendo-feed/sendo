@@ -34,6 +34,7 @@ const UNITS = {
   hours: "時間",
   days: "日",
   mib: "MiB",
+  percent: "%",
   chars: "文字",
   count: "件",
   rows: "行",

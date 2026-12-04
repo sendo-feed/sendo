@@ -10,7 +10,12 @@ import { analyzeArticles, runAnalysisBackfill } from "./article-analyses";
 import { detectArticleLanguages } from "./article-languages";
 import { indexArticleSearch } from "./article-search";
 import { runBundleBellNotification, runSendBellNotification } from "./bell-notifications";
-import { runCleanUp, sweepBellNotifications, sweepJobRuns } from "./clean-up";
+import {
+  runCleanUp,
+  sweepBellNotifications,
+  sweepJobRuns,
+  sweepPdfFetchAttempts,
+} from "./clean-up";
 import { runFetchFeed } from "./fetch-feed";
 import { runSendHealthAlert } from "./health-alerts";
 import { runImportFeeds } from "./import-feeds";
@@ -66,6 +71,10 @@ export async function runJob(platform: Platform, job: Job): Promise<void> {
       console.info("cleaned up", { jobRuns: await sweepJobRuns(platform) });
       return;
     }
+    case "clean-up-pdf-fetch-attempts": {
+      console.info("cleaned up", { pdfFetchAttempts: await sweepPdfFetchAttempts(platform) });
+      return;
+    }
     case "maintain-translations": {
       const result = await maintainTranslations(platform);
       if (Object.values(result).some((count) => count > 0)) {
@@ -100,7 +109,9 @@ export async function runJob(platform: Platform, job: Job): Promise<void> {
       return;
     }
     case "extract-page": {
-      await extractPageContentOnce(platform, platform.pageContent, job.articleId);
+      await extractPageContentOnce(platform, platform.pageContent, job.articleId, {
+        interactive: job.interactive === true,
+      });
       return;
     }
     case "import-feeds": {

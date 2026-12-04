@@ -155,6 +155,7 @@ async function runServer(env: NodeEnv): Promise<void> {
   // 外の仕事は、メモリの予算の中で動かし、取り出す前に同じホストの順番を確かめる（docs/decisions/jobs.md の 2）
   const jobs = createSqliteJobQueue(database.db, {
     fetchJobsMemoryMib: configValues.fetchJobsMemoryMib,
+    pdfMaxMib: configValues.pdfMaxMib,
     sameHostCheck: createSameHostCheck(database.db, hostGate),
     onChange: () => status.updates.notify(),
   });

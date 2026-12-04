@@ -30,6 +30,7 @@ export type PoliteFetchOptions = Pick<
   | "allowUrl"
   | "discardBody"
   | "signal"
+  | "pdf"
 > & {
   /**
    * 時間の上限。関数なら、順番が来たときに呼んで決める（順番を待つ間に減った残りの時間を、上限にするため。

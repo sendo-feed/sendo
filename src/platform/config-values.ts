@@ -23,6 +23,8 @@ export type ConfigValueUnit =
   | "hours"
   | "days"
   | "mib"
+  /** 百分率の整数（0〜100） */
+  | "percent"
   | "chars"
   /** 件数 */
   | "count"
@@ -135,6 +137,48 @@ export const CONFIG_VALUES = {
     reason:
       "1 回の取得で何十件も出るフィードでも、本文を置く書き込みで 1 つの仕事を長くしない。ふつうのフィードの 1 回の新しい記事は 30 件に収まる",
     whenToChange: "一度に多くの記事を出すフィードで、本文なしの記事が多いときは増やす",
+  },
+  pdfMaxMib: {
+    env: "PDF_MAX_MIB",
+    default: 20,
+    min: 1,
+    max: 100,
+    unit: "mib",
+    decision: { file: "content.md", item: "27" },
+    summary:
+      "記事の URL が PDF のときに、取って保管する PDF 1 つの大きさの上限（超えた PDF は保管せず、元の URL へのリンクだけにする）",
+    reason:
+      "ふつうの資料の PDF が収まる。取ってから文字を抜くまでメモリに持つ PDF の本体は、外の仕事の予算（FETCH_JOBS_MEMORY_MIB）の中に入り、記事のページの仕事の量（ページと本文の画像の 28MiB）を超えないので、既定では記事の中身の仕事の重なり方を変えない（抜く処理が伸ばしたデータの分は、Rust の作業の領域として別）",
+    whenToChange:
+      "大きな PDF の記事が多く、リンクだけになるのが困るときは増やす。ディスクが小さいときは減らす。28 より大きくすると、記事の中身の仕事 1 本が確保する量がこの値になり、同じ予算で重なる本数が減る。予算より大きくはできないので、予算（FETCH_JOBS_MEMORY_MIB）より大きくしたいときは、予算も増やす",
+  },
+  pdfStoragePercent: {
+    env: "PDF_STORAGE_PERCENT",
+    default: 25,
+    min: 1,
+    max: 100,
+    unit: "percent",
+    decision: { file: "content.md", item: "28" },
+    summary:
+      "保管した PDF の合計の上限。保存容量の上限（STORAGE_LIMIT_MIB）に対する割合。超える PDF は保管せず、元の URL へのリンクだけにする",
+    reason:
+      "フィードを出す側が PDF の記事を大量に出しても、保存容量の 4 分の 3 を、PDF でない記事と本文のために残す",
+    whenToChange:
+      "PDF の記事を多く読み、リンクだけになるのが困るときは増やす（PDF は記事と一緒にしか消えないので、届くと、記事が片付けられるまで新しい PDF はリンクだけになる）。PDF でない記事の保管を優先したいときは減らす",
+  },
+  pdfFetchesPerFeedPerDayCount: {
+    env: "PDF_FETCHES_PER_FEED_PER_DAY_COUNT",
+    default: 20,
+    min: 1,
+    max: 200,
+    unit: "times",
+    decision: { file: "content.md", item: "27" },
+    summary:
+      "1 つのフィードが、直前の 24 時間（UTC の 1 日ではない）に PDF を読みにいける回数。応答が PDF と分かった時点で、本文を読む前に 1 回分を確保し、そのあとの結果（保管した、時間切れ、大きさの上限を超えたなど）によらず数える。確保できなければ本文を読まず、元の URL へのリンクだけにする。記事の一覧のページとサイトマップから作るフィードでは、一時的な失敗としてやり直す",
+    reason:
+      "IR の資料のように PDF を出すフィードの 1 日の数が収まる。1 つのフィードが PDF の本文を読んで外の仕事の予算を持ち続けられる長さを、1 日に 20 回 × PDF の時間の上限（60 秒）で 20 分ほどに抑え、1 日に保管する量も、既定の大きさの上限（20MiB）で 400MiB ほどに抑える",
+    whenToChange:
+      "1 日に多くの PDF を出すフィードや、時間切れで試みを使い切るフィードで、リンクだけになるのが困るときや、記事の一覧のページとサイトマップから作るフィードで、見出しのない PDF の行が記事にならないのが困るときは増やす（増やすと、1 つのフィードが予算を持ち続けられる長さも延びる）",
   },
   storageLimitMib: {
     env: "STORAGE_LIMIT_MIB",
@@ -1408,6 +1452,18 @@ export const FIXED_VALUES = {
   },
   pageFetchBytes: { value: 3145728, unit: "bytes", decision: { file: "content.md", item: "12" } },
   pageFetchSeconds: { value: 10, unit: "seconds", decision: { file: "content.md", item: "12" } },
+  /** 記事の URL が PDF のときに取る時間の上限（pageFetchSeconds の代わり） */
+  pdfFetchSeconds: { value: 60, unit: "seconds", decision: { file: "content.md", item: "27" } },
+  /** PDF を配る API で、同じ利用者に同時に送っている応答の数の上限 */
+  pdfResponsesPerUserCount: {
+    value: 4,
+    unit: "count",
+    decision: { file: "content.md", item: "29" },
+  },
+  /** PDF を配る API で、全体で同時に送っている応答の数の上限 */
+  pdfResponsesCount: { value: 32, unit: "count", decision: { file: "content.md", item: "29" } },
+  /** PDF を配る応答を、送り始めてから送り終えるまでの期限 */
+  pdfResponseMinutes: { value: 5, unit: "minutes", decision: { file: "content.md", item: "29" } },
   pageContentRetryDays: { value: 1, unit: "days", decision: { file: "content.md", item: "14" } },
   sameHostIntervalSeconds: {
     value: 1,
