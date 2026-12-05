@@ -200,6 +200,23 @@ describe("予算のちょうどまで（docs/decisions/retention.md の 8）", (
     expect(await used(platform, feed.id)).toBe(await recounted(feed.id));
   });
 
+  it("本文のない記事が先に並んでいても、本文を確保した記事の行の分の空きを使わず、本文だけを残さない", async () => {
+    const { platform, served } = world();
+    const one = await articleBytes(platform, served);
+    const body = `<p>${"本".repeat(200)}</p><ul><li>項目</li></ul>`;
+    const probe = await newFeed(platform, served, [{ guid: "p2", body }]);
+    await runFetchFeed(platform, probe.id);
+    const whole = (await used(platform, probe.id)) ?? 0;
+    // 本文なしの a1 が先、本文付きの a2 が後。両方は入らず、どちらか 1 件だけが入る予算
+    const feed = await newFeed(platform, served, [{ guid: "a1" }, { guid: "a2", body }]);
+    setFeedStorageBudgetBytes(platform, whole + one - 1);
+    expect(await runFetchFeed(platform, feed.id)).toEqual({ status: "feed-storage-full" });
+    // 本文を確保した a2 が入り、a1 は次の取得で試す。本文だけが残ることはない
+    expect(await guidsOf(feed.id)).toEqual(["a2"]);
+    expect(await used(platform, feed.id)).toBe(whole);
+    expect(await used(platform, feed.id)).toBe(await recounted(feed.id));
+  });
+
   it("入らない本文付きの記事があっても、取得を繰り返して確保が積み上がらず、予算に収まるほかの記事は入る", async () => {
     const { platform, served } = world();
     const one = await articleBytes(platform, served);
