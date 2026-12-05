@@ -46,6 +46,7 @@ import {
   loadNativeModule,
   readEmbeddingModelFiles,
 } from "./native";
+import { createPdfTextExtractor, verifyPdfTextExtractor } from "./pdf-text";
 import { startScheduler } from "./scheduler";
 import { createNodeServer, createNodeWebSocketServer } from "./server";
 import { createNodeStatusUpdates } from "./status-updates";
@@ -74,8 +75,8 @@ function embeddingModelDirectory(env: NodeEnv): string {
 }
 
 /**
- * Rust の処理を読み込み、記事のページから本文を抜く実装、言語を調べる実装、記事を解析する実装を
- * 作る。イメージには必ず入っているので、読み込めなければ起動を止める（docs/decisions/container.md の 2）
+ * Rust の処理を読み込み、記事のページから本文を抜く実装、PDF から文字を抜く実装、言語を調べる実装、記事を
+ * 解析する実装を作る。イメージには必ず入っているので、読み込めなければ起動を止める（docs/decisions/container.md の 2）
  */
 async function loadNativeFeatures(env: NodeEnv) {
   const file = nativeModulePath(env);
@@ -92,8 +93,15 @@ async function loadNativeFeatures(env: NodeEnv) {
   } catch (error) {
     throw new Error("could not load the embedding model", { cause: error });
   }
+  // PDF の文字を抜く実行ファイルは、ネイティブのモジュールと同じディレクトリに置く。起動するときに、本番と同じ
+  // 上限の下で実際に起こして小さな PDF を抜き、抜けなければ起動を止める（docs/decisions/content.md の 31）
+  const pdfText = createPdfTextExtractor({
+    command: path.join(path.dirname(file), "sendo-pdf-text"),
+  });
+  await verifyPdfTextExtractor(pdfText);
   return {
     pageContent: createPageContentExtractor(native),
+    pdfText,
     pageFeed: createPageFeedReader(native),
     languageDetection: createLanguageDetector(native),
     articleAnalysis,

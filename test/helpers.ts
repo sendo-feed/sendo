@@ -27,6 +27,7 @@ import type {
   LanguageDetector,
   PageContentExtractor,
   PageFeedReader,
+  PdfTextExtractor,
   Platform,
   StatusUpdates,
   SyncUpdates,
@@ -132,6 +133,13 @@ const unusedPageContent: PageContentExtractor = {
   readArticlePage: unusedReadArticlePage,
 };
 
+/** テストで呼ばれたら失敗させる、PDF の文字の抜き出し。使うテストは差し替える */
+const unusedPdfText: PdfTextExtractor = {
+  async extract() {
+    throw new Error("pdf text extraction is not set up in this test; pass pdfText");
+  },
+};
+
 /** テストで呼ばれたら失敗させる、一覧のページのカードの読み取り。使うテストは差し替える */
 const unusedPageFeed: PageFeedReader = {
   async findCards() {
@@ -190,6 +198,7 @@ export function fakeArticleAnalysis() {
 /** Rust の処理を使わないテストで、Platform に渡すもの（呼ばれたら失敗する） */
 export const unusedNative = {
   pageContent: unusedPageContent,
+  pdfText: unusedPdfText,
   pageFeed: unusedPageFeed,
   languageDetection: unusedLanguageDetection,
   articleAnalysis: unusedArticleAnalysis,
@@ -269,6 +278,7 @@ export function createTestPlatform(overrides: Partial<Platform> = {}) {
     externalCalls: createExternalCallCounter(),
     health: createHealthRegistry(),
     pageContent: unusedPageContent,
+    pdfText: unusedPdfText,
     pageFeed: unusedPageFeed,
     languageDetection: unusedLanguageDetection,
     articleAnalysis: unusedArticleAnalysis,

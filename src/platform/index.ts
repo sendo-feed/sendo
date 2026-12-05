@@ -5,8 +5,8 @@
  * アプリ（api/、jobs/ など）は、ここのインターフェース越しに使い、テストでは差し替える。
  * 実装と入口（main.ts）は platform/node/ にある（docs/decisions/tech-stack.md の 3、docs/decisions/container.md）。
  *
- * Rust の処理（pageContent、languageDetection、articleAnalysis）は Platform の必須の項目で、読み込めなければ
- * 起動しない（docs/decisions/container.md の 2）。
+ * Rust の処理（pageContent、pdfText、languageDetection、articleAnalysis）は Platform の必須の項目で、読み込めなければ
+ * 起動しない（docs/decisions/container.md の 2）。pdfText は、起動するときに実際に子のプロセスを起こして確かめる。
  */
 import type { SQL } from "drizzle-orm";
 import type { Context } from "hono";
@@ -285,6 +285,26 @@ export interface PageContentExtractor {
     contentType: string | null;
     url: string;
   }): Promise<ArticlePage>;
+}
+
+/**
+ * PDF から抜いた文字（docs/decisions/content.md の 31）。html は段落の `<p>` とページの区切りの `<hr>` だけで、
+ * サニタイズしていない（サニタイズは呼ぶ側）。title は文書情報のタイトル（なければ空）
+ */
+export type PdfTextResult =
+  | { status: "ok"; html: string; title: string }
+  /** 子のプロセスが落ちた・止めた・出力の形が違う、または読めない PDF。抜けなかったものとして記録する */
+  | { status: "failed"; reason: string }
+  /** 子のプロセスを起こせなかった（sendo の側の問題）。仕事をやり直す */
+  | { status: "unavailable"; reason: string };
+
+/**
+ * PDF のバイト列から文字を抜く（docs/decisions/content.md の 31）。抜くたびに、メモリを OS で限った短命の子の
+ * プロセス（Rust の実行ファイル）を起こす。返す Promise は、子のプロセスが終わってから決まる（Rust の作業の
+ * 領域を、そこで返すため。docs/decisions/jobs.md の 2）
+ */
+export interface PdfTextExtractor {
+  extract(bytes: Uint8Array): Promise<PdfTextResult>;
 }
 
 export interface LanguageDetectionResult {
@@ -583,6 +603,8 @@ export interface Platform {
   configValues: ConfigValues;
   /** 記事のページから本文を抜く（Rust） */
   pageContent: PageContentExtractor;
+  /** PDF から文字を抜く（Rust の実行ファイルを子のプロセスで起こす） */
+  pdfText: PdfTextExtractor;
   /** 記事の一覧のページから記事のカードを見つける（Rust） */
   pageFeed: PageFeedReader;
   /** 記事の主言語を調べる（Rust） */

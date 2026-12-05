@@ -21,7 +21,7 @@ Sendo のサーバー本体。REST API、MCP、フィードの取得ジョブを
 - `pnpm check`：検査とテストをまとめて実行する。変更したら、コミットの前に必ず通す
 - `pnpm format`：整形して、直せる lint の指摘を直す
 - `pnpm test`：テスト（Vitest）。先に `pnpm build:native` と `pnpm model:prepare` が要る
-- `pnpm build:native`：Rust（`crates/`）をネイティブのモジュール（`native/sendo.node`）にする
+- `pnpm build:native`：Rust（`crates/`）をネイティブのモジュール（`native/sendo.node`）と、PDF の文字を抜く実行ファイル（`native/sendo-pdf-text`）にする
 - `pnpm model:prepare`：埋め込みのモデルを用意する（`scripts/prepare-embedding-model.mjs`）
 - `pnpm build`：バンドルを作る
 - `pnpm config:docs`：`src/platform/config-values.ts` を変えたら、`.env.example` と手引きの表を作り直して一緒にコミットする

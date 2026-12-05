@@ -51,14 +51,14 @@ corepack enable pnpm
 git clone https://github.com/sendo-feed/sendo.git
 cd sendo
 pnpm install
-pnpm build:native                             # Rust の処理をネイティブのモジュールにする
+pnpm build:native                             # Rust の処理をネイティブのモジュールと実行ファイルにする
 pnpm model:prepare                            # 埋め込みのモデルを取って確かめ、変換する（約 530MB を取る）
 cp .env.example .env                          # 設定（なくても動く）
 pnpm token:create --email you@example.com     # ユーザーとアクセストークンを作る
 pnpm dev
 ```
 
-`pnpm dev` は、ソースを [tsx](https://tsx.is/) でそのまま動かし、変更を見て動かし直します（`http://localhost:8787`）。`.env` があれば読みます。データは `.data/` に置き、マイグレーションは起動時に当てます。Rust のモジュールと埋め込みのモデルがなければ起動しないので、先に `pnpm build:native` と `pnpm model:prepare` を実行します（`crates/` を変えたときは `pnpm build:native` も）。モデルは `models/potion-multilingual-128m/` に用意し、取ってきた元のファイルは `models/.cache/` に残すので、2 回目からは取りにいきません。
+`pnpm dev` は、ソースを [tsx](https://tsx.is/) でそのまま動かし、変更を見て動かし直します（`http://localhost:8787`）。`.env` があれば読みます。データは `.data/` に置き、マイグレーションは起動時に当てます。Rust のモジュール（PDF の文字を抜く実行ファイルを含む）と埋め込みのモデルがなければ起動しないので、先に `pnpm build:native` と `pnpm model:prepare` を実行します（`crates/` を変えたときは `pnpm build:native` も）。モデルは `models/potion-multilingual-128m/` に用意し、取ってきた元のファイルは `models/.cache/` に残すので、2 回目からは取りにいきません。
 
 `pnpm token:create` は、ユーザーがいなければ作り、アクセストークン（`sendo_` で始まる文字列）を発行します。トークンは一度だけ表示されるので、控えておいてください。DB にはハッシュだけを置きます。
 
@@ -210,9 +210,9 @@ Sendo が OAuth の認可サーバーになり、許可の画面は sendo-reader
 | `pnpm typecheck` | 型チェック |
 | `pnpm lint` | lint と整形の確認（Biome） |
 | `pnpm format` | 整形して、直せる lint の指摘を直す |
-| `pnpm test` | テスト（Vitest、Node）。テストファイルごとに一時ディレクトリの SQLite を開き、マイグレーションを当てる（`test/db.ts`）。Rust を使うテストは `native/sendo.node` を読み込むので、先に `pnpm build:native` が要る。本物の埋め込みのモデルを読み込むテスト（`test/platform/node/analysis-model.test.ts`）のために、`pnpm model:prepare` も要る |
+| `pnpm test` | テスト（Vitest、Node）。テストファイルごとに一時ディレクトリの SQLite を開き、マイグレーションを当てる（`test/db.ts`）。Rust を使うテストは `native/sendo.node` を読み込み、PDF のテストは `native/sendo-pdf-text` を起こすので、先に `pnpm build:native` が要る。本物の埋め込みのモデルを読み込むテスト（`test/platform/node/analysis-model.test.ts`）のために、`pnpm model:prepare` も要る |
 | `pnpm check:rust` | Rust（`crates/`）の整形の確認（rustfmt）、lint（clippy）、テスト（cargo test） |
-| `pnpm build:native` | Rust を napi-rs のネイティブのモジュール（`native/sendo.node`）にする（`pnpm dev` とテストが読み込むので、その前に要る） |
+| `pnpm build:native` | Rust を napi-rs のネイティブのモジュール（`native/sendo.node`）と、PDF の文字を抜く実行ファイル（`native/sendo-pdf-text`。抜くたびに子のプロセスとして起こす）にする（`pnpm dev` とテストが使うので、その前に要る） |
 | `pnpm model:prepare` | 記事の解析の埋め込みのモデルを取り、SHA-256 を確かめて変換する（`pnpm dev` とテストの前に要る） |
 | `pnpm build` | バンドル（`dist/node/sendo.mjs`）を作る（`DATA_DIR=<ディレクトリ> pnpm start` で動かせる） |
 | `pnpm start` | バンドルを手元の Node で動かす（`DATA_DIR` にデータを置く） |

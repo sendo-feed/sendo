@@ -1,23 +1,48 @@
+import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { eq } from "drizzle-orm";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { createApp } from "../../src/app";
 import { getArticlePdfKey } from "../../src/db/article-pdfs";
 import { CONTENT_NOTE_GRACE_MS, noteContentKeys } from "../../src/db/content";
 import { getPageContent } from "../../src/db/page-contents";
 import { articles } from "../../src/db/schema";
 import { readEvictionCandidates, readStorageUsage } from "../../src/db/storage";
+import { createAccessToken } from "../../src/db/tokens";
 import { pdfTotalLimitBytes } from "../../src/fetcher/article-pdf";
+import { PdfTextUnavailableError } from "../../src/fetcher/page-content";
+import { rustWorkArea } from "../../src/fetcher/rust-work-area";
 import { runJob } from "../../src/jobs";
 import { runCleanUp } from "../../src/jobs/clean-up";
 import { runFetchFeed } from "../../src/jobs/fetch-feed";
-import type { ObjectStore, PageContentExtractor, Platform } from "../../src/platform";
+import type { Job } from "../../src/jobs/job";
+import type {
+  ArticleAnalyzer,
+  LanguageDetector,
+  ObjectStore,
+  PageContentExtractor,
+  PdfTextExtractor,
+  Platform,
+} from "../../src/platform";
+import { readTranslationConfig, type TranslationConfig } from "../../src/platform/config";
 import { type ConfigValues, FIXED_VALUES } from "../../src/platform/config-values";
 import { createSqliteJobQueue } from "../../src/platform/node/job-queue";
+import { createLanguageDetector, loadNativeModule } from "../../src/platform/node/native";
+import { createPdfTextExtractor } from "../../src/platform/node/pdf-text";
 import { defaultConfigValues } from "../../src/platform/resolve-config-values";
-import { testDb } from "../db";
+import { createClaudeTranslator } from "../../src/translation/claude";
+import { NATIVE_MODULE, PDF_TEXT_EXECUTABLE, testDb } from "../db";
+import {
+  hugeXrefWidthPdf,
+  IR_PDF_WORD,
+  imageOnlyPdf,
+  irPdf,
+  objectStreamBomb,
+} from "../fixtures/pdfs";
 import {
   addToInbox,
   createTestPlatform,
   createUser,
+  fakeArticleAnalysis,
   fakeFetch,
   requestApp,
   setStorageLimitBytes,
@@ -48,7 +73,7 @@ const rss = (links: readonly string[]) =>
     ${links.map((link, i) => `<item><title>決算短信 ${i}</title><link>${link}</link><guid>${i}</guid><description>要約</description></item>`).join("")}
   </channel></rss>`;
 
-/** 抜く処理は呼ばれないはず（PDF は抜く処理に渡さない。文字を抜くのは #656） */
+/** HTML の抜く処理は呼ばれないはず（PDF は HTML の抜く処理に渡さない。PDF の文字は pdfText で抜く） */
 function unusedExtractor() {
   const calls: string[] = [];
   const extractor: PageContentExtractor = {
@@ -57,6 +82,18 @@ function unusedExtractor() {
       return null;
     },
     readArticlePage: unusedReadArticlePage,
+  };
+  return { extractor, calls };
+}
+
+/** PDF の文字を抜く処理。テストの既定の PDF は文字のない中身なので、いつも抜けなかったと返す */
+function failingPdfText() {
+  const calls: Uint8Array[] = [];
+  const extractor: PdfTextExtractor = {
+    async extract(bytes) {
+      calls.push(bytes);
+      return { status: "failed", reason: "the test pdf has no text" };
+    },
   };
   return { extractor, calls };
 }
@@ -74,6 +111,12 @@ async function setUp(
     /** 本物のジョブの表を使う（開いたときの抜く仕事の枠を確かめる） */
     queue?: boolean;
     configValues?: Partial<ConfigValues>;
+    /** 返す PDF（既定は、文字のない中身の、`%PDF-` で始まるバイト列） */
+    bytes?: Uint8Array;
+    /** PDF の文字を抜く処理（既定は、いつも抜けなかったと返す） */
+    pdfText?: PdfTextExtractor;
+    languageDetection?: LanguageDetector;
+    articleAnalysis?: ArticleAnalyzer;
   } = {},
 ) {
   const user = await createUser();
@@ -86,7 +129,7 @@ async function setUp(
       (_, i) => `https://${i + 1}-${host}/ir/report.pdf`,
     ),
   ];
-  const bytes = pdfBytes();
+  const bytes = options.bytes ?? pdfBytes();
   let now = new Date();
   let respond: Respond =
     options.pdf ??
@@ -104,6 +147,7 @@ async function setUp(
     return new Response(rss(links));
   });
   const page = unusedExtractor();
+  const pdfText = failingPdfText();
   const clock = () => now;
   const jobs = options.queue
     ? createSqliteJobQueue(createTestPlatform().platform.db, { now: clock })
@@ -112,6 +156,9 @@ async function setUp(
     fetch: fetched.fetch,
     now: clock,
     pageContent: page.extractor,
+    pdfText: options.pdfText ?? pdfText.extractor,
+    ...(options.languageDetection && { languageDetection: options.languageDetection }),
+    ...(options.articleAnalysis && { articleAnalysis: options.articleAnalysis }),
     ...(jobs && { jobs }),
     configValues: { ...defaultConfigValues(), ...options.configValues },
   });
@@ -154,6 +201,8 @@ async function setUp(
     link,
     bytes,
     extractorCalls: page.calls,
+    /** 既定の PDF の文字を抜く処理に渡したバイト列 */
+    pdfTextCalls: pdfText.calls,
     pdfFetches: () => fetched.calls.filter((call) => call.url === link),
     allPdfFetches: () => fetched.calls.filter((call) => links.includes(call.url)),
     setRespond: (next: Respond) => {
@@ -221,7 +270,9 @@ describe("記事の URL が PDF のとき、保管して配る", () => {
     // PDF は抜く処理（HTML の）に渡さない
     expect(t.extractorCalls).toEqual([]);
     await expectStoredOnce(t);
-    // 文字はまだ抜かないので、抜けなかったと記録する（取りにいき直さない）
+    // 保管した PDF のバイト列から文字を抜く。テストの PDF は文字のない中身なので、抜けなかったと記録する
+    // （取りにいき直さない）
+    expect(t.pdfTextCalls).toEqual([t.bytes]);
     expect(await getPageContent(t.platform.db, t.article.id)).toMatchObject({ status: "failed" });
 
     const pdf = await requestApp(t.platform, t.pdfPath, { token: t.user.token });
@@ -1177,5 +1228,248 @@ describe("PDF を配る応答の同時の数と期限（決定の 29）", () => 
     const res = await open(t.user.token);
     expect(res.status).toBe(200);
     await res.body?.cancel();
+  });
+});
+
+describe("保管した PDF から文字を抜き、全文にする（決定の 31）", () => {
+  const realPdfText = () => createPdfTextExtractor({ command: PDF_TEXT_EXECUTABLE });
+  const detector = createLanguageDetector(loadNativeModule(NATIVE_MODULE));
+
+  /** 積まれた仕事のうち、type のものを順に（続きも含めて）動かす */
+  async function runEnqueued(t: Setup, type: Job["type"]) {
+    for (let job = t.enqueued.find((j) => j.type === type); job; ) {
+      t.enqueued.splice(t.enqueued.indexOf(job), 1);
+      await runJob(t.platform, job);
+      job = t.enqueued.find((j) => j.type === type);
+    }
+  }
+
+  async function searchByMcp(t: Setup, keyword: string) {
+    const { token } = await createAccessToken(t.platform.db, {
+      userId: t.user.id,
+      name: "search test",
+      now: new Date(),
+      purpose: "mcp",
+      scopes: ["read"],
+    });
+    const client = new Client({ name: "search test", version: "0.0.0" });
+    await client.connect(
+      new StreamableHTTPClientTransport(new URL("https://sendo.example.com/mcp"), {
+        fetch: async (input, init) =>
+          createApp(t.platform).request(input instanceof Request ? input : String(input), init),
+        requestInit: { headers: { authorization: `Bearer ${token}` } },
+      }),
+    );
+    const result = await client.callTool({ name: "search_articles", arguments: { keyword } });
+    await client.close();
+    return (result.structuredContent as { articles: { id: string }[] }).articles.map((a) => a.id);
+  }
+
+  /** PDF の文字を抜く処理の差し替え。決めた HTML を返す */
+  const fixedPdfText = (html: string): PdfTextExtractor => ({
+    async extract() {
+      return { status: "ok", html, title: "" };
+    },
+  });
+
+  const content = async (t: Setup) => {
+    const res = await requestApp(t.platform, t.contentPath, { token: t.user.token });
+    expect(res.status).toBe(200);
+    return (await res.json()) as { html: string; hasPdf?: boolean };
+  };
+
+  it("日本語の IR の資料の形の PDF から抜いた文字が全文になり、HTML の全文と同じ仕事が走って、search_articles で見つかる", async () => {
+    const analysis = fakeArticleAnalysis();
+    const t = await setUp({
+      bytes: irPdf(),
+      pdfText: realPdfText(),
+      languageDetection: detector,
+      articleAnalysis: analysis,
+    });
+    // 訳す設定のあるデプロイ（訳すかを決める仕事は、API キーがあるときだけ積む）。Claude API は呼ばない
+    t.platform.translator = createClaudeTranslator({
+      ...(readTranslationConfig(
+        { ANTHROPIC_API_KEY: "sk-test-secret" },
+        defaultConfigValues().translationLongThresholdChars,
+      ) as TranslationConfig),
+      fetch: async () => new Response(null, { status: 503 }),
+      now: () => new Date(),
+    });
+    t.enqueued.length = 0;
+    await extractJob(t);
+
+    // 抜いた文字が全文（ページの本文）になり、全文の API は本文と PDF があることを返す
+    const row = await getPageContent(t.platform.db, t.article.id);
+    expect(row).toMatchObject({ status: "extracted" });
+    expect(row?.html).toContain(IR_PDF_WORD);
+    expect(row?.html).toMatch(/^<p>2026年12月3日伊藤忠商事株式会社<\/p>.*<hr>/);
+    expect(await content(t)).toEqual({ html: row?.html, source: "page", hasPdf: true });
+
+    // HTML の全文を抜いたときと同じ仕事を積む（docs/decisions/jobs.md の 13）
+    expect(t.enqueued.map((job) => job.type).sort()).toEqual([
+      "analyze-articles",
+      "detect-article-languages",
+      "index-article-search",
+    ]);
+    // 言語の判定は、抜いた全文を page として判定し、訳すかを決める仕事を積む
+    await runEnqueued(t, "detect-article-languages");
+    expect(
+      (
+        await testDb
+          .prepare(
+            "SELECT language FROM article_languages WHERE article_id = ? AND source = 'page'",
+          )
+          .bind(t.article.id)
+          .all()
+      ).results,
+    ).toEqual([{ language: "ja" }]);
+    expect(t.enqueued).toContainEqual(
+      expect.objectContaining({ type: "decide-translations", articleIds: [t.article.id] }),
+    );
+    // 解析は、抜いた全文を使う
+    await runEnqueued(t, "analyze-articles");
+    expect(JSON.stringify(analysis.analyze.mock.calls)).toContain(IR_PDF_WORD);
+    // 検索の索引に入り、MCP の search_articles で見つかる
+    await runEnqueued(t, "index-article-search");
+    expect(await searchByMcp(t, IR_PDF_WORD)).toEqual([t.article.id]);
+  });
+
+  it("文字のない PDF（画像だけ）は、PDF を配ったまま、全文は抜けなかったと記録する", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const bytes = imageOnlyPdf();
+    const t = await setUp({ bytes, pdfText: realPdfText() });
+    await extractJob(t);
+    expect(await getPageContent(t.platform.db, t.article.id)).toMatchObject({ status: "failed" });
+    expect(await content(t)).toEqual({ html: "", source: "page", hasPdf: true });
+    const pdf = await requestApp(t.platform, t.pdfPath, { token: t.user.token });
+    expect(new Uint8Array(await pdf.arrayBuffer())).toEqual(bytes);
+  });
+
+  it.each([
+    ["伸ばすと子のプロセスの上限を超える", objectStreamBomb],
+    ["xref の /W に大きな値を書いた", async () => hugeXrefWidthPdf()],
+  ])(
+    "%s PDF でも、sendo のプロセスは落ちず、抜けなかったと記録して PDF を配る",
+    async (_, make) => {
+      vi.spyOn(console, "warn").mockImplementation(() => {});
+      const bytes = await make();
+      const t = await setUp({ bytes, pdfText: realPdfText() });
+      await extractJob(t);
+      expect(await getPageContent(t.platform.db, t.article.id)).toMatchObject({ status: "failed" });
+      expect(await content(t)).toEqual({ html: "", source: "page", hasPdf: true });
+      expect(rustWorkArea.inUse).toBe(0);
+      // 仕事としてはやり直さない（抜けなかった記録があれば、取り込んだときの仕事は何もしない）
+      await extractJob(t);
+      expect(t.pdfFetches()).toHaveLength(1);
+    },
+  );
+
+  it("抜くのに時間のかかる PDF は、子のプロセスを止めて抜けなかったと記録し、仕事は止まらない。作業の領域は子が終わってから返す", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const slow = createPdfTextExtractor({
+      command: "/bin/sh",
+      prefixArgs: ["-c", "exec sleep 30", "sh"],
+      killMs: 300,
+    });
+    let heldWhileRunning = false;
+    const t = await setUp({
+      bytes: irPdf(),
+      pdfText: {
+        async extract(bytes) {
+          heldWhileRunning = rustWorkArea.inUse === 1;
+          return slow.extract(bytes);
+        },
+      },
+    });
+    const started = Date.now();
+    await extractJob(t);
+    expect(Date.now() - started).toBeLessThan(10_000);
+    expect(heldWhileRunning).toBe(true);
+    expect(rustWorkArea.inUse).toBe(0);
+    expect(await getPageContent(t.platform.db, t.article.id)).toMatchObject({ status: "failed" });
+    expect(JSON.stringify(warn.mock.calls)).toContain("killed after the time limit");
+  });
+
+  it("子のプロセスを起こせなければ、抜けなかったとは記録せず、仕事をやり直す。やり直しは取りにいかずに保管した PDF から抜く", async () => {
+    const t = await setUp({
+      bytes: irPdf(),
+      pdfText: createPdfTextExtractor({ command: "/nonexistent/sendo-pdf-text" }),
+    });
+    await expect(extractJob(t)).rejects.toBeInstanceOf(PdfTextUnavailableError);
+    expect(rustWorkArea.inUse).toBe(0);
+    expect(await getPageContent(t.platform.db, t.article.id)).toBeUndefined();
+    await expectStoredOnce(t);
+
+    await extractJob(t, { ...t.platform, pdfText: realPdfText() });
+    expect(t.pdfFetches()).toHaveLength(1);
+    expect((await getPageContent(t.platform.db, t.article.id))?.html).toContain(IR_PDF_WORD);
+  });
+
+  it("抜けなかった記録から 1 日たって開くと、開いたときの仕事が、取りにいかずに保管した PDF から抜き直す", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    let pdfText: PdfTextExtractor = {
+      async extract() {
+        return { status: "failed", reason: "killed" };
+      },
+    };
+    const t = await setUp({
+      queue: true,
+      bytes: irPdf(),
+      pdfText: { extract: (bytes) => pdfText.extract(bytes) },
+    });
+    await t.runExtractJobs();
+    expect(await getPageContent(t.platform.db, t.article.id)).toMatchObject({ status: "failed" });
+
+    pdfText = realPdfText();
+    t.advance(FIXED_VALUES.pageContentRetryDays.value * 24 * 60 * 60 * 1000 + 60_000);
+    // 開いたときは抜かず、抜く仕事を積むだけ（決定の 14）
+    expect(await content(t)).toEqual({ html: "", source: "page", hasPdf: true });
+    await t.runExtractJobs();
+    expect(t.pdfFetches()).toHaveLength(1);
+    expect((await content(t)).html).toContain(IR_PDF_WORD);
+  });
+
+  it("抜いた全文は、保存する前と返すときにサニタイズする", async () => {
+    const text = "決算の説明".repeat(30);
+    const t = await setUp({
+      pdfText: fixedPdfText(
+        `<p onclick="alert(1)">${text}</p><script>alert(1)</script><hr><p><a href="javascript:alert(1)">リンク</a></p>`,
+      ),
+    });
+    await extractJob(t);
+    const { html } = await content(t);
+    expect(html).toContain(text);
+    expect(html).not.toMatch(/script|onclick|javascript:/);
+    expect((await getPageContent(t.platform.db, t.article.id))?.html).not.toMatch(
+      /script|onclick|javascript:/,
+    );
+  });
+
+  it("サニタイズしたあとの全文が 256KB ちょうどなら残し、超えるならページの切れ目まで戻す", async () => {
+    // `<p>` と `</p>` の 7 バイトと、区切りの `<hr>` の 4 バイトを除いて、2 ページでちょうど 262,144 バイト
+    const first = `<p>${"あ".repeat(40000)}</p>`;
+    const second = `<p>${"a".repeat(262144 - new TextEncoder().encode(first).byteLength - 4 - 7)}</p>`;
+    const exact = await setUp({ pdfText: fixedPdfText(`${first}<hr>${second}`) });
+    await extractJob(exact);
+    const kept = (await getPageContent(exact.platform.db, exact.article.id))?.html ?? "";
+    expect(new TextEncoder().encode(kept).byteLength).toBe(262144);
+
+    const over = await setUp({ pdfText: fixedPdfText(`${first}<hr><p>a${second.slice(3)}`) });
+    await extractJob(over);
+    expect((await getPageContent(over.platform.db, over.article.id))?.html).toBe(first);
+  });
+
+  it("抜いた文字が 100 文字に満たなければ、抜けなかったと記録する（ちょうど 100 文字なら全文にする）", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const short = await setUp({ pdfText: fixedPdfText(`<p>${"あ".repeat(99)}</p>`) });
+    await extractJob(short);
+    expect(await getPageContent(short.platform.db, short.article.id)).toMatchObject({
+      status: "failed",
+    });
+    const exact = await setUp({ pdfText: fixedPdfText(`<p>${"あ".repeat(100)}</p>`) });
+    await extractJob(exact);
+    expect(await getPageContent(exact.platform.db, exact.article.id)).toMatchObject({
+      status: "extracted",
+    });
   });
 });
