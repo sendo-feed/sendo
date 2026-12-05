@@ -95,12 +95,16 @@ BEGIN
   UPDATE feed_storage_usage SET bytes = bytes + (coalesce((SELECT content_bytes FROM article_feed_storage WHERE article_id = OLD.id), 0)) WHERE feed_id = OLD.feed_id;
 END;
 --> statement-breakpoint
--- 本文・PDF の確保：置く前に、記事のフィードの分として確かめる。一緒に入れる記事の行の見積もり（article_bytes から、
--- 確保する文が足した受信箱の分を引いたもの）も入るかを確かめ、本文だけが入って記事の行が断られることを防ぐ（数えるのは本文の分
--- だけで、記事の行は入れたときに数える）。PDF の合計の上限は、確保する文の中で確かめる
+-- 本文・PDF の確保：置く前に、記事のフィードの分として確かめる。この行と、記事の行をまだ入れていないほかの確保の行（同じ文で
+-- 先に確保した行も）の記事の行の見積もり（article_bytes から、確保する文が足した受信箱の分を引いたもの）も入るかを確かめ、
+-- 本文だけが入って記事の行が断られることを防ぐ（数えるのは本文の分だけで、記事の行は入れたときに数える）。PDF の合計の
+-- 上限は、確保する文の中で確かめる
 CREATE TRIGGER `content_sizes_feed_storage_admission` BEFORE INSERT ON `content_sizes`
 WHEN NEW.feed_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM user_articles WHERE article_id = NEW.article_id AND starred_at IS NOT NULL)
-  AND (SELECT u.bytes + ((256 + coalesce(NEW.bytes, 0)) + max(NEW.article_bytes - 512 * (SELECT count(*) FROM subscriptions
+  AND (SELECT u.bytes + ((256 + coalesce(NEW.bytes, 0)) + (SELECT coalesce(sum(max(p.article_bytes - 512 * (SELECT count(*) FROM subscriptions
+      WHERE feed_id = NEW.feed_id AND deleted_at IS NULL), 0)), 0)
+      FROM content_sizes p WHERE p.feed_id = NEW.feed_id AND p.article_bytes > 0)
+    + max(NEW.article_bytes - 512 * (SELECT count(*) FROM subscriptions
       WHERE feed_id = NEW.feed_id AND deleted_at IS NULL), 0)) > s.feed_limit_bytes FROM feed_storage_usage u, storage_usage s
     WHERE u.feed_id = NEW.feed_id AND s.id = 1)
 BEGIN

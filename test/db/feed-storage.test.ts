@@ -183,6 +183,23 @@ describe("予算のちょうどまで（docs/decisions/retention.md の 8）", (
     expect(await used(platform, feed.id)).toBe(whole);
     expect(await used(platform, feed.id)).toBe(await recounted(feed.id));
   });
+  it("1 回の取得で本文付きの記事が 2 件あり、2 件目が入らないときも、2 件目の本文だけを残さない", async () => {
+    const { platform, served } = world();
+    const body = `<p>${"本".repeat(200)}</p><ul><li>項目</li></ul>`;
+    const probe = await newFeed(platform, served, [{ guid: "p1", body }]);
+    await runFetchFeed(platform, probe.id);
+    const whole = (await used(platform, probe.id)) ?? 0;
+    const feed = await newFeed(platform, served, [
+      { guid: "a1", body },
+      { guid: "a2", body },
+    ]);
+    setFeedStorageBudgetBytes(platform, 2 * whole - 1);
+    expect(await runFetchFeed(platform, feed.id)).toEqual({ status: "feed-storage-full" });
+    expect(await guidsOf(feed.id)).toHaveLength(1);
+    expect(await used(platform, feed.id)).toBe(whole);
+    expect(await used(platform, feed.id)).toBe(await recounted(feed.id));
+  });
+
   it("入らない本文付きの記事があっても、取得を繰り返して確保が積み上がらず、予算に収まるほかの記事は入る", async () => {
     const { platform, served } = world();
     const one = await articleBytes(platform, served);

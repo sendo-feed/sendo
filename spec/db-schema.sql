@@ -83,6 +83,8 @@ CREATE INDEX `client_settings_user_id_seq_idx` ON `client_settings` (`user_id`,`
 
 CREATE INDEX `content_sizes_article_id_idx` ON `content_sizes` (`article_id`);
 
+CREATE INDEX `content_sizes_pending_idx` ON `content_sizes` (`feed_id`) WHERE article_bytes > 0;
+
 CREATE INDEX `content_sizes_unmeasured_idx` ON `content_sizes` (`bytes`) WHERE bytes is null;
 
 CREATE UNIQUE INDEX `discord_connections_user_id_unique` ON `discord_connections` (`user_id`);
@@ -1269,7 +1271,10 @@ END;
 
 CREATE TRIGGER `content_sizes_feed_storage_admission` BEFORE INSERT ON `content_sizes`
 WHEN NEW.feed_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM user_articles WHERE article_id = NEW.article_id AND starred_at IS NOT NULL)
-  AND (SELECT u.bytes + ((256 + coalesce(NEW.bytes, 0)) + max(NEW.article_bytes - 512 * (SELECT count(*) FROM subscriptions
+  AND (SELECT u.bytes + ((256 + coalesce(NEW.bytes, 0)) + (SELECT coalesce(sum(max(p.article_bytes - 512 * (SELECT count(*) FROM subscriptions
+      WHERE feed_id = NEW.feed_id AND deleted_at IS NULL), 0)), 0)
+      FROM content_sizes p WHERE p.feed_id = NEW.feed_id AND p.article_bytes > 0)
+    + max(NEW.article_bytes - 512 * (SELECT count(*) FROM subscriptions
       WHERE feed_id = NEW.feed_id AND deleted_at IS NULL), 0)) > s.feed_limit_bytes FROM feed_storage_usage u, storage_usage s
     WHERE u.feed_id = NEW.feed_id AND s.id = 1)
 BEGIN

@@ -24,6 +24,8 @@ export const contentSizes = sqliteTable(
   (t) => [
     index("content_sizes_unmeasured_idx").on(t.bytes).where(sql`bytes is null`),
     index("content_sizes_article_id_idx").on(t.articleId),
+    // 記事の行をまだ入れていない確保（フィードの予算の確かめで、記事の行の見積もりを足す。retention.md の 8）
+    index("content_sizes_pending_idx").on(t.feedId).where(sql`article_bytes > 0`),
   ],
 );
 
