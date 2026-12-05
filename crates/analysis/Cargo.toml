@@ -13,4 +13,4 @@ unicode-normalization = "=0.1.26"
 # 外への取得（hf-hub）と、C ／ C++ の正規表現（onig、esaxx_fast）を入れない（記事の解析の 6）
 model2vec-rs = { version = "=0.5.1", default-features = false }
 # tokenizers は正規表現の実装がないとビルドできないので、純 Rust の fancy-regex だけを入れる
-tokenizers = { version = "=0.21.4", default-features = false, features = ["fancy-regex"] }
+tokenizers = { version = "=0.23.2", default-features = false, features = ["fancy-regex"] }
