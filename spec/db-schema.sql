@@ -606,6 +606,11 @@ CREATE TABLE `oauth_tokens` (
 	FOREIGN KEY (`grant_id`) REFERENCES `oauth_grants`(`id`) ON UPDATE no action ON DELETE cascade
 );
 
+CREATE TABLE `page_article_budget_deferrals` (
+	`feed_id` text PRIMARY KEY NOT NULL,
+	FOREIGN KEY (`feed_id`) REFERENCES `feeds`(`id`) ON UPDATE no action ON DELETE cascade
+);
+
 CREATE TABLE `page_article_queue` (
 	`id` text PRIMARY KEY NOT NULL,
 	`feed_id` text NOT NULL,

@@ -9,7 +9,8 @@
  * 何を待ちとして数えるかは、それぞれの決定と、その仕組みが拾う条件に従う（関数名を添える）。記事のフィードの予算で
  * 書けずに後回しにした待ち（後回しの印 feed_budget_deferrals のある待ち。db/feed-budget.ts）は、待っている数にも
  * いちばん古い待ちの時刻にも数えない（決定の 2。印は予算で断ったときだけ付くので、使用量が予算の手前でも、予算で
- * 断られ続ける待ちは数えない）。待ちをジョブの表の
+ * 断られ続ける待ちは数えない）。記事の一覧のページで見つけた URL の待ちの行は、フィードごとの印
+ * （page_article_budget_deferrals。db/page-article-queue.ts）で同じく見分ける。待ちをジョブの表の
  * 行だけで持つ仕組み（ページの本文の抽出、ベルの通知を送る仕事など）は、ジョブの表の種類ごとの数で足りるので、
  * ここには入れない。1 日 1 回の片付けが消す行も数えない。
  *
@@ -26,6 +27,7 @@ import { type AnalysisRevisions, waitingForAnalysis } from "./article-analysis-b
 import { DB_NOW_MS } from "./clock";
 import { deferredByFeedBudget } from "./feed-budget";
 import { MAX_LEASE } from "./feeds";
+import { budgetDeferred } from "./page-article-queue";
 
 /** 口の名前（英語の固定の名前）。並びは返す順 */
 export const BACKLOG_NAMES = [
@@ -332,12 +334,14 @@ function reportQueries(input: BacklogInput): Record<BacklogName, SQL> {
     `,
     // 記事の一覧のページで見つけた URL の待ちの行のうち、諦めておらず、次に試す時刻を過ぎたもの
     // （docs/decisions/page-feeds.md の 8）。いちばん古い待ちは、その行のいちばん古い次に試す時刻（やり直しを
-    // 待つ行を遅れに数えない）。最後に進んだ時刻は、仕事が行を消すか、諦めた時刻を書いたときに書く
+    // 待つ行を遅れに数えない）。最後に進んだ時刻は、仕事が行を消すか、諦めた時刻を書いたときに書く。フィードの予算で
+    // 後回しにしているフィードの行は、全体に空きがある限り数えない（budgetDeferred）
     "page-article": sql`
       select count(*) as pending, min(next_attempt_at) as oldest,
         ${progressOf("page-article")} as last
       from page_article_queue
       where given_up_at is null and next_attempt_at <= ${now}
+        and not ${budgetDeferred(sql.raw("page_article_queue.feed_id"))}
     `,
   };
 }

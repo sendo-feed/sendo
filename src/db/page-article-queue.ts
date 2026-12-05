@@ -5,8 +5,14 @@
  * 付ける。記事・待ちの行がないこと、フィードごとの行の上限、URL の長さは、入れる文の中で確かめ、保存容量には
  * トリガーで数える。試した回数は、取りにいく前に、読んだときの回数を確かめて進める。諦めた行は 30 日残し、1 日 1 回の
  * 片付けが消す。
+ *
+ * フィードの予算（docs/decisions/retention.md の 8）で後回しにしているフィードには、印（page_article_budget_deferrals）を
+ * 付ける。取りにいく前の予算の確かめ（page-feeds.md の 5 の 5）は、確かめと印を 1 つの文にする。印のあるフィードの
+ * 待ちの行は、全体に空きがある限り積み残しの遅れに数えず（db/backlogs.ts）、今も予算を超えていれば裏の区切りの
+ * 拾い直しで後に回す。印は、予算で断られずに行を終えたときと、全体の上限で断られたときに消す。印は今の使用量を
+ * 見直さないので、予算が空いたあとも、そのフィードの仕事が次に動く（ふつうは次の裏の区切りの拾い直し）までは数えない。
  */
-import { sql } from "drizzle-orm";
+import { type SQL, sql } from "drizzle-orm";
 import { FIXED_VALUES } from "../platform/config-values";
 import { type Database, getRow } from ".";
 import type { PageArticleQueueRow } from "./schema";
@@ -237,7 +243,9 @@ export async function deletePageArticleCandidate(db: Database, id: string): Prom
 
 /**
  * 進めてよい待ちの行（諦めておらず、次に試す時刻を過ぎた行と、同じ組の記事がすでにある行）のあるフィードを、
- * いちばん古い次に試す時刻の順に limit まで返す（決定の 5 の裏の区切りの拾い直し）
+ * いちばん古い次に試す時刻の順に limit まで返す（決定の 5 の裏の区切りの拾い直し）。フィードの予算で後回しにしていて、
+ * 今も予算に記事の行の最小の見積もりの空きがないフィードは、後に回す（予算で取りにいけないフィードが、ほかのフィードの
+ * 拾い直しの枠を埋めないため。片付けで空いたフィードは後に回さない）
  */
 export async function findPageArticleFeedsToRepick(
   db: Database,
@@ -248,7 +256,8 @@ export async function findPageArticleFeedsToRepick(
     where q.given_up_at is null
       and (q.next_attempt_at <= ${input.now.getTime()} or ${articleExists("q")})
     group by q.feed_id
-    order by min(q.next_attempt_at), q.feed_id
+    order by ${hasBudgetMark(sql.raw("q.feed_id"))} and ${overFeedBudget(sql.raw("q.feed_id"))},
+      min(q.next_attempt_at), q.feed_id
     limit ${input.limit}
   `);
   return rows.map((row) => row.feedId);
@@ -273,6 +282,83 @@ export async function recentPageArticleFoundAt(
     limit ${input.limit}
   `);
   return rows.map((row) => new Date(row.foundAt));
+}
+
+/** 記事の行の最小の見積もりと、受信箱の 1 行の見積もり（docs/decisions/retention.md の 2） */
+const ARTICLE_ROW_BYTES = FIXED_VALUES.articleRowBytes.value;
+const INBOX_ROW_BYTES = FIXED_VALUES.inboxRowBytes.value;
+
+/**
+ * そのフィードの使用量に、記事の行の最小の見積もりと、本文を確保して記事の行をまだ入れていない記事の見積もりを
+ * 足すと予算を超えるかの式。確保の分は決定の文（使用量 + 2KiB）にないが、記事の行を入れるトリガーが足すので、同じ
+ * 比べ方にして、確かめを通っても必ず断られる行を取りにいかない（一覧のページのフィードでは、ふつう 0）。feedId は
+ * フィードの ID の式
+ */
+function overFeedBudget(feedId: SQL): SQL {
+  return sql`coalesce((
+    select u.bytes + ${ARTICLE_ROW_BYTES} + (
+      select coalesce(sum(p.feed_article_bytes), 0) from content_sizes p
+      where p.feed_id = u.feed_id and p.feed_article_bytes > 0
+    ) > s.feed_limit_bytes
+    from feed_storage_usage u, storage_usage s where u.feed_id = ${feedId} and s.id = 1
+  ), 0)`;
+}
+
+/** フィードの予算で後回しにしている印があるかの式。feedId はフィードの ID の式 */
+const hasBudgetMark = (feedId: SQL) =>
+  sql`exists (select 1 from page_article_budget_deferrals d where d.feed_id = ${feedId})`;
+
+/**
+ * 積み残しの遅れに数えない待ちの行かの式（docs/decisions/system-status.md の 2）。印があり、全体には記事の行の
+ * 最小の見積もりと購読する人ごとの受信箱の分（記事の行を入れる全体のトリガーと同じ足し方）の空きがあり、測っていない
+ * 本文もない（全体の上限とその手前で書けない待ちは、予算でも書けなくても
+ * 数える。印は断った理由を読み直した別の文で付くので、全体の状態はここで同じ文の中で見る）。feedId はフィードの ID の式
+ */
+export function budgetDeferred(feedId: SQL): SQL {
+  return sql`(${hasBudgetMark(feedId)}
+    and exists (
+      select 1 from storage_usage s where s.id = 1
+        and s.bytes + ${ARTICLE_ROW_BYTES} + ${INBOX_ROW_BYTES} * (
+          select count(*) from subscriptions sub where sub.feed_id = ${feedId} and sub.deleted_at is null
+        ) <= s.limit_bytes
+    )
+    and not exists (select 1 from content_sizes where bytes is null))`;
+}
+
+/**
+ * 取りにいく前の予算の確かめ（決定の 5 の 5）。そのフィードの使用量に、記事の行の最小の見積もり（2KiB）と、本文を
+ * 確保して記事の行をまだ入れていない記事の見積もり（記事の行を入れるトリガーと同じ）を足して予算を超えるなら、
+ * 同じ文で後回しの印を付ける
+ * @returns 予算を超える（取りにいかない）か
+ */
+export async function deferPageArticlesIfOverBudget(
+  db: Database,
+  feedId: string,
+): Promise<boolean> {
+  const rows = await db.all<{ feedId: string }>(sql`
+    insert into page_article_budget_deferrals (feed_id)
+    select id from feeds where id = ${feedId} and ${overFeedBudget(sql`${feedId}`)}
+    on conflict (feed_id) do update set feed_id = excluded.feed_id
+    returning feed_id as feedId
+  `);
+  return rows.length > 0;
+}
+
+/** 記事の行がフィードの予算で断られたとき（決定の 5 の 7 の 1）に、後回しの印を付ける */
+export async function markPageArticleBudgetDeferral(db: Database, feedId: string): Promise<void> {
+  await db.run(sql`
+    insert into page_article_budget_deferrals (feed_id)
+    select id from feeds where id = ${feedId}
+    on conflict (feed_id) do nothing
+  `);
+}
+
+/**
+ * 後回しの印を消す。予算の確かめを通ったとき（取りにいく）と、全体の上限で断られたとき（全体の上限で書けない待ちは
+ * 遅れに数える。docs/decisions/system-status.md の 2）
+ */
+export async function clearPageArticleBudgetDeferral(db: Database, feedId: string): Promise<void> {
+  await db.run(sql`delete from page_article_budget_deferrals where feed_id = ${feedId}`);
 }
 
 /** 諦めた行を残す長さ（決定の 1） */

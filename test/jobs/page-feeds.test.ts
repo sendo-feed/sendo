@@ -1268,9 +1268,10 @@ describe("フィードの予算（docs/decisions/retention.md の 8）", () => {
     passHostInterval();
     await runJob(world.platform, { type: "fetch-feed", feedId });
     const before = await queueRows(feedId);
-    // 待ちの行は入っているが、記事の行（2KiB の見積もりを含む）は入らない予算。全体の上限には十分な空きがある
+    // 取りにいく前の確かめ（使用量に最小の見積もり 2KiB を足す）は通るが、記事の行（2KiB の見積もりにタイトルなどを
+    // 足す）は入らない予算。全体の上限には十分な空きがある
     const usage = await readFeedStorageUsage(world.platform.db, feedId);
-    setFeedStorageBudgetBytes(world.platform, (usage?.bytes ?? 0) + 1024);
+    setFeedStorageBudgetBytes(world.platform, (usage?.bytes ?? 0) + ARTICLE_ROW_BYTES);
 
     await world.drain();
 
@@ -1281,7 +1282,206 @@ describe("フィードの予算（docs/decisions/retention.md の 8）", () => {
     expect(await queuedJobs("fetch-page-articles", feedId)).toEqual([]);
     expect(world.ran.filter((type) => type === "clean-up")).toEqual([]);
   });
+
+  it("使用量に記事の行の最小の見積もり（2KiB）を足すと予算を超えるフィードは、記事のページを取りにいかず、回数に数えず、待ちの行を遅れに数えない。ほかのフィードの一覧のページは影響を受けない", async () => {
+    const world = createWorld({ admin: true });
+    const first = world.article({});
+    const second = world.article({});
+    const third = world.article({});
+    // 見出しを長くして、このフィードの使用量を、ほかのフィードの記事と本文が予算に収まる大きさにする
+    world.list.cards = [
+      { url: first, title: `一つめ${"あ".repeat(490)}` },
+      { url: second, title: `二つめ${"い".repeat(490)}` },
+      { url: third, title: `三つめ${"う".repeat(490)}` },
+    ];
+    const user = await createUser();
+    const feedId = await subscribed(world, user.token);
+    // ほかのフィード（別のホストの一覧のページ）。予算は同じ値（デプロイで 1 つ）
+    const other = createWorld({ admin: true });
+    const otherArticle = other.article({});
+    other.list.cards = [{ url: otherArticle, title: "ほかの記事" }];
+    const otherFeedId = await subscribed(other, user.token);
+    await dropJobs();
+    passHostInterval();
+    await runJob(world.platform, { type: "fetch-feed", feedId });
+    const before = await queueRows(feedId);
+    const budget = (await feedUsed(world, feedId)) + ARTICLE_ROW_BYTES - 1;
+    setFeedStorageBudgetBytes(world.platform, budget);
+    setFeedStorageBudgetBytes(other.platform, budget);
+
+    await world.drain();
+
+    expect(world.fetchCount(first)).toBe(0);
+    expect(world.fetchCount(second)).toBe(0);
+    expect(world.fetchCount(third)).toBe(0);
+    expect(await queueRows(feedId)).toEqual(before);
+    expect(await queuedJobs("fetch-page-articles", feedId)).toEqual([]);
+    expect(await budgetDeferred(feedId)).toBe(true);
+    // 予算で後回しにした待ちの行は、待っている数にも、いちばん古い待ちの時刻にも数えない
+    expect(await pageArticleBacklog(world)).toMatchObject({ pending: 0, oldestPendingAt: null });
+
+    // ほかのフィードの一覧のページは読まれ、その待ちの行は数え、記事のページを取って記事にする
+    passHostInterval();
+    await runJob(other.platform, { type: "fetch-feed", feedId: otherFeedId });
+    expect(await pageArticleBacklog(other)).toMatchObject({
+      pending: 1,
+      oldestPendingAt: iso(other.now().getTime()),
+    });
+    await other.drain();
+    expect(other.fetchCount(otherArticle)).toBe(1);
+    expect((await articleRows(otherFeedId)).map((row) => row.url)).toEqual([otherArticle]);
+    expect(other.ran).not.toContain("extract-page");
+    expect(await budgetDeferred(otherFeedId)).toBe(false);
+    expect(await pageArticleBacklog(other)).toMatchObject({ pending: 0 });
+    // 予算の手前のフィードは、そのまま
+    expect(world.fetchCount(first)).toBe(0);
+    expect(await queueRows(feedId)).toEqual(before);
+  });
+
+  it("最小の見積もりを足して予算ちょうどなら取りにいき、記事の行が予算で断られたら、回数を戻して後回しの印を付ける。全体の上限にも届けば遅れに数える", async () => {
+    const world = createWorld({ admin: true });
+    /** 記事のページを取りにいっている間に読んだ積み残し */
+    const duringFetch: unknown[] = [];
+    const first = world.article(async () => {
+      duringFetch.push(await pageArticleBacklog(world));
+      return html(articleHtml({}));
+    });
+    const second = world.article({});
+    world.list.cards = [
+      { url: first, title: "一つめ" },
+      { url: second, title: "二つめ" },
+    ];
+    const user = await createUser();
+    const feedId = await subscribed(world, user.token);
+    await dropJobs();
+    passHostInterval();
+    await runJob(world.platform, { type: "fetch-feed", feedId });
+    const before = await queueRows(feedId);
+    setFeedStorageBudgetBytes(world.platform, (await feedUsed(world, feedId)) + ARTICLE_ROW_BYTES);
+
+    await world.drain();
+
+    // 確かめは通って取りにいくが、記事の行（2KiB の見積もりにタイトルなどを足す）は予算で断られる
+    expect(world.fetchCount(first)).toBe(1);
+    expect(world.fetchCount(second)).toBe(0);
+    expect(await articleRows(feedId)).toEqual([]);
+    expect(await queueRows(feedId)).toEqual(before);
+    expect(await budgetDeferred(feedId)).toBe(true);
+    expect(await pageArticleBacklog(world)).toMatchObject({ pending: 0, oldestPendingAt: null });
+
+    // 次の回も、予算の確かめを通って取りにいく間は印が残り、遅れに数えない。断られたら印は残る
+    await runPageArticles(world, feedId);
+    expect(world.fetchCount(first)).toBe(2);
+    expect(duringFetch.at(-1)).toMatchObject({ pending: 0 });
+    expect(await budgetDeferred(feedId)).toBe(true);
+    expect(await queueRows(feedId)).toEqual(before);
+
+    // 全体の残りが、記事の行の最小の見積もりと購読する人（1 人）の受信箱の分に足りない（上限の手前）。印があっても、
+    // 全体で書けない待ちとして数える
+    await testDb
+      .prepare("UPDATE storage_usage SET limit_bytes = bytes + ? WHERE id = 1")
+      .bind(ARTICLE_ROW_BYTES + INBOX_ROW_BYTES - 1)
+      .run();
+    expect(await budgetDeferred(feedId)).toBe(true);
+    expect(await pageArticleBacklog(world)).toMatchObject({ pending: 2 });
+    await testDb
+      .prepare("UPDATE storage_usage SET limit_bytes = bytes + ? WHERE id = 1")
+      .bind(ARTICLE_ROW_BYTES + INBOX_ROW_BYTES)
+      .run();
+    expect(await pageArticleBacklog(world)).toMatchObject({ pending: 0 });
+
+    // 全体の上限にも届いた。全体の上限で書けない待ちは、予算でも書けなくても数える
+    const used = await feedUsed(world, feedId);
+    const total = await usedBytes();
+    setStorageLimitBytes(world.platform, total, ((used + 1024) * 100) / total);
+    await runPageArticles(world, feedId);
+
+    expect(world.fetchCount(first)).toBe(2);
+    expect(await budgetDeferred(feedId)).toBe(false);
+    expect(await pageArticleBacklog(world)).toMatchObject({
+      pending: 2,
+      oldestPendingAt: iso(before[0]?.next_attempt_at ?? 0),
+    });
+  });
+
+  it("フィードの片付けで予算が空くと、次の裏の区切りで取りにいき、後回しの印を消す", async () => {
+    const world = createWorld({ admin: true });
+    // 一覧から消えた古い記事（片付けで消せる）。本文を大きくして、片付けで空く分を多くする
+    const old = world.article(() =>
+      html(
+        articleHtml({}).replace(
+          "</article>",
+          `${"<p>古い記事の長い本文です。片付けで空く分を多くするために繰り返します。</p>".repeat(200)}</article>`,
+        ),
+      ),
+    );
+    world.list.cards = [{ url: old, title: "古い記事" }];
+    const user = await createUser();
+    const feedId = await subscribed(world, user.token);
+    await world.drain();
+    expect((await articleRows(feedId)).map((row) => row.url)).toEqual([old]);
+
+    const fresh = world.article({});
+    world.list.cards = [{ url: fresh, title: "新しい記事" }];
+    setFeedStorageBudgetBytes(world.platform, (await feedUsed(world, feedId)) + 1024);
+    world.advance(HOUR);
+    await fetchList(world, feedId);
+
+    // 一覧の行は入るが、記事のページは取りにいかない。圧迫を検知して、そのフィードの片付けを積んだ
+    expect(world.fetchCount(fresh)).toBe(0);
+    expect(await queueRows(feedId)).toHaveLength(1);
+    expect(await budgetDeferred(feedId)).toBe(true);
+    expect(world.ran).toContain("reclaim-feed-storage");
+    // 片付けの前の裏の区切りでは、まだ取りにいかない
+    await world.schedule();
+    await world.drain();
+    expect(world.fetchCount(fresh)).toBe(0);
+
+    await runJob(world.platform, { type: "reclaim-feed-storage", feedId });
+    expect((await articleRows(feedId)).map((row) => row.url)).toEqual([]);
+    expect(world.fetchCount(fresh)).toBe(0);
+
+    await world.schedule();
+    await world.drain();
+
+    expect(world.fetchCount(fresh)).toBe(1);
+    expect((await articleRows(feedId)).map((row) => row.url)).toEqual([fresh]);
+    expect(await queueRows(feedId)).toEqual([]);
+    expect(await budgetDeferred(feedId)).toBe(false);
+  });
 });
+
+/** 記事の行の最小の見積もりと、受信箱の 1 行の見積もり（docs/decisions/retention.md の 2） */
+const ARTICLE_ROW_BYTES = 2048;
+const INBOX_ROW_BYTES = 512;
+
+/** フィードの予算に数えた使用量 */
+async function feedUsed(world: World, feedId: string) {
+  return (await readFeedStorageUsage(world.platform.db, feedId))?.bytes ?? 0;
+}
+
+/** フィードの予算で後回しにしている印があるか */
+async function budgetDeferred(feedId: string) {
+  const row = await testDb
+    .prepare("SELECT 1 AS x FROM page_article_budget_deferrals WHERE feed_id = ?")
+    .bind(feedId)
+    .first();
+  return row !== null;
+}
+
+/** 今の状態の API（本番の読み方）で、page-article の積み残しを読む */
+async function pageArticleBacklog(world: World) {
+  const res = await requestApp(
+    createTestPlatform({ db: world.platform.db, now: world.now, auth: world.platform.auth })
+      .platform,
+    "/api/v1/admin/status",
+  );
+  expect(res.status).toBe(200);
+  const { backlogs } = (await res.json()) as {
+    backlogs: { name: string; pending: number; oldestPendingAt: string | null }[];
+  };
+  return backlogs.find((row) => row.name === "page-article");
+}
 
 describe("ほかの操作と重なる", () => {
   it("同じフィードの記事のページの仕事は、同時に 1 本だけ動く", async () => {
@@ -1397,6 +1597,42 @@ describe("裏の区切りの拾い直しと積み残し（docs/decisions/page-fe
     await runScheduled(platform, new Date(Math.floor(now / slot) * slot));
 
     expect(enqueued.filter((job) => job.type === "fetch-page-articles")).toEqual([
+      { type: "fetch-page-articles", feedId: feeds[2] },
+      { type: "fetch-page-articles", feedId: feeds[0] },
+    ]);
+
+    // フィードの予算で後回しにしていて、今も予算に空きのないフィードは、拾い直しの枠を埋めないよう後に回す。予算に
+    // 届いた使用量と印は、作るのに手間がかかるので直接書く
+    await testDb
+      .prepare("INSERT INTO page_article_budget_deferrals (feed_id) VALUES (?)")
+      .bind(feeds[2] ?? "")
+      .run();
+    const reached = await testDb
+      .prepare(
+        "UPDATE feed_storage_usage SET bytes = bytes + (SELECT feed_limit_bytes FROM storage_usage WHERE id = 1) WHERE feed_id = ? RETURNING bytes",
+      )
+      .bind(feeds[2] ?? "")
+      .first<number>("bytes");
+    const repicked = async () => {
+      enqueued.splice(0);
+      await runScheduled(platform, new Date(Math.floor(now / slot) * slot));
+      return enqueued.filter((job) => job.type === "fetch-page-articles");
+    };
+
+    expect(await repicked()).toEqual([
+      { type: "fetch-page-articles", feedId: feeds[0] },
+      { type: "fetch-page-articles", feedId: feeds[1] },
+    ]);
+
+    // 片付けで予算が空けば、印が残っていても後に回さない
+    await testDb
+      .prepare(
+        "UPDATE feed_storage_usage SET bytes = bytes - (SELECT feed_limit_bytes FROM storage_usage WHERE id = 1) WHERE feed_id = ?",
+      )
+      .bind(feeds[2] ?? "")
+      .run();
+    expect(reached).toBeGreaterThan(0);
+    expect(await repicked()).toEqual([
       { type: "fetch-page-articles", feedId: feeds[2] },
       { type: "fetch-page-articles", feedId: feeds[0] },
     ]);
