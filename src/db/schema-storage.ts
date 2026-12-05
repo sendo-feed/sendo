@@ -5,7 +5,7 @@
 import { sql } from "drizzle-orm";
 import { index, integer, primaryKey, sqliteTable, text } from "drizzle-orm/sqlite-core";
 // 参照は関数の中でだけ読むので、schema.ts が読み出し直す循環でも動く
-import { articles } from "./schema";
+import { articles, feeds } from "./schema";
 
 /** 本文を置く前の容量の確保。実際に消し終えるまで残す。null は既存本文の未集計 */
 export const contentSizes = sqliteTable(
@@ -118,3 +118,17 @@ export const feedBudgetDeferrals = sqliteTable(
   },
   (t) => [primaryKey({ columns: [t.articleId, t.kind] })],
 );
+
+/**
+ * 記事の一覧のページで見つけた URL の待ちの行（page_article_queue）を、フィードの予算（docs/decisions/retention.md の 8）で
+ * 後回しにしているフィードの印。フィードごとに 1 行。記事のページの仕事（jobs/page-articles.ts）が、取りにいく前の
+ * 予算の確かめ（docs/decisions/page-feeds.md の 5 の 5）か、記事の行を入れる文（同じく 7 の 1）が予算で断られたときに
+ * 付け、予算の確かめを通ったとき（取りにいく）と、全体の上限で断られたときに消す。積み残しの口（db/backlogs.ts）は、
+ * 印のあるフィードの待ちの行を遅れに数えない（docs/decisions/system-status.md の 2）。裏の区切りの拾い直しは、
+ * 印のあるフィードを後に回す。フィードが消えると連鎖で消える
+ */
+export const pageArticleBudgetDeferrals = sqliteTable("page_article_budget_deferrals", {
+  feedId: text("feed_id")
+    .primaryKey()
+    .references(() => feeds.id, { onDelete: "cascade" }),
+});

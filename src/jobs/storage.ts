@@ -102,12 +102,13 @@ export async function reportStorageRefusal(
 /**
  * 書けなかった行があった回に、フィードの予算（docs/decisions/retention.md の 8）に届いていれば、構造化ログに出す。
  * 書けなかった理由がほかにもありうる（1 回に入れる数の上限など）ときに使う。minBytes は、書こうとした行の最小の
- * 見積もり（既定は、記事の一覧のページで見つけた URL の待ちの行の 1 行）。フィードは、記事から求めてもよい
+ * 見積もり（既定は、記事の一覧のページで見つけた URL の待ちの行の 1 行）。予算で断ったことが分かっているときは null に
+ * し、使用量によらず出す。フィードは、記事から求めてもよい
  */
 export async function reportFeedBudgetIfReached(
   platform: Pick<Platform, "db">,
   target: { feedId: string } | { articleId: string },
-  minBytes: number = FIXED_VALUES.pageArticleCandidateRowBytes.value,
+  minBytes: number | null = FIXED_VALUES.pageArticleCandidateRowBytes.value,
 ): Promise<void> {
   const feedId =
     "feedId" in target
@@ -120,7 +121,7 @@ export async function reportFeedBudgetIfReached(
         )?.feedId;
   if (feedId === undefined) return;
   const feed = await readFeedStorageUsage(platform.db, feedId);
-  if (feed && feed.bytes + minBytes > feed.limitBytes) {
+  if (feed && (minBytes === null || feed.bytes + minBytes > feed.limitBytes)) {
     console.warn("feed_storage_budget_reached", {
       feedId,
       budgetBytes: feed.limitBytes,

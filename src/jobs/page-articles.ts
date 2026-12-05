@@ -4,11 +4,14 @@ import { recordBacklogProgress } from "../db/backlogs";
 import { isSitemapFeed } from "../db/feeds";
 import { deliverNewArticles } from "../db/inbox";
 import {
+  clearPageArticleBudgetDeferral,
+  deferPageArticlesIfOverBudget,
   deletePageArticleCandidate,
   deleteUnsubscribedCandidate,
   findPageArticleFeedsToRepick,
   getPageArticleCandidate,
   giveUpPageArticle,
+  markPageArticleBudgetDeferral,
   nextPageArticleCandidate,
   startPageArticleAttempt,
   undoPageArticleAttempt,
@@ -42,7 +45,7 @@ import { enqueueArticleLanguages } from "./article-languages";
 import { enqueueArticleSearch } from "./article-search";
 import { notifyBells } from "./bell-notifications";
 import { enqueueFeedReclaimIfPressed } from "./feed-storage";
-import { canStoreArticles, reportStorageRefusal } from "./storage";
+import { canStoreArticles, reportFeedBudgetIfReached, reportStorageRefusal } from "./storage";
 import { enqueueQueuedJudges } from "./tag-judging";
 import { enqueueDecideTranslations } from "./translations";
 
@@ -52,6 +55,9 @@ import { enqueueDecideTranslations } from "./translations";
  * 順に 1 件ずつ、1 つの仕事で 10 件まで進める。ページの側の失敗と諦めは、仕事としては成功にし、やり直しは行の
  * 回数と次に試す時刻で行う。記事のページの代わりに PDF が返ったら、PDF から文書情報のタイトルと文字を読み、記事を入れた
  * あとで PDF を保管する（決定の 11。保管と抜き直しは、ふつうのフィードの記事と同じ fetcher/article-pdf.ts と抜く仕事を使う）。
+ * 保存容量の上限か、フィードの予算（docs/decisions/retention.md の 8）で取りにいかなかった・記事の行を入れられなかった
+ * ときは、回数に数えず、残りの行も続きの仕事も積まずに終え、次の裏の区切りで拾う（決定の 5 の 5、7 の 1）。予算のときは、
+ * フィードに後回しの印を付け、待ちの行を積み残しの遅れに数えない（決定の 8。db/page-article-queue.ts）。
  */
 
 /** 1 つの仕事が進める待ちの行 */
@@ -173,8 +179,32 @@ async function advance(platform: Platform, id: string): Promise<StepOutcome> {
   // 4. 次に試す時刻が来ていなければ、何もしない
   const now = platform.now();
   if (row.nextAttemptAt.getTime() > now.getTime()) return "done";
-  // 5. 保存容量が上限に届いていれば、取りにいかず、回数に数えない
-  if (!(await canStoreArticles(platform))) return "storage";
+  // 5. 保存容量が上限に届いているか、そのフィードの使用量に記事の行の最小の見積もりを足すと予算を超えるなら、
+  // 取りにいかず、回数に数えない（次の裏の区切りで拾う）。予算で取りにいかなかったフィードには後回しの印を付け、
+  // 待ちの行を遅れに数えない。全体の上限のときは印を消す（決定の 8、system-status.md の 2）
+  if (!(await canStoreArticles(platform))) {
+    await clearPageArticleBudgetDeferral(db, row.feedId);
+    return "storage";
+  }
+  if (await deferPageArticlesIfOverBudget(db, row.feedId)) {
+    await reportFeedBudgetIfReached(platform, { feedId: row.feedId }, null);
+    await enqueueFeedReclaimIfPressed(platform, row.feedId);
+    return "storage";
+  }
+  // 予算の確かめを通っても、印はここでは消さない。記事の行が予算で断られ続けるフィードで、取りにいく間だけ遅れに
+  // 数えないため。予算で断られずに終えたときに消す（決定の 8、system-status.md の 2）
+  const outcome = await attemptRow(platform, row, now);
+  if (outcome === "done") await clearPageArticleBudgetDeferral(db, row.feedId);
+  return outcome;
+}
+
+/** 待ちの行を、取りにいく前の確かめを通ったあとから進める（決定の 5 の 6、7） */
+async function attemptRow(
+  platform: Platform,
+  row: PageArticleQueueRow,
+  now: Date,
+): Promise<StepOutcome> {
+  const { db } = platform;
   // 6. 5 回目の途中で落ちた行は、取りにいかずに諦める。そうでなければ、取りにいく前に回数を進める
   if (row.attempts >= MAX_ATTEMPTS) return giveUp(platform, row, null);
   const attempts = row.attempts + 1;
@@ -440,10 +470,15 @@ async function insertArticle(
         nextAttemptAt: attempt.previousNextAttemptAt,
       });
     }
-    // 全体の上限で断られたときだけ、全体の片付けを積む。フィードの予算なら、そのフィードの片付けを積む（retention.md の 8）
+    // 全体の上限で断られたときだけ、全体の片付けを積む。フィードの予算なら、後回しの印を付け（遅れに数えない。決定の
+    // 8）、そのフィードの片付けを積む（retention.md の 8）
     if ((await reportStorageRefusal(platform, row.feedId)) === "storage") {
+      await clearPageArticleBudgetDeferral(db, row.feedId);
       await platform.jobs.enqueue([{ type: "clean-up" }]);
-    } else await enqueueFeedReclaimIfPressed(platform, row.feedId);
+    } else {
+      await markPageArticleBudgetDeferral(db, row.feedId);
+      await enqueueFeedReclaimIfPressed(platform, row.feedId);
+    }
     return "storage";
   }
   let html = fields.html;
