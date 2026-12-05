@@ -17,7 +17,10 @@ import {
   type workspaces,
 } from "./schema";
 
-/** 変更番号を持つ表（docs/decisions/sync.md） */
+/**
+ * 変更番号を持つ表（docs/decisions/sync.md）。表を足したら、下限のトリガーを付け、test/db/seq-floors.test.ts に
+ * 行を作る手順を足す（足さないと、そのテストが落ちる）
+ */
 export type SeqTable =
   | typeof folders
   | typeof subscriptions
