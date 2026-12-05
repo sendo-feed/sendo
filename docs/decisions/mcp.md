@@ -1,7 +1,7 @@
 # MCP サーバー
 
 - 状態：提案中
-- 関連：[ユーザーと認証](accounts.md)（6 の「AI エージェント（リモート MCP）」、7 のアクセストークン）、[テックスタック](tech-stack.md)、[ワークスペース](workspaces.md)、[通知](notifications.md)（ベル）、[記事のタグ](tags.md)（候補と却下）、[機能一覧](../features.md)（MCP のイメージ）、[攻撃者の想定](security.md)
+- 関連：[ユーザーと認証](accounts.md)（6 の「AI エージェント（リモート MCP）」、7 のアクセストークン）、[テックスタック](tech-stack.md)、[ワークスペース](workspaces.md)、[通知](notifications.md)（ベル）、[記事のタグ](tags.md)（候補と却下）、[機能一覧](../features.md)（MCP のイメージ）、[攻撃者の想定](security.md)、[長く続く応答の共通の守り](long-responses.md)（購読の手続きの同時の数）
 
 AI エージェント（Claude、ChatGPT、Claude Code など）から、Sendo の購読や記事をツールとして使えるようにする。MCP の仕様は 2026-07-28 版に合わせる。
 
@@ -49,7 +49,7 @@ MCP のクライアントのつなぎ方は 2 通りある。
 9. **購読・フォルダ・記事・閲覧の記録をツールで扱う。**
    - 読み取りは `list_feeds`、`preview_subscription`、`list_folders`、`get_unread`、`list_articles`、`get_article`、`search_articles`、`list_activity`、`summarize_activity`。キーワード検索と閲覧の記録は、[記事のキーワード検索](article-search.md)と[記事の閲覧の記録](activity.md)に従う。`summarize_activity` をワークスペースで絞るときは、`list_workspaces` の結果と利用者が指定した名前を照合して ID を渡す（名前から ID への照らし方は 10 と同じ）。本人の有効なワークスペースでない ID は `workspace_not_found` にせず、応答の当たったワークスペースの並びに入らないだけなので、並びを見て取り違えに気づく
    - 書き込みは `subscribe`、`move_feed`、`rename_feed`、`unsubscribe`、`mark_read`、`star`、`create_folder`、`rename_folder`、`delete_folder`
-   - `subscribe` は `{ url, workspaceId?, folderId? }` を受ける。URL からフィードが見つからなければ、記事の一覧のページから作るフィードとして購読する。サイトマップの方式で購読するときは、プレビューが返した区切りを `sitemapPrefixes` で渡す（[サイトマップから記事を見つける](page-feed-sitemaps.md)の 1）。購読する前に見つかる記事を返す読み取りのツール `preview_subscription` を足す（[記事の一覧のページから記事を見つける](page-feed-discovery.md)の 12）。`workspaceId` を省略するか null にすると、[ワークスペース](workspaces.md)の 7 に従い、書き込み時のデフォルトに追加する。利用者が購読先の名前を指定したときは `list_workspaces` の結果と照合し、本人の有効なワークスペースの ID を渡す。存在しない・削除済み・他人の ID は `workspace_not_found` を返し、`list_workspaces` で選び直すよう案内する。すでに購読しているフィードの所属とフォルダは保つ。
+   - `subscribe` は `{ url, workspaceId?, folderId? }` を受ける。URL からフィードが見つからなければ、記事の一覧のページから作るフィードとして購読する。サイトマップの方式で購読するときは、プレビューが返した区切りを `sitemapPrefixes` で渡す（[サイトマップから記事を見つける](page-feed-sitemaps.md)の 1）。購読する前に見つかる記事を返す読み取りのツール `preview_subscription` を足す（[記事の一覧のページから記事を見つける](page-feed-discovery.md)の 12）。`subscribe` と `preview_subscription` は、REST の購読の手続きと合わせて、同時の数を[長く続く応答の共通の守り](long-responses.md)の 2 の表の「購読の手続き」までにし、超えたら失敗にする。`workspaceId` を省略するか null にすると、[ワークスペース](workspaces.md)の 7 に従い、書き込み時のデフォルトに追加する。利用者が購読先の名前を指定したときは `list_workspaces` の結果と照合し、本人の有効なワークスペースの ID を渡す。存在しない・削除済み・他人の ID は `workspace_not_found` を返し、`list_workspaces` で選び直すよう案内する。すでに購読しているフィードの所属とフォルダは保つ。
    - `create_folder` は名前だけを受け、ID はクライアントに決めさせない。名前は REST API と同じく整え（前後の空白を除き、空白（全角も含む）の並びを半角の空白 1 つにし、200 文字までに切り詰める。整えて空になる名前は誤りにする）、整えた名前と完全に一致するフォルダ（大文字と小文字は区別する）が、その人の消していないフォルダにもうあれば、作らずにそれを返す。同じ名前を同時に作っても 1 つにまとまる。結果には、作ったか、今あるものを返したかの印を付ける
    - `rename_folder` と `delete_folder` は、`list_folders` で調べたフォルダの ID を受ける。消したフォルダと、ほかの人のフォルダは、ないフォルダと同じに扱う（[ユーザーと認証](accounts.md)）
    - `rename_folder` も、新しい名前を `create_folder` と同じく整えて比べる。ほかのフォルダと同じ名前に変えようとしたら、誤りを返して名前を変えない
