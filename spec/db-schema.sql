@@ -83,7 +83,7 @@ CREATE INDEX `client_settings_user_id_seq_idx` ON `client_settings` (`user_id`,`
 
 CREATE INDEX `content_sizes_article_id_idx` ON `content_sizes` (`article_id`);
 
-CREATE INDEX `content_sizes_pending_idx` ON `content_sizes` (`feed_id`) WHERE article_bytes > 0;
+CREATE INDEX `content_sizes_pending_idx` ON `content_sizes` (`feed_id`) WHERE feed_article_bytes > 0;
 
 CREATE INDEX `content_sizes_unmeasured_idx` ON `content_sizes` (`bytes`) WHERE bytes is null;
 
@@ -466,7 +466,7 @@ CREATE TABLE `content_sizes` (
 	`key` text PRIMARY KEY NOT NULL,
 	`bytes` integer,
 	`article_bytes` integer DEFAULT 0 NOT NULL
-, `feed_id` text, `article_id` text);
+, `feed_article_bytes` integer DEFAULT 0 NOT NULL, `feed_id` text, `article_id` text);
 
 CREATE TABLE `discord_connections` (
 	`id` text PRIMARY KEY NOT NULL,
@@ -1194,9 +1194,8 @@ END;
 
 CREATE TRIGGER `articles_feed_storage_admission` BEFORE INSERT ON `articles`
 WHEN NOT EXISTS (SELECT 1 FROM articles WHERE feed_id = NEW.feed_id AND guid = NEW.guid)
-  AND (SELECT u.bytes + ((2048 + coalesce(length(cast(NEW.id as blob)), 0) + coalesce(length(cast(NEW.feed_id as blob)), 0) + coalesce(length(cast(NEW.guid as blob)), 0) + coalesce(length(cast(NEW.url as blob)), 0) + coalesce(length(cast(NEW.title as blob)), 0) + coalesce(length(cast(NEW.summary as blob)), 0) + coalesce(length(cast(NEW.author as blob)), 0) + coalesce(length(cast(NEW.thumbnail_url as blob)), 0) + coalesce(length(cast(NEW.content_key as blob)), 0)) + (SELECT coalesce(sum(max(p.article_bytes - 512 * (SELECT count(*) FROM subscriptions
-      WHERE feed_id = NEW.feed_id AND deleted_at IS NULL), 0)), 0)
-      FROM content_sizes p WHERE p.feed_id = NEW.feed_id AND p.article_bytes > 0
+  AND (SELECT u.bytes + ((2048 + coalesce(length(cast(NEW.id as blob)), 0) + coalesce(length(cast(NEW.feed_id as blob)), 0) + coalesce(length(cast(NEW.guid as blob)), 0) + coalesce(length(cast(NEW.url as blob)), 0) + coalesce(length(cast(NEW.title as blob)), 0) + coalesce(length(cast(NEW.summary as blob)), 0) + coalesce(length(cast(NEW.author as blob)), 0) + coalesce(length(cast(NEW.thumbnail_url as blob)), 0) + coalesce(length(cast(NEW.content_key as blob)), 0)) + (SELECT coalesce(sum(p.feed_article_bytes), 0)
+      FROM content_sizes p WHERE p.feed_id = NEW.feed_id AND p.feed_article_bytes > 0
         AND p.key IS NOT NEW.content_key)) > s.feed_limit_bytes FROM feed_storage_usage u, storage_usage s
     WHERE u.feed_id = NEW.feed_id AND s.id = 1)
 BEGIN
@@ -1218,6 +1217,7 @@ END;
 CREATE TRIGGER `articles_feed_storage_insert` AFTER INSERT ON `articles`
 BEGIN
   UPDATE feed_storage_usage SET bytes = bytes + ((2048 + coalesce(length(cast(NEW.id as blob)), 0) + coalesce(length(cast(NEW.feed_id as blob)), 0) + coalesce(length(cast(NEW.guid as blob)), 0) + coalesce(length(cast(NEW.url as blob)), 0) + coalesce(length(cast(NEW.title as blob)), 0) + coalesce(length(cast(NEW.summary as blob)), 0) + coalesce(length(cast(NEW.author as blob)), 0) + coalesce(length(cast(NEW.thumbnail_url as blob)), 0) + coalesce(length(cast(NEW.content_key as blob)), 0))) WHERE feed_id = NEW.feed_id;
+  UPDATE content_sizes SET feed_article_bytes = 0 WHERE key = NEW.content_key AND feed_article_bytes > 0;
 END;
 
 CREATE TRIGGER `articles_feed_storage_update` AFTER UPDATE ON `articles`
@@ -1274,11 +1274,8 @@ END;
 
 CREATE TRIGGER `content_sizes_feed_storage_admission` BEFORE INSERT ON `content_sizes`
 WHEN NEW.feed_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM user_articles WHERE article_id = NEW.article_id AND starred_at IS NOT NULL)
-  AND (SELECT u.bytes + ((256 + coalesce(NEW.bytes, 0)) + (SELECT coalesce(sum(max(p.article_bytes - 512 * (SELECT count(*) FROM subscriptions
-      WHERE feed_id = NEW.feed_id AND deleted_at IS NULL), 0)), 0)
-      FROM content_sizes p WHERE p.feed_id = NEW.feed_id AND p.article_bytes > 0)
-    + max(NEW.article_bytes - 512 * (SELECT count(*) FROM subscriptions
-      WHERE feed_id = NEW.feed_id AND deleted_at IS NULL), 0)) > s.feed_limit_bytes FROM feed_storage_usage u, storage_usage s
+  AND (SELECT u.bytes + ((256 + coalesce(NEW.bytes, 0)) + (SELECT coalesce(sum(p.feed_article_bytes), 0)
+      FROM content_sizes p WHERE p.feed_id = NEW.feed_id AND p.feed_article_bytes > 0) + NEW.feed_article_bytes) > s.feed_limit_bytes FROM feed_storage_usage u, storage_usage s
     WHERE u.feed_id = NEW.feed_id AND s.id = 1)
 BEGIN
   SELECT RAISE(IGNORE);
@@ -1404,9 +1401,8 @@ END;
 CREATE TRIGGER `page_article_queue_feed_storage_admission` BEFORE INSERT ON `page_article_queue`
 WHEN (SELECT u.bytes + ((256 + coalesce(length(cast(NEW.url as blob)), 0) + coalesce(length(cast(NEW.guid as blob)), 0) + coalesce(length(cast(NEW.title as blob)), 0)) + (CASE WHEN EXISTS (SELECT 1 FROM feeds WHERE id = NEW.feed_id AND sitemap_prefixes IS NOT NULL)
       AND NOT EXISTS (SELECT 1 FROM sitemap_seen WHERE feed_id = NEW.feed_id AND guid = NEW.guid)
-    THEN (128 + coalesce(length(cast(NEW.guid as blob)), 0)) ELSE 0 END) + (SELECT coalesce(sum(max(p.article_bytes - 512 * (SELECT count(*) FROM subscriptions
-      WHERE feed_id = NEW.feed_id AND deleted_at IS NULL), 0)), 0)
-      FROM content_sizes p WHERE p.feed_id = NEW.feed_id AND p.article_bytes > 0)) > s.feed_limit_bytes FROM feed_storage_usage u, storage_usage s
+    THEN (128 + coalesce(length(cast(NEW.guid as blob)), 0)) ELSE 0 END) + (SELECT coalesce(sum(p.feed_article_bytes), 0)
+      FROM content_sizes p WHERE p.feed_id = NEW.feed_id AND p.feed_article_bytes > 0)) > s.feed_limit_bytes FROM feed_storage_usage u, storage_usage s
     WHERE u.feed_id = NEW.feed_id AND s.id = 1)
 BEGIN
   SELECT RAISE(IGNORE);
@@ -1449,9 +1445,8 @@ END;
 CREATE TRIGGER `page_contents_feed_storage_admission` BEFORE INSERT ON `page_contents`
 WHEN NOT EXISTS (SELECT 1 FROM page_contents WHERE article_id = NEW.article_id)
   AND NOT EXISTS (SELECT 1 FROM user_articles WHERE article_id = NEW.article_id AND starred_at IS NOT NULL)
-  AND (SELECT u.bytes + ((256 + coalesce(length(cast(NEW.html as blob)), 0)) + (SELECT coalesce(sum(max(p.article_bytes - 512 * (SELECT count(*) FROM subscriptions
-      WHERE feed_id = (SELECT feed_id FROM articles WHERE id = NEW.article_id) AND deleted_at IS NULL), 0)), 0)
-      FROM content_sizes p WHERE p.feed_id = (SELECT feed_id FROM articles WHERE id = NEW.article_id) AND p.article_bytes > 0)) > s.feed_limit_bytes FROM feed_storage_usage u, storage_usage s
+  AND (SELECT u.bytes + ((256 + coalesce(length(cast(NEW.html as blob)), 0)) + (SELECT coalesce(sum(p.feed_article_bytes), 0)
+      FROM content_sizes p WHERE p.feed_id = (SELECT feed_id FROM articles WHERE id = NEW.article_id) AND p.feed_article_bytes > 0)) > s.feed_limit_bytes FROM feed_storage_usage u, storage_usage s
     WHERE u.feed_id = (SELECT feed_id FROM articles WHERE id = NEW.article_id) AND s.id = 1)
 BEGIN
   SELECT RAISE(IGNORE);
@@ -1477,9 +1472,8 @@ END;
 
 CREATE TRIGGER `page_contents_feed_storage_update_admission` BEFORE UPDATE ON `page_contents`
 WHEN (256 + coalesce(length(cast(NEW.html as blob)), 0)) > (256 + coalesce(length(cast(OLD.html as blob)), 0)) AND NOT EXISTS (SELECT 1 FROM user_articles WHERE article_id = NEW.article_id AND starred_at IS NOT NULL)
-  AND (SELECT u.bytes + ((256 + coalesce(length(cast(NEW.html as blob)), 0)) - (256 + coalesce(length(cast(OLD.html as blob)), 0)) + (SELECT coalesce(sum(max(p.article_bytes - 512 * (SELECT count(*) FROM subscriptions
-      WHERE feed_id = (SELECT feed_id FROM articles WHERE id = NEW.article_id) AND deleted_at IS NULL), 0)), 0)
-      FROM content_sizes p WHERE p.feed_id = (SELECT feed_id FROM articles WHERE id = NEW.article_id) AND p.article_bytes > 0)) > s.feed_limit_bytes FROM feed_storage_usage u, storage_usage s
+  AND (SELECT u.bytes + ((256 + coalesce(length(cast(NEW.html as blob)), 0)) - (256 + coalesce(length(cast(OLD.html as blob)), 0)) + (SELECT coalesce(sum(p.feed_article_bytes), 0)
+      FROM content_sizes p WHERE p.feed_id = (SELECT feed_id FROM articles WHERE id = NEW.article_id) AND p.feed_article_bytes > 0)) > s.feed_limit_bytes FROM feed_storage_usage u, storage_usage s
     WHERE u.feed_id = (SELECT feed_id FROM articles WHERE id = NEW.article_id) AND s.id = 1)
 BEGIN
   SELECT RAISE(IGNORE);
@@ -1522,9 +1516,8 @@ CREATE TRIGGER `saved_pages_seq_floor` AFTER DELETE ON `saved_pages` BEGIN
 END;
 
 CREATE TRIGGER `sitemap_seen_feed_storage_admission` BEFORE INSERT ON `sitemap_seen`
-WHEN (SELECT u.bytes + ((128 + coalesce(length(cast(NEW.guid as blob)), 0)) + (SELECT coalesce(sum(max(p.article_bytes - 512 * (SELECT count(*) FROM subscriptions
-      WHERE feed_id = NEW.feed_id AND deleted_at IS NULL), 0)), 0)
-      FROM content_sizes p WHERE p.feed_id = NEW.feed_id AND p.article_bytes > 0)) > s.feed_limit_bytes FROM feed_storage_usage u, storage_usage s
+WHEN (SELECT u.bytes + ((128 + coalesce(length(cast(NEW.guid as blob)), 0)) + (SELECT coalesce(sum(p.feed_article_bytes), 0)
+      FROM content_sizes p WHERE p.feed_id = NEW.feed_id AND p.feed_article_bytes > 0)) > s.feed_limit_bytes FROM feed_storage_usage u, storage_usage s
     WHERE u.feed_id = NEW.feed_id AND s.id = 1)
   AND NOT EXISTS (SELECT 1 FROM page_article_queue WHERE feed_id = NEW.feed_id AND guid = NEW.guid)
 BEGIN

@@ -14,6 +14,11 @@ export const contentSizes = sqliteTable(
     /** 本文と一緒に確保する記事情報と受信箱の分。記事を入れる同じ文で引き渡す */
     articleBytes: integer("article_bytes").notNull().default(0),
     /**
+     * 本文と一緒に確保する記事情報だけの分（受信箱は含まない）。フィードの予算（retention.md の 8）の確かめで、記事の行を
+     * まだ入れていない確保の分として使う。記事の行を入れたら 0 にする
+     */
+    feedArticleBytes: integer("feed_article_bytes").notNull().default(0),
+    /**
      * 本文・PDF を置く記事のフィード。フィードの予算（docs/decisions/retention.md の 8）に、確保した時点から数える。
      * 書き留めだけが残った古い名前などは null（フィードの予算に数えない）
      */
@@ -25,7 +30,7 @@ export const contentSizes = sqliteTable(
     index("content_sizes_unmeasured_idx").on(t.bytes).where(sql`bytes is null`),
     index("content_sizes_article_id_idx").on(t.articleId),
     // 記事の行をまだ入れていない確保（フィードの予算の確かめで、記事の行の見積もりを足す。retention.md の 8）
-    index("content_sizes_pending_idx").on(t.feedId).where(sql`article_bytes > 0`),
+    index("content_sizes_pending_idx").on(t.feedId).where(sql`feed_article_bytes > 0`),
   ],
 );
 

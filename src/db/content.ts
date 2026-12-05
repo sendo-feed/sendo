@@ -132,12 +132,13 @@ export async function reserveContents(
   if (rows.length === 0) return new Set();
   const reserved = await db.all<{
     key: string;
-  }>(sql`insert into content_sizes (key, bytes, article_bytes, feed_id, article_id)
+  }>(sql`insert into content_sizes (key, bytes, article_bytes, feed_article_bytes, feed_id, article_id)
     select json_extract(value, '$.key'), json_extract(value, '$.bytes'),
       coalesce(json_extract(value, '$.articleBytes'), 0) + case
         when json_extract(value, '$.feedId') is null then 0
         else ${FIXED_VALUES.inboxRowBytes.value} * (select count(*) from subscriptions s
           where s.feed_id = json_extract(value, '$.feedId') and s.deleted_at is null) end,
+      coalesce(json_extract(value, '$.articleBytes'), 0),
       json_extract(value, '$.feedId'), json_extract(value, '$.articleId')
     from json_each(${JSON.stringify(rows)}) where true
     on conflict do nothing returning key`);

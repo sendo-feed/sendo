@@ -63,18 +63,19 @@ END;
 -- まだ入れていないほかの記事の、記事の行の見積もりも足して確かめ、本文のない記事が、その分の空きを使わないようにする
 CREATE TRIGGER `articles_feed_storage_admission` BEFORE INSERT ON `articles`
 WHEN NOT EXISTS (SELECT 1 FROM articles WHERE feed_id = NEW.feed_id AND guid = NEW.guid)
-  AND (SELECT u.bytes + ((2048 + coalesce(length(cast(NEW.id as blob)), 0) + coalesce(length(cast(NEW.feed_id as blob)), 0) + coalesce(length(cast(NEW.guid as blob)), 0) + coalesce(length(cast(NEW.url as blob)), 0) + coalesce(length(cast(NEW.title as blob)), 0) + coalesce(length(cast(NEW.summary as blob)), 0) + coalesce(length(cast(NEW.author as blob)), 0) + coalesce(length(cast(NEW.thumbnail_url as blob)), 0) + coalesce(length(cast(NEW.content_key as blob)), 0)) + (SELECT coalesce(sum(max(p.article_bytes - 512 * (SELECT count(*) FROM subscriptions
-      WHERE feed_id = NEW.feed_id AND deleted_at IS NULL), 0)), 0)
-      FROM content_sizes p WHERE p.feed_id = NEW.feed_id AND p.article_bytes > 0
+  AND (SELECT u.bytes + ((2048 + coalesce(length(cast(NEW.id as blob)), 0) + coalesce(length(cast(NEW.feed_id as blob)), 0) + coalesce(length(cast(NEW.guid as blob)), 0) + coalesce(length(cast(NEW.url as blob)), 0) + coalesce(length(cast(NEW.title as blob)), 0) + coalesce(length(cast(NEW.summary as blob)), 0) + coalesce(length(cast(NEW.author as blob)), 0) + coalesce(length(cast(NEW.thumbnail_url as blob)), 0) + coalesce(length(cast(NEW.content_key as blob)), 0)) + (SELECT coalesce(sum(p.feed_article_bytes), 0)
+      FROM content_sizes p WHERE p.feed_id = NEW.feed_id AND p.feed_article_bytes > 0
         AND p.key IS NOT NEW.content_key)) > s.feed_limit_bytes FROM feed_storage_usage u, storage_usage s
     WHERE u.feed_id = NEW.feed_id AND s.id = 1)
 BEGIN
   SELECT RAISE(IGNORE);
 END;
 --> statement-breakpoint
+-- 記事の行を入れたら、数えたうえで、本文の確保の行に残した記事の行の見積もりを 0 にする
 CREATE TRIGGER `articles_feed_storage_insert` AFTER INSERT ON `articles`
 BEGIN
   UPDATE feed_storage_usage SET bytes = bytes + ((2048 + coalesce(length(cast(NEW.id as blob)), 0) + coalesce(length(cast(NEW.feed_id as blob)), 0) + coalesce(length(cast(NEW.guid as blob)), 0) + coalesce(length(cast(NEW.url as blob)), 0) + coalesce(length(cast(NEW.title as blob)), 0) + coalesce(length(cast(NEW.summary as blob)), 0) + coalesce(length(cast(NEW.author as blob)), 0) + coalesce(length(cast(NEW.thumbnail_url as blob)), 0) + coalesce(length(cast(NEW.content_key as blob)), 0))) WHERE feed_id = NEW.feed_id;
+  UPDATE content_sizes SET feed_article_bytes = 0 WHERE key = NEW.content_key AND feed_article_bytes > 0;
 END;
 --> statement-breakpoint
 CREATE TRIGGER `articles_feed_storage_update` AFTER UPDATE ON `articles`
@@ -100,16 +101,13 @@ BEGIN
 END;
 --> statement-breakpoint
 -- 本文・PDF の確保：置く前に、記事のフィードの分として確かめる。この行と、記事の行をまだ入れていないほかの確保の行（同じ文で
--- 先に確保した行も）の記事の行の見積もり（article_bytes から、確保する文が足した受信箱の分を引いたもの）も入るかを確かめ、
+-- 先に確保した行も）の記事の行の見積もり（feed_article_bytes。受信箱の分は含まない）も入るかを確かめ、
 -- 本文だけが入って記事の行が断られることを防ぐ（数えるのは本文の分だけで、記事の行は入れたときに数える）。PDF の合計の
 -- 上限は、確保する文の中で確かめる
 CREATE TRIGGER `content_sizes_feed_storage_admission` BEFORE INSERT ON `content_sizes`
 WHEN NEW.feed_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM user_articles WHERE article_id = NEW.article_id AND starred_at IS NOT NULL)
-  AND (SELECT u.bytes + ((256 + coalesce(NEW.bytes, 0)) + (SELECT coalesce(sum(max(p.article_bytes - 512 * (SELECT count(*) FROM subscriptions
-      WHERE feed_id = NEW.feed_id AND deleted_at IS NULL), 0)), 0)
-      FROM content_sizes p WHERE p.feed_id = NEW.feed_id AND p.article_bytes > 0)
-    + max(NEW.article_bytes - 512 * (SELECT count(*) FROM subscriptions
-      WHERE feed_id = NEW.feed_id AND deleted_at IS NULL), 0)) > s.feed_limit_bytes FROM feed_storage_usage u, storage_usage s
+  AND (SELECT u.bytes + ((256 + coalesce(NEW.bytes, 0)) + (SELECT coalesce(sum(p.feed_article_bytes), 0)
+      FROM content_sizes p WHERE p.feed_id = NEW.feed_id AND p.feed_article_bytes > 0) + NEW.feed_article_bytes) > s.feed_limit_bytes FROM feed_storage_usage u, storage_usage s
     WHERE u.feed_id = NEW.feed_id AND s.id = 1)
 BEGIN
   SELECT RAISE(IGNORE);
@@ -139,9 +137,8 @@ END;
 CREATE TRIGGER `page_contents_feed_storage_admission` BEFORE INSERT ON `page_contents`
 WHEN NOT EXISTS (SELECT 1 FROM page_contents WHERE article_id = NEW.article_id)
   AND NOT EXISTS (SELECT 1 FROM user_articles WHERE article_id = NEW.article_id AND starred_at IS NOT NULL)
-  AND (SELECT u.bytes + ((256 + coalesce(length(cast(NEW.html as blob)), 0)) + (SELECT coalesce(sum(max(p.article_bytes - 512 * (SELECT count(*) FROM subscriptions
-      WHERE feed_id = (SELECT feed_id FROM articles WHERE id = NEW.article_id) AND deleted_at IS NULL), 0)), 0)
-      FROM content_sizes p WHERE p.feed_id = (SELECT feed_id FROM articles WHERE id = NEW.article_id) AND p.article_bytes > 0)) > s.feed_limit_bytes FROM feed_storage_usage u, storage_usage s
+  AND (SELECT u.bytes + ((256 + coalesce(length(cast(NEW.html as blob)), 0)) + (SELECT coalesce(sum(p.feed_article_bytes), 0)
+      FROM content_sizes p WHERE p.feed_id = (SELECT feed_id FROM articles WHERE id = NEW.article_id) AND p.feed_article_bytes > 0)) > s.feed_limit_bytes FROM feed_storage_usage u, storage_usage s
     WHERE u.feed_id = (SELECT feed_id FROM articles WHERE id = NEW.article_id) AND s.id = 1)
 BEGIN
   SELECT RAISE(IGNORE);
@@ -149,9 +146,8 @@ END;
 --> statement-breakpoint
 CREATE TRIGGER `page_contents_feed_storage_update_admission` BEFORE UPDATE ON `page_contents`
 WHEN (256 + coalesce(length(cast(NEW.html as blob)), 0)) > (256 + coalesce(length(cast(OLD.html as blob)), 0)) AND NOT EXISTS (SELECT 1 FROM user_articles WHERE article_id = NEW.article_id AND starred_at IS NOT NULL)
-  AND (SELECT u.bytes + ((256 + coalesce(length(cast(NEW.html as blob)), 0)) - (256 + coalesce(length(cast(OLD.html as blob)), 0)) + (SELECT coalesce(sum(max(p.article_bytes - 512 * (SELECT count(*) FROM subscriptions
-      WHERE feed_id = (SELECT feed_id FROM articles WHERE id = NEW.article_id) AND deleted_at IS NULL), 0)), 0)
-      FROM content_sizes p WHERE p.feed_id = (SELECT feed_id FROM articles WHERE id = NEW.article_id) AND p.article_bytes > 0)) > s.feed_limit_bytes FROM feed_storage_usage u, storage_usage s
+  AND (SELECT u.bytes + ((256 + coalesce(length(cast(NEW.html as blob)), 0)) - (256 + coalesce(length(cast(OLD.html as blob)), 0)) + (SELECT coalesce(sum(p.feed_article_bytes), 0)
+      FROM content_sizes p WHERE p.feed_id = (SELECT feed_id FROM articles WHERE id = NEW.article_id) AND p.feed_article_bytes > 0)) > s.feed_limit_bytes FROM feed_storage_usage u, storage_usage s
     WHERE u.feed_id = (SELECT feed_id FROM articles WHERE id = NEW.article_id) AND s.id = 1)
 BEGIN
   SELECT RAISE(IGNORE);
@@ -252,9 +248,8 @@ END;
 CREATE TRIGGER `page_article_queue_feed_storage_admission` BEFORE INSERT ON `page_article_queue`
 WHEN (SELECT u.bytes + ((256 + coalesce(length(cast(NEW.url as blob)), 0) + coalesce(length(cast(NEW.guid as blob)), 0) + coalesce(length(cast(NEW.title as blob)), 0)) + (CASE WHEN EXISTS (SELECT 1 FROM feeds WHERE id = NEW.feed_id AND sitemap_prefixes IS NOT NULL)
       AND NOT EXISTS (SELECT 1 FROM sitemap_seen WHERE feed_id = NEW.feed_id AND guid = NEW.guid)
-    THEN (128 + coalesce(length(cast(NEW.guid as blob)), 0)) ELSE 0 END) + (SELECT coalesce(sum(max(p.article_bytes - 512 * (SELECT count(*) FROM subscriptions
-      WHERE feed_id = NEW.feed_id AND deleted_at IS NULL), 0)), 0)
-      FROM content_sizes p WHERE p.feed_id = NEW.feed_id AND p.article_bytes > 0)) > s.feed_limit_bytes FROM feed_storage_usage u, storage_usage s
+    THEN (128 + coalesce(length(cast(NEW.guid as blob)), 0)) ELSE 0 END) + (SELECT coalesce(sum(p.feed_article_bytes), 0)
+      FROM content_sizes p WHERE p.feed_id = NEW.feed_id AND p.feed_article_bytes > 0)) > s.feed_limit_bytes FROM feed_storage_usage u, storage_usage s
     WHERE u.feed_id = NEW.feed_id AND s.id = 1)
 BEGIN
   SELECT RAISE(IGNORE);
@@ -272,9 +267,8 @@ END;
 --> statement-breakpoint
 -- 見た記録。待ちの行と一緒に入るものは、待ちの行で確かめた
 CREATE TRIGGER `sitemap_seen_feed_storage_admission` BEFORE INSERT ON `sitemap_seen`
-WHEN (SELECT u.bytes + ((128 + coalesce(length(cast(NEW.guid as blob)), 0)) + (SELECT coalesce(sum(max(p.article_bytes - 512 * (SELECT count(*) FROM subscriptions
-      WHERE feed_id = NEW.feed_id AND deleted_at IS NULL), 0)), 0)
-      FROM content_sizes p WHERE p.feed_id = NEW.feed_id AND p.article_bytes > 0)) > s.feed_limit_bytes FROM feed_storage_usage u, storage_usage s
+WHEN (SELECT u.bytes + ((128 + coalesce(length(cast(NEW.guid as blob)), 0)) + (SELECT coalesce(sum(p.feed_article_bytes), 0)
+      FROM content_sizes p WHERE p.feed_id = NEW.feed_id AND p.feed_article_bytes > 0)) > s.feed_limit_bytes FROM feed_storage_usage u, storage_usage s
     WHERE u.feed_id = NEW.feed_id AND s.id = 1)
   AND NOT EXISTS (SELECT 1 FROM page_article_queue WHERE feed_id = NEW.feed_id AND guid = NEW.guid)
 BEGIN

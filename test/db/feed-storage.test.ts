@@ -16,6 +16,7 @@ import { runFetchFeed } from "../../src/jobs/fetch-feed";
 import { testDb } from "../db";
 import {
   createTestPlatform,
+  createUser,
   fakeFetch,
   setFeedStorageBudgetBytes,
   setStorageLimitBytes,
@@ -253,6 +254,9 @@ describe("記事の行をまだ入れていない確保", () => {
     ]);
     expect(reserved.size).toBe(1);
     expect(await used(platform, feed.id)).toBe(base + 356);
+    // 確保のあとで購読する人が増えても、記事の行の分の見積もりは変わらない
+    const other = await createUser();
+    await subscribeFeed(platform, { url: feed.url, userId: other.id });
     // 残りは 2,600 バイトだが、そのうち 2,100 バイトは記事の行の分。800 バイトのページの本文は入らない
     expect(
       await recordExtractedPageContent(platform.db, {

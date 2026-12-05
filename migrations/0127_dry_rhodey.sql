@@ -1,1 +1,0 @@
-CREATE INDEX `content_sizes_pending_idx` ON `content_sizes` (`feed_id`) WHERE article_bytes > 0;

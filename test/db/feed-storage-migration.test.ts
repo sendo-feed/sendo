@@ -35,7 +35,7 @@ it("起動時のマイグレーションは、今あるデータをフィード�
   try {
     const url = `file:${path.join(directory, "sendo.db")}`;
     const old = await openDatabase(url, {
-      migrationsFolder: await migrationsBefore(directory, "_ambitious_surge"),
+      migrationsFolder: await migrationsBefore(directory, "_eminent_roland_deschain"),
     });
     try {
       const run = (query: string) => old.db.run(sql.raw(query));
