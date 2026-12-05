@@ -240,8 +240,9 @@ fn paragraphs_html(text: &str) -> String {
             continue;
         }
         if let (Some(last), Some(first)) = (paragraph.chars().last(), line.chars().next()) {
-            // 日本語のように語を空白で分けない文字の間では、行をそのままつなぐ
-            if last.is_ascii() && first.is_ascii() {
+            // 日本語や中国語のように語を空白で分けない文字の隣では、行をそのままつなぐ。ほかの文字（アクセント付きの
+            // ラテン文字、キリル文字、ハングルなど）の間には空白を残す
+            if !joins_without_space(last) && !joins_without_space(first) {
                 paragraph.push(' ');
             }
         }
@@ -249,6 +250,21 @@ fn paragraphs_html(text: &str) -> String {
     }
     flush(&mut paragraph, &mut html);
     html
+}
+
+/// 語を空白で分けない文字（漢字、かな、全角の記号と句読点）か
+fn joins_without_space(c: char) -> bool {
+    matches!(
+        c,
+        '\u{3000}'..='\u{303F}' // CJK の記号と句読点
+            | '\u{3040}'..='\u{30FF}' // ひらがな、カタカナ
+            | '\u{31F0}'..='\u{31FF}' // カタカナの拡張
+            | '\u{3400}'..='\u{4DBF}' // CJK 統合漢字の拡張 A
+            | '\u{4E00}'..='\u{9FFF}' // CJK 統合漢字
+            | '\u{F900}'..='\u{FAFF}' // CJK 互換漢字
+            | '\u{FF00}'..='\u{FFEF}' // 全角と半角の形
+            | '\u{20000}'..='\u{3FFFF}' // CJK 統合漢字の拡張 B〜
+    )
 }
 
 /// HTML の特別な文字をエスケープし、制御文字を落とす
@@ -311,6 +327,19 @@ mod tests {
     fn paragraphs_split_on_blank_lines_and_join_lines() {
         let html = paragraphs_html("Hello\nworld\n\n日本\n語の<文>\n\n\n");
         assert_eq!(html, "<p>Hello world</p><p>日本語の&lt;文&gt;</p>");
+    }
+
+    #[test]
+    fn lines_of_non_cjk_words_keep_the_space() {
+        assert_eq!(
+            paragraphs_html("café\nau lait\nПривет\nмир\n안녕\n하세요"),
+            "<p>café au lait Привет мир 안녕 하세요</p>"
+        );
+        // かなや漢字の隣は、ASCII でも空白を入れない
+        assert_eq!(
+            paragraphs_html("決算\nIR\n資料。\n（注）"),
+            "<p>決算IR資料。（注）</p>"
+        );
     }
 
     #[test]
