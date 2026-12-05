@@ -76,7 +76,7 @@ flowchart LR
 | LLM | 翻訳は Claude API（[decisions/translation.md](decisions/translation.md)）。ほかは OpenAI 互換で差し替え | Claude・OpenAI・Ollama |
 | 認証 | 自前の OpenID Connect ／ アクセストークン ／ OAuth 2.1（MCP） | ブラウザはセッションのクッキー、それ以外は Bearer（[decisions/accounts.md](decisions/accounts.md)）。Claude.ai などは Sendo が出す OAuth のトークンで /mcp につなぐ（[decisions/mcp.md](decisions/mcp.md)） |
 
-> テストは Vitest で、Node で動かす。重い処理（全文抽出、言語判定、画像の処理、埋め込みなど）は Rust で書き、napi-rs で Node のプロセスに読み込む（[decisions/tech-stack.md](decisions/tech-stack.md)）。
+> テストは Vitest で、Node で動かす。重い処理（全文抽出、言語判定、画像の処理、埋め込みなど）は Rust で書き、napi-rs で Node のプロセスに読み込む。PDF の文字の抜き出しだけは、Rust の実行ファイルを、メモリを OS で限った短命の子のプロセスとして起こす（[decisions/tech-stack.md](decisions/tech-stack.md) の 5、[decisions/content.md](decisions/content.md) の 31）。
 
 ---
 
@@ -142,9 +142,9 @@ sendo/
 │   ├── notify/                # Web Push
 │   ├── db/                    # Drizzle スキーマ
 │   ├── platform/              # 緩衝層（実行環境の入出力）のインターフェース
-│   │   └── node/              # 緩衝層の実装と入口（SQLite・ジョブの表・ファイル。Rust のモジュールを読み込む）
+│   │   └── node/              # 緩衝層の実装と入口（SQLite・ジョブの表・ファイル。Rust のモジュールを読み込み、PDF の文字を抜く子のプロセスを起こす）
 │   └── lib/
-├── crates/                    # Rust（重い処理と、napi-rs の結び）
+├── crates/                    # Rust（重い処理と、napi-rs の結びと、PDF の文字を抜く実行ファイル）
 ├── migrations/                # 起動時に当てる
 ├── test/
 ├── Dockerfile                 # イメージ

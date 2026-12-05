@@ -32,7 +32,7 @@ Sendo のサーバー本体。REST API、MCP、フィードの取得ジョブを
 ## ディレクトリ
 
 - `src/app.ts`：HTTP のルーティング。実行環境の入出力は `Platform` で受け取る
-- `crates/`：重い処理（Rust。docs/decisions/tech-stack.md の 5）。Node から呼ぶ結びは `crates/node/`（napi-rs）。読み込むのは `src/platform/node/native.ts` だけ
+- `crates/`：重い処理（Rust。docs/decisions/tech-stack.md の 5）。Node から呼ぶ結びは `crates/node/`（napi-rs）。読み込むのは `src/platform/node/native.ts` だけ。PDF の文字は、実行ファイルを短命の子のプロセスとして起こして抜き、起こすのは `src/platform/node/` だけ（docs/decisions/content.md の 31）
 - `src/platform/`：緩衝層（docs/decisions/tech-stack.md の 3）。インターフェースは `src/platform/index.ts`、実装と入口は `src/platform/node/`。設定できる数の値と、決定に書いた固定の値は、一覧（`src/platform/config-values.ts`）に置き、使う側は `platform.configValues` から名前で読む。環境変数の名前・既定・範囲を、使う場所に書かない。一覧のファイルは、ほかのモジュールを読み込まず、型の取り除きで動く書き方だけで書く（docs/decisions/container.md の 12）。決定に数を書いた値を実装するときは一覧に載せ、環境変数にする値を足すか変えたら、`.env.example` とセルフホストの手引きの表を一覧から作り直す。ほかの項で環境変数にした値（片付けの時刻、1 つの仕事の件数、裏の仕事の区切り）に触れるときは、「既定で」と書く <!-- 決定で決めた文：docs/decisions/container.md の 11 -->
 - `src/api/`：REST API（zod で検証し、OpenAPI も同じスキーマから作る）。入口は `src/api/index.ts`、認証は `src/api/auth.ts`。返す画像の URL は `imageSigner` で中継の URL にする
   - 状態を変えたら `src/api/notify-changes.ts` が知らせる。それを通らない MCP のツールとジョブで人ごとのデータを変えたら、`src/lib/sync-notify.ts` の `notifySync` で知らせる（docs/decisions/sync.md の 9）
@@ -88,7 +88,7 @@ Conventional Commits を土台にする。全文は https://github.com/sendo-fee
 
 ここの規約は、アプリ本体（`src/`）に適用する。手元の Node で動かす道具（`scripts/`、`*.config.ts` などの設定ファイル）は対象外で、`node:*` を使ってよい（docs/decisions/tech-stack.md）。
 
-- 実行環境の入出力（ファイル、ソケット、ネイティブのモジュール、環境変数）に触れてよいのは、緩衝層の実装（`src/platform/node/`）だけ。それ以外は `src/platform/` のインターフェース越しに使い、Web 標準の API（`fetch`、Web Crypto など）で書く。`node:*` と `process` は Biome で禁じている
+- 実行環境の入出力（ファイル、ソケット、ネイティブのモジュール、子のプロセス、環境変数）に触れてよいのは、緩衝層の実装（`src/platform/node/`）だけ。それ以外は `src/platform/` のインターフェース越しに使い、Web 標準の API（`fetch`、Web Crypto など）で書く。`node:*` と `process` は Biome で禁じている
 - 書き込みは、トランザクションにも batch にも頼らず、何度実行しても同じ結果になる（冪等な）形で組み立てる。途中で落ちても、やり直せば正しい状態になるようにする（docs/decisions/tech-stack.md）
 - **確かめてから書く処理は、確かめる条件を書き込みと同じ文の中に入れる。** 先に SELECT で確かめてから書くと、その間に別のリクエストが入って壊れる。`WHERE NOT EXISTS (...)`、`WHERE EXISTS (...)`、値の副問い合わせ（例：`activeFolderId`）、UPDATE の中の `coalesce` などで、1 つの文にする
 - **印や番号は、対象の行の ID で付ける。** 「ユーザーとフィード」のような条件で付けると、間に作り直された別の行に付いてしまう
