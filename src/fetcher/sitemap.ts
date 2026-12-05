@@ -130,6 +130,11 @@ export async function readSitemapFile(
     timeoutMs?: () => number;
     /** 同じホストの順番を待つのをやめる合図（締め切り）。中断されたら取りにいかず timeout にする */
     queueSignal?: AbortSignal;
+    /**
+     * 取る側の中断の合図（購読の手続きの期限。docs/decisions/long-responses.md の 3）。取得と robots.txt の確認に
+     * 渡し、中断された robots.txt の結果を共有も保存もしない
+     */
+    signal?: AbortSignal | undefined;
   },
 ): Promise<SitemapFileResult> {
   const site = comparableHost(`https://${input.listHost}`);
@@ -140,6 +145,7 @@ export async function readSitemapFile(
     site,
     timeoutMs: input.timeoutMs ?? SITEMAP_FILE_MS,
     ...(input.queueSignal && { queueSignal: input.queueSignal }),
+    ...(input.signal && { signal: input.signal }),
   }).then<SitemapFile | SitemapFailure>((fetched) => {
     if ("status" in fetched) return fetched;
     validators = fetched.validators;
@@ -238,6 +244,7 @@ async function fetchSitemapBytes(
     site: string;
     timeoutMs: number | (() => number);
     queueSignal?: AbortSignal;
+    signal?: AbortSignal;
   },
 ): Promise<{ bytes: Uint8Array; validators: SitemapValidators } | SitemapFailure> {
   let bytes: Uint8Array;
@@ -253,6 +260,7 @@ async function fetchSitemapBytes(
       allowUrl: (target) => comparableHost(target) === input.site,
       timeoutMs: input.timeoutMs,
       ...(input.queueSignal && { queueSignal: input.queueSignal }),
+      ...(input.signal && { signal: input.signal }),
     });
     bytes = page.bytes;
     validators = { etag: page.etag ?? null, lastModified: page.lastModified ?? null };

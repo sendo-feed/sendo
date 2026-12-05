@@ -890,6 +890,23 @@ describe("Discord の接続と購読の手続きの同時の数と期限", () =>
     );
   });
 
+  it("権限の読み取りの 1 本が先に失敗したら、残りの読み取りからも外れてから枠を返す", async () => {
+    const { platform, remote } = await setup();
+    const held = holdChannelRead(remote);
+    const { request } = await connectedUser(platform);
+    // サーバーを読むと、先に失敗する（Discord の障害）
+    remote.beforeGuildRead(async () => new Response("unavailable", { status: 503 }));
+    const failed = await subscribing(request);
+    expect(failed.status).toBe(502);
+    expect(held.reads()).toBe(1);
+    // 残っていたチャンネルの読み取りには、あとの手続きが相乗りしない（中断して共有から外した）
+    remote.beforeGuildRead(async () => undefined);
+    const next = subscribing(request);
+    await vi.waitFor(() => expect(held.reads()).toBe(2));
+    held.release();
+    expect((await next).status).toBe(201);
+  });
+
   it("全体では 8 本ちょうどまで進め、9 本目はほかの利用者でも 429 にする", async () => {
     const { platform, remote } = await setup();
     const held = holdChannelRead(remote);

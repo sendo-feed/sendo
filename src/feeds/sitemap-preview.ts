@@ -137,6 +137,7 @@ export async function previewSitemap(
       listHost,
       ticket: new GateTicket("interactive"),
       queueSignal,
+      signal: requestSignal,
       timeoutMs: () => {
         const remaining = Math.floor(left());
         limitedByDeadline = remaining < SITEMAP_FILE_MS;

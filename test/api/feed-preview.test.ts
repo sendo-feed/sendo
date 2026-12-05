@@ -608,6 +608,52 @@ const paths = (calls: readonly { url: string }[]) =>
 
 describe("GET /api/v1/feeds/preview（サイトマップ）", () => {
   it(
+    "別のオリジン（www.）のサイトマップの robots.txt を取っている間に打ち切っても、届かなかったという結果を残さない",
+    async () => {
+      const host = `${crypto.randomUUID()}.example.com`;
+      const www = `www.${host}`;
+      let hang = true;
+      let wwwRobots = 0;
+      const fetch: typeof globalThis.fetch = (input, init) => {
+        const url = new URL(input instanceof Request ? input.url : String(input));
+        if (url.hostname === www && url.pathname === "/robots.txt") {
+          wwwRobots++;
+          if (hang) {
+            return new Promise((_resolve, reject) => {
+              init?.signal?.addEventListener("abort", () => reject(init.signal?.reason), {
+                once: true,
+              });
+            });
+          }
+          return Promise.resolve(new Response(""));
+        }
+        if (url.hostname === host && url.pathname === "/robots.txt") {
+          return Promise.resolve(new Response(`Sitemap: https://${www}/sitemap.xml`));
+        }
+        if (url.hostname === host && url.pathname === "/news") return Promise.resolve(scriptPage());
+        if (url.hostname === www && url.pathname === "/sitemap.xml") {
+          return Promise.resolve(xmlResponse(urlset(pages(`https://${host}`, "/inside/", 3))));
+        }
+        return Promise.resolve(new Response("not found", { status: 404 }));
+      };
+      const { platform } = createTestPlatform({ fetch, pageFeed });
+      const controller = new AbortController();
+      const cut = preview(platform, `https://${host}/news`, { signal: controller.signal });
+      await vi.waitFor(() => expect(wwwRobots).toBe(1), { timeout: SLOW });
+      controller.abort();
+      expect((await cut).status).toBe(422);
+
+      hang = false;
+      const res = await preview(platform, `https://${host}/news`);
+      expect(res.status).toBe(200);
+      expect(await res.json()).toMatchObject({
+        page: { sitemap: { groups: [{ prefix: "/inside/", count: 3 }] } },
+      });
+    },
+    SLOW,
+  );
+
+  it(
     "同じホストのカードが 0 件なら、サイトマップの同じホストの URL を区切りでまとめ、件数の多い順に返し、状態を変えない",
     async () => {
       const s = site((host) => {

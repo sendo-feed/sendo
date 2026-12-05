@@ -181,15 +181,21 @@ export async function getReadableChannel(
   signal?: AbortSignal,
 ): Promise<{ name: string; iconUrl: string | null | undefined } | null> {
   const { guildId, channelId } = address;
+  // 1 本が先に失敗しても、残りの読み取りを待つのをやめて共有から外れる（中断を渡した確認だけなら読み取りもやめる）。
+  // 購読の手続きの枠を返したあとに、読み取りが残らないようにする（docs/decisions/long-responses.md の 3）
+  const settled = new AbortController();
+  const waiting = signal === undefined ? undefined : AbortSignal.any([signal, settled.signal]);
   const [channel, guild, user, botMember] = await Promise.all([
-    readChannel(fetch, config, `/channels/${channelId}`, signal),
-    readGuild(fetch, config, `/guilds/${guildId}`, signal),
-    readMember(fetch, config, `/guilds/${guildId}/members/${userId}`, signal),
-    readMember(fetch, config, `/guilds/${guildId}/members/${config.clientId}`, signal),
-  ]).catch((error: unknown) => {
-    if (isDiscordAccessDenied(error)) return [null, null, null, null] as const;
-    throw error;
-  });
+    readChannel(fetch, config, `/channels/${channelId}`, waiting),
+    readGuild(fetch, config, `/guilds/${guildId}`, waiting),
+    readMember(fetch, config, `/guilds/${guildId}/members/${userId}`, waiting),
+    readMember(fetch, config, `/guilds/${guildId}/members/${config.clientId}`, waiting),
+  ])
+    .catch((error: unknown) => {
+      if (isDiscordAccessDenied(error)) return [null, null, null, null] as const;
+      throw error;
+    })
+    .finally(() => settled.abort());
   if (
     !channel ||
     !guild ||
