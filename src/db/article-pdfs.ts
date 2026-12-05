@@ -75,21 +75,25 @@ export const PDF_FETCH_WINDOW_MS = 24 * 60 * 60 * 1000;
  * 27）。試みの記録を 1 行足す文の中で、そのフィードが遡る 24 時間（DB の時計）に確保した試みが perFeedPerDay に満たない
  * ことを確かめる。確保した回は、そのあとの結果によらず数え、取り消さない。
  *
- * 記事がもうなければ確保しない。
+ * 数えるフィードは、記事のフィード（articleId）か、記事の一覧のページとサイトマップから作るフィードの記事を作る仕事では、
+ * 待ちの行のフィード（feedId。まだ記事がない）。記事かフィードがもうなければ確保しない。
  *
  * @returns 確保できたか
  */
 export async function reservePdfFetch(
   db: Database,
-  input: { articleId: string; perFeedPerDay: number },
+  input: ({ articleId: string } | { feedId: string }) & { perFeedPerDay: number },
 ): Promise<boolean> {
+  const feed =
+    "articleId" in input
+      ? sql`select a.feed_id as id from articles a where a.id = ${input.articleId}`
+      : sql`select f.id from feeds f where f.id = ${input.feedId}`;
   const reserved = await db.all<{ id: string }>(sql`
     insert into pdf_fetch_attempts (id, feed_id, attempted_at)
-    select ${crypto.randomUUID()}, a.feed_id, ${DB_NOW_MS}
-    from articles a
-    where a.id = ${input.articleId}
-      and (select count(*) from pdf_fetch_attempts p
-        where p.feed_id = a.feed_id and p.attempted_at > ${DB_NOW_MS} - ${PDF_FETCH_WINDOW_MS})
+    select ${crypto.randomUUID()}, target.id, ${DB_NOW_MS}
+    from (${feed}) target
+    where (select count(*) from pdf_fetch_attempts p
+        where p.feed_id = target.id and p.attempted_at > ${DB_NOW_MS} - ${PDF_FETCH_WINDOW_MS})
         < ${input.perFeedPerDay}
     returning id
   `);

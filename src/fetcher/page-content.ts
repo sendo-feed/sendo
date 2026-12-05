@@ -376,7 +376,25 @@ export async function extractPdfText(
   input: { articleId: string; url: string; bytes: Uint8Array },
   workArea: RustWorkArea | undefined,
 ): Promise<string | null> {
-  const detail = { articleId: input.articleId };
+  const { html } = await readPdfText(
+    platform,
+    { url: input.url, bytes: input.bytes, detail: { articleId: input.articleId } },
+    workArea,
+  );
+  return html;
+}
+
+/**
+ * PDF のバイト列から、全文（extractPdfText と同じ。抜けなければ null）と文書情報のタイトルを読む（決定の 31）。
+ * タイトルは、子のプロセスが返したまま（空なら null）で、本文が下限に満たなくても返す。子のプロセスが落ちた・止めた・
+ * 出力の形が違うときは、どちらも null。子のプロセスを起こせなければ PdfTextUnavailableError を投げる
+ */
+export async function readPdfText(
+  platform: Pick<Platform, "pdfText">,
+  input: { url: string; bytes: Uint8Array; detail: Record<string, string> },
+  workArea: RustWorkArea | undefined,
+): Promise<{ html: string | null; title: string | null }> {
+  const { detail } = input;
   const run = () => platform.pdfText.extract(input.bytes);
   const result = await (workArea ? workArea.run(run) : run());
   if (result.status === "unavailable") throw new PdfTextUnavailableError(result.reason);
@@ -385,15 +403,16 @@ export async function extractPdfText(
       ...detail,
       reason: result.reason,
     });
-    return null;
+    return { html: null, title: null };
   }
+  const title = result.title === "" ? null : result.title;
   const html = fitPdfHtml(sanitizeHtml(result.html, input.url));
   const textLength = [...(htmlToText(html, Number.POSITIVE_INFINITY) ?? "")].length;
   if (textLength < MIN_PAGE_TEXT_LENGTH) {
     console.warn("the text of the article pdf is too short", { ...detail, textLength });
-    return null;
+    return { html: null, title };
   }
-  return html;
+  return { html, title };
 }
 
 /** PDF のページの区切り（決定の 31）。サニタイズしても形は変わらない */
