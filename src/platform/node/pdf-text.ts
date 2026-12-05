@@ -15,7 +15,8 @@
  * - 子の標準エラー出力は、STDERR_BYTES まで読んで、抜けなかった理由（ログにだけ出す）に添える。それより先は
  *   読み捨てる
  * - 子が 0 以外で終わった・シグナルで落ちた（メモリの上限で abort したときを含む）・止めた・出力の形が違うときは
- *   failed、起こせなかった（実行ファイルがない、権限がない、メモリが足りないなど）ときは unavailable
+ *   failed、起こせなかった（実行ファイルがない、権限がない、メモリが足りないなど）ときと、子が PDF を読む前に
+ *   終わった（SETUP_FAILURE_CODES）ときは unavailable
  */
 import { spawn } from "node:child_process";
 import type { PdfTextExtractor, PdfTextResult } from "..";
@@ -25,6 +26,11 @@ import { FIXED_VALUES } from "../config-values";
 const OUTPUT_MAGIC = "sendo-pdf-text 1";
 /** 本文とタイトルを包む分（1 行目と、2 つの長さを書いた 2 行目）として読む余裕 */
 const OUTPUT_ENVELOPE_BYTES = 64;
+/**
+ * 子が、PDF を読む前に終わったことを示す終わり方（crates/pdf-text の main.rs）。3 は上限を当てられない、64 は
+ * 引数の誤り、126 と 127 はシェルなどが実行できなかったとき。起こせなかったときと同じく unavailable にする
+ */
+const SETUP_FAILURE_CODES = new Set([3, 64, 126, 127]);
 /** 子の標準エラー出力を、ログに添えるために読む量 */
 const STDERR_BYTES = 4096;
 
@@ -141,6 +147,13 @@ function runPdfTextProcess(
       });
       if (timedOut) return settle(failed("the pdf text process was killed after the time limit"));
       if (overflowed) return settle(failed("the pdf text process wrote too much output"));
+      if (code !== null && SETUP_FAILURE_CODES.has(code)) {
+        // 子の中で上限を当てられない、引数が誤っている、実行できない。PDF ではなく sendo の側の問題
+        return settle({
+          status: "unavailable",
+          reason: `the pdf text process could not start (code ${code})${detail ? `: ${detail}` : ""}`,
+        });
+      }
       if (code !== 0) {
         return settle(failed(`the pdf text process exited with ${signal ?? `code ${code}`}`));
       }

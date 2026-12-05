@@ -194,8 +194,9 @@ impl OutputDev for LimitedOutput<'_, '_> {
         if Instant::now() >= self.deadline {
             return self.stop(Stop::Time);
         }
-        // 区切りの空白と改行の分も見込む
-        let cost = char.len() + 2;
+        // 文字そのもののバイト数で数える。本文の HTML は、エスケープと段落のタグで、これより小さくはならない
+        // （上限を超えないページを捨てないため）。プロセスの中に持つ文字も、これで上限の数倍までに収まる
+        let cost = char.len();
         if cost > self.bytes_left {
             return self.stop(Stop::Size);
         }

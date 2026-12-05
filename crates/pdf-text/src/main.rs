@@ -5,6 +5,8 @@
 //!
 //! 1. 何よりも先に、アドレス空間の上限（`--memory-bytes`）を OS に当てる。当てられなければ、抜かずに終わる
 //! 2. 標準入力を読み終えてから抜き、標準出力に `sendo_pdf_text::encode_output` の形で書いて、0 で終わる
+//!    （core も書かない）。引数が誤っている（64）か上限を当てられない（3）ときは、sendo の側の問題として、親が
+//!    仕事をやり直す
 //! 3. 読めない PDF は、標準エラー出力に理由を 1 行書いて 2 で終わる。上限を超えたメモリの確保（abort）や
 //!    panic で落ちたときも、親は抜けなかったものとして記録する
 //!
@@ -78,6 +80,15 @@ fn main() -> ExitCode {
     };
     if let Err(error) = setrlimit(Resource::As, limit) {
         eprintln!("could not limit the address space: {error}");
+        return ExitCode::from(3);
+    }
+    // 上限で abort したときに、core を書かない
+    let no_core = Rlimit {
+        current: Some(0),
+        maximum: Some(0),
+    };
+    if let Err(error) = setrlimit(Resource::Core, no_core) {
+        eprintln!("could not disable core dumps: {error}");
         return ExitCode::from(3);
     }
 

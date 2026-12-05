@@ -74,6 +74,12 @@ describe("本物の実行ファイル", () => {
     expect(result).toMatchObject({ status: "ok", html: "<p>Sendo PDF text check</p>" });
   });
 
+  it("1 ページに ASCII が多くても、本文の HTML が上限に収まるページは捨てない", async () => {
+    const line = "a".repeat(90000);
+    const result = await real().extract(japanesePdf([[[line]]]));
+    expect(result).toMatchObject({ status: "ok", html: `<p>${line}</p>` });
+  });
+
   it("子は上限の引数で起こす", () => {
     expect(pdfTextLimitArgs()).toEqual([
       "--memory-bytes",
@@ -141,6 +147,14 @@ describe("子のプロセスの扱い", () => {
       status: "failed",
       reason: expect.stringContaining("something broke"),
     });
+  });
+
+  it("子が PDF を読む前に終わった（上限を当てられない、引数の誤り、実行できない）ときは unavailable", async () => {
+    for (const code of [3, 64, 126, 127]) {
+      expect(await shell(`exit ${code}`).extract(irPdf())).toMatchObject({
+        status: "unavailable",
+      });
+    }
   });
 
   it("起こせなければ unavailable", async () => {

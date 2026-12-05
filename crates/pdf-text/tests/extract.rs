@@ -105,6 +105,15 @@ fn keeps_pages_up_to_exactly_the_size_and_cuts_at_a_page_boundary() {
 }
 
 #[test]
+fn a_long_ascii_page_within_the_size_is_kept() {
+    let line = "a".repeat(90_000);
+    let pdf = japanese_pdf(&[vec![vec![line.as_str()]]], None);
+    let text = extract(&pdf, limits()).unwrap();
+    assert_eq!(text.html, format!("<p>{line}</p>"));
+    assert_eq!(text.stopped, None);
+}
+
+#[test]
 fn a_first_page_over_the_size_leaves_nothing() {
     let text = extract(
         &ir_pdf(),
