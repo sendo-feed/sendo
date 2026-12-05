@@ -3,7 +3,7 @@ mod common;
 
 use std::time::{Duration, Instant};
 
-use common::{image_only_pdf, japanese_pdf};
+use common::{empty_glyphs_pdf, image_only_pdf, japanese_pdf};
 use sendo_pdf_text::{Limits, Stop, extract};
 
 fn limits() -> Limits {
@@ -110,6 +110,24 @@ fn a_long_ascii_page_within_the_size_is_kept() {
     let pdf = japanese_pdf(&[vec![vec![line.as_str()]]], None);
     let text = extract(&pdf, limits()).unwrap();
     assert_eq!(text.html, format!("<p>{line}</p>"));
+    assert_eq!(text.stopped, None);
+}
+
+#[test]
+fn empty_glyphs_count_toward_the_size_of_a_page() {
+    // 中身の空の文字でも、1 文字ずつ数えて、ページの文字をためすぎずに打ち切る
+    let text = extract(
+        &empty_glyphs_pdf(3000),
+        Limits {
+            html_bytes: 1000,
+            ..limits()
+        },
+    )
+    .unwrap();
+    assert_eq!(text.html, "");
+    assert_eq!(text.stopped, Some(Stop::Size));
+    // 上限に届かなければ、空のページとして扱う
+    let text = extract(&empty_glyphs_pdf(500), limits()).unwrap();
     assert_eq!(text.stopped, None);
 }
 

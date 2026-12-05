@@ -117,6 +117,25 @@ pub fn japanese_pdf(pages: &[Vec<Vec<&str>>], title: Option<&str>) -> Vec<u8> {
     build(&objects, trailer)
 }
 
+/// ToUnicode で中身の空の文字に対応させた文字を、行を変えながら count 回書いた 1 ページの PDF
+pub fn empty_glyphs_pdf(count: usize) -> Vec<u8> {
+    let cmap = "/CIDInit /ProcSet findresource begin 12 dict begin begincmap\n/CMapName /Test def\n1 begincodespacerange <0000> <FFFF> endcodespacerange\n1 beginbfchar\n<0001> <>\nendbfchar\nendcmap CMapName currentdict /CMap defineresource pop end end\n";
+    let content = format!(
+        "BT /F1 12 Tf 14 TL 72 760 Td\n{}ET\n",
+        "<0001> Tj T*\n".repeat(count)
+    );
+    let objects = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [6 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Font /Subtype /Type0 /BaseFont /TestGothic /Encoding /Identity-H /DescendantFonts [4 0 R] /ToUnicode 5 0 R >>".to_vec(),
+        b"<< /Type /Font /Subtype /CIDFontType2 /BaseFont /TestGothic /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /DW 1000 /FontDescriptor << /Type /FontDescriptor /FontName /TestGothic /Flags 4 /FontBBox [0 -120 1000 880] /ItalicAngle 0 /Ascent 880 /Descent -120 /CapHeight 700 /StemV 80 >> >>".to_vec(),
+        stream("", cmap.as_bytes()),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R >> >> /Contents 7 0 R >>".to_vec(),
+        stream("", content.as_bytes()),
+    ];
+    build(&objects, "")
+}
+
 /// 文字のない（画像だけの）ページの PDF
 pub fn image_only_pdf() -> Vec<u8> {
     let pixels = vec![0x80u8; 16 * 16];
