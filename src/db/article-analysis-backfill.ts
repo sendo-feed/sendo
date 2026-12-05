@@ -7,6 +7,7 @@ import { type SQL, sql } from "drizzle-orm";
 import { FIXED_VALUES } from "../platform/config-values";
 import { type Database, getRow } from ".";
 import { DB_NOW_MS } from "./clock";
+import { deferredUntilLater } from "./feed-budget";
 
 /** 解析の版 */
 export interface AnalysisRevisions {
@@ -112,7 +113,8 @@ export async function rewindBackfill(db: Database): Promise<void> {
 }
 
 /**
- * 位置のあとの記事を、取り込みの時刻と ID の新しい順に limit 件まで返す。解析を待つ記事かどうかも返す
+ * 位置のあとの記事を、取り込みの時刻と ID の新しい順に limit 件まで返す。解析を待つ記事かどうかも返す。記事のフィードの
+ * 予算で後回しにし、次に拾う時刻がまだ来ていない記事は、待つ記事にしない（越えて進む。決定の 4）
  */
 export function findBackfillArticles(
   db: Database,
@@ -123,7 +125,8 @@ export function findBackfillArticles(
       ? sql`1`
       : sql`(a.created_at, a.id) < (${input.cursor.createdAt}, ${input.cursor.id})`;
   return db.all(sql`
-    select a.id, a.created_at as createdAt, ${waitingForAnalysis(input.revisions)} as waiting
+    select a.id, a.created_at as createdAt,
+      ${waitingForAnalysis(input.revisions)} and not ${deferredUntilLater(sql`a.id`, "analysis")} as waiting
     from articles a
     where ${after}
     order by a.created_at desc, a.id desc
@@ -173,7 +176,8 @@ export async function advanceBackfill(
 
 /**
  * 拾い直し（決定の 2）：取り込んでから 1 日以内の記事のうち、解析を待つ記事を、取り込みの時刻の新しい順に
- * limit 件まで返す。記事の取り込みの時刻の索引で引く
+ * limit 件まで返す。記事の取り込みの時刻の索引で引く。記事のフィードの予算で後回しにした記事は、次に拾う時刻まで
+ * 拾わない（決定の 4）
  */
 export async function findRepickArticles(
   db: Database,
@@ -182,6 +186,7 @@ export async function findRepickArticles(
   const rows = await db.all<{ id: string }>(sql`
     select a.id from articles a
     where a.created_at >= ${input.since} and ${waitingForAnalysis(input.revisions)}
+      and not ${deferredUntilLater(sql`a.id`, "analysis")}
     order by a.created_at desc, a.id desc
     limit ${input.limit}
   `);

@@ -380,9 +380,10 @@ export type SearchInput = {
 
 /**
  * 索引を書いた結果。stored：書いた。stale：入力が変わったか、同じ版の索引がすでにある。storage-full：書いたあとの
- * 使用量が上限の 80% を超えるので書かなかった（docs/decisions/article-search.md の 3）
+ * 使用量が上限の 80% を超えるので書かなかった（docs/decisions/article-search.md の 3）。feed-budget：記事のフィードの
+ * 予算を超えるので書かなかった（docs/decisions/retention.md の 8）
  */
-export type SearchStoreResult = "stored" | "stale" | "storage-full";
+export type SearchStoreResult = "stored" | "stale" | "storage-full" | "feed-budget";
 
 /** 検索の索引（docs/decisions/article-search.md の 3） */
 export interface ArticleSearch {
@@ -398,7 +399,14 @@ export interface ArticleSearch {
    * limit 件まで遡及の待ちに入れる。入れた数を返す
    */
   backfill(limit: number): Promise<number>;
-  retry(input: Pick<SearchInput, "articleId" | "revision">): Promise<void>;
+  /**
+   * その記事の再試行の時刻を後へ回す。feedBudget なら、フィードの予算で後回しにした印を付け（積み残しの遅れに
+   * 数えない。docs/decisions/system-status.md の 2）、そうでなければ印を消す
+   */
+  retry(
+    input: Pick<SearchInput, "articleId" | "revision">,
+    options?: { feedBudget?: boolean },
+  ): Promise<void>;
   store(input: {
     articleId: string;
     revision: string;

@@ -3,7 +3,9 @@
  * 読む。フィードごとの使用量（feed_storage_usage）は、フィードの表を参照するので schema.ts に置く
  */
 import { sql } from "drizzle-orm";
-import { index, integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
+import { index, integer, primaryKey, sqliteTable, text } from "drizzle-orm/sqlite-core";
+// 参照は関数の中でだけ読むので、schema.ts が読み出し直す循環でも動く
+import { articles } from "./schema";
 
 /** 本文を置く前の容量の確保。実際に消し終えるまで残す。null は既存本文の未集計 */
 export const contentSizes = sqliteTable(
@@ -88,3 +90,31 @@ export const feedStorageReclaims = sqliteTable("feed_storage_reclaims", {
   reclaimToken: text("reclaim_token"),
   reclaimUntil: integer("reclaim_until").notNull().default(0),
 });
+
+/** 後回しにする、あとから付く行の種類（言語判定は入力元ごと） */
+export const FEED_BUDGET_DEFERRAL_KINDS = [
+  "language:feed",
+  "language:metadata",
+  "language:page",
+  "search",
+  "analysis",
+] as const;
+
+/**
+ * フィードの予算（docs/decisions/retention.md の 8）で書けなかった、あとから付く行（言語判定、索引、解析）の後回しの印と、
+ * 次に拾う時刻（DB の時計のミリ秒）。断った記事だけを後回しにし、拾う仕事はその時刻まで拾い直さない。積み残しの口
+ * （db/backlogs.ts）は、印のある待ちを遅れに数えない（docs/decisions/system-status.md の 2）。印を付けるのは予算で
+ * 断ったときだけで、書けたとき、全体の上限で書けなかったとき、ほかの理由でやり直すときに消す（db/feed-budget.ts）。
+ * 索引の待ちが積み直されたとき（再試行の時刻を 0 にした・待ちを消した）も、トリガーが消す
+ */
+export const feedBudgetDeferrals = sqliteTable(
+  "feed_budget_deferrals",
+  {
+    articleId: text("article_id")
+      .notNull()
+      .references(() => articles.id, { onDelete: "cascade" }),
+    kind: text("kind", { enum: FEED_BUDGET_DEFERRAL_KINDS }).notNull(),
+    retryAt: integer("retry_at").notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.articleId, t.kind] })],
+);

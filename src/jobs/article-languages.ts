@@ -7,17 +7,20 @@ import {
   recordArticleLanguage,
 } from "../db/article-languages";
 import { recordBacklogProgress } from "../db/backlogs";
+import { clearFeedBudgetDeferrals, feedBudgetFits } from "../db/feed-budget";
 import { getPageContent } from "../db/page-contents";
 import { articles } from "../db/schema";
 import { configureStorage, readStorageUsage } from "../db/storage";
 import { escapeHtml } from "../lib/html";
 import type { Platform } from "../platform";
 import { storageLimits } from "../platform/resolve-config-values";
+import { deferForFeedBudget } from "./storage";
 import { enqueueDecideTranslations } from "./translations";
 
 /**
  * 記事の言語を判定して保存する（docs/decisions/article-language.md の 5）。articleIds を渡したら、
- * その記事の未処理の入力元だけ。残りは同じ記事の続きの仕事に引き継ぐ。容量が足りなければ続けない
+ * その記事の未処理の入力元だけ。残りは同じ記事の続きの仕事に引き継ぐ。容量が足りなければ続けない。記事のフィードの予算
+ * （docs/decisions/retention.md の 8）で保存できなかった入力元は、その記事だけを後回しにして、残りの判定を続ける
  */
 export async function detectArticleLanguages(
   platform: Pick<
@@ -66,6 +69,7 @@ export async function detectArticleLanguages(
               article.contentKey === null ? null : await platform.content.get(article.contentKey);
           } catch (error) {
             console.warn("could not read article language input", { articleId, source, error });
+            await clearFeedBudgetDeferrals(platform.db, [articleId], `language:${source}`);
             continue;
           }
         } else {
@@ -73,12 +77,17 @@ export async function detectArticleLanguages(
         }
       }
       // 本文の置き場が一時的に読めない場合、空の入力として判定済みにしない。
-      if (html === null) continue;
+      // 予算ではない理由で止まった入力元は、印を外して遅れに数える
+      if (html === null) {
+        await clearFeedBudgetDeferrals(platform.db, [articleId], `language:${source}`);
+        continue;
+      }
       let result: Awaited<ReturnType<typeof detector.detect>>;
       try {
         result = await detector.detect(html);
       } catch (error) {
         console.warn("could not detect article language", { articleId, source, error });
+        await clearFeedBudgetDeferrals(platform.db, [articleId], `language:${source}`);
         continue;
       }
       const saved = await recordArticleLanguage(platform.db, {
@@ -90,13 +99,20 @@ export async function detectArticleLanguages(
         status:
           source === "metadata" && result.status === "detected" ? "provisional" : result.status,
       });
+      const kind = `language:${source}` as const;
       if (saved) {
         stored.push(articleId);
+        await clearFeedBudgetDeferrals(platform.db, [articleId], kind);
       } else {
         const usage = await readStorageUsage(platform.db);
         if (usage.bytes + ARTICLE_LANGUAGE_BYTES > usage.limitBytes) {
+          // 全体の上限で書けない待ちは、予算の印を外して遅れに数える（docs/decisions/system-status.md の 2）
+          await clearFeedBudgetDeferrals(platform.db, [articleId], kind);
           capacityBlocked = true;
           break;
+        }
+        if (!(await feedBudgetFits(platform.db, articleId, ARTICLE_LANGUAGE_BYTES))) {
+          await deferForFeedBudget(platform, { articleId, kind });
         }
       }
     }

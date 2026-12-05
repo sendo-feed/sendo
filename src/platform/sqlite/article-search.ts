@@ -1,5 +1,11 @@
 import { and, eq, isNull, or, sql } from "drizzle-orm";
 import { type Database, getRow } from "../../db";
+import {
+  clearFeedBudgetDeferrals,
+  FEED_BUDGET_RETRY_SECONDS,
+  fitsFeedBudget,
+  markFeedBudgetDeferral,
+} from "../../db/feed-budget";
 import { inboxConditions, inboxOrder, inboxPage, inboxSelection } from "../../db/inbox";
 import { articleSearchDocuments, articles, userArticles } from "../../db/schema";
 import type { ArticleSearch, SearchInput } from "..";
@@ -95,7 +101,7 @@ export function createSqliteArticleSearch(db: Database): ArticleSearch {
       `);
       return rows.length;
     },
-    async retry(input) {
+    async retry(input, options = {}) {
       // 遅着した仕事が、先に更新された入力の再試行を遅らせないようにする。
       const unchanged = sql`exists (
         select 1 from articles a left join page_contents p on p.article_id = a.id
@@ -110,9 +116,22 @@ export function createSqliteArticleSearch(db: Database): ArticleSearch {
           )
       `);
       await db.run(sql`
-        update article_search_pending set retry_at = unixepoch() + 3600
+        update article_search_pending set retry_at = unixepoch() + ${FEED_BUDGET_RETRY_SECONDS}
         where article_id = ${input.articleId} and ${unchanged}
       `);
+      // 待ちが残っていて、積み直されていなければ（再試行の時刻が先にある）、予算で後回しにした印を付ける。同じ文で確かめる
+      if (options.feedBudget) {
+        await markFeedBudgetDeferral(db, {
+          articleId: input.articleId,
+          kind: "search",
+          only: sql`exists (
+            select 1 from article_search_pending
+            where article_id = ${input.articleId} and retry_at > unixepoch()
+          )`,
+        });
+      } else {
+        await clearFeedBudgetDeferrals(db, [input.articleId], "search");
+      }
     },
     async store(input) {
       // 書いたあとの使用量が上限の 80% 以下か（docs/decisions/article-search.md の 3）
@@ -122,6 +141,10 @@ export function createSqliteArticleSearch(db: Database): ArticleSearch {
         ) <= limit_bytes * ${FIXED_VALUES.searchIndexStorageRatio.value}
         from storage_usage where id = 1
       )`;
+      // 記事のフィードの予算（docs/decisions/retention.md の 8）。書き直しは、増える分だけを数える
+      const grows = sql`${input.bytes} - coalesce(
+        (select bytes from article_search_documents where article_id = ${input.articleId}), 0
+      )`;
       const stored = await getRow<{ id: number }>(
         db,
         sql`
@@ -130,7 +153,7 @@ export function createSqliteArticleSearch(db: Database): ArticleSearch {
         where exists (
           select 1 from articles a left join page_contents p on p.article_id = a.id
           where a.id = ${input.articleId} and ${revision} = ${input.revision}
-        ) and ${fits}
+        ) and ${fits} and ${fitsFeedBudget(input.articleId, grows)}
         on conflict (article_id) do update set
           revision = excluded.revision, content = excluded.content, bytes = excluded.bytes
         where article_search_documents.revision != excluded.revision
@@ -140,7 +163,12 @@ export function createSqliteArticleSearch(db: Database): ArticleSearch {
       if (stored != null) return "stored";
       // 書けなかった理由のうち、容量だけを見分ける（容量で書けなかった回は、続きの仕事を積まない）
       const capacity = await getRow<{ fits: number | null }>(db, sql`select ${fits} as fits`);
-      return capacity?.fits === 0 ? "storage-full" : "stale";
+      if (capacity?.fits === 0) return "storage-full";
+      const budget = await getRow<{ fits: number }>(
+        db,
+        sql`select ${fitsFeedBudget(input.articleId, grows)} as fits`,
+      );
+      return budget?.fits === 0 ? "feed-budget" : "stale";
     },
     async find(input) {
       const doc = articleSearchDocuments;

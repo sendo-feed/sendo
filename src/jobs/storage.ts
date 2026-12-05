@@ -3,6 +3,7 @@ import { getRow } from "../db";
 import { recordBacklogProgress } from "../db/backlogs";
 import { DB_NOW_MS } from "../db/clock";
 import { usedKey } from "../db/content";
+import { type FeedBudgetDeferralKind, markFeedBudgetDeferral } from "../db/feed-budget";
 import { recordFetchDeferred } from "../db/feeds";
 import type { Feed } from "../db/schema";
 import {
@@ -126,6 +127,40 @@ export async function reportFeedBudgetIfReached(
       usedBytes: feed.bytes,
     });
   }
+}
+
+/**
+ * あとから付く行（言語判定、索引、解析）を記事のフィードの予算で断ったとき、その記事だけを後回しにし（印を付けて
+ * 次に拾う時刻を後へ回す）、構造化ログに出す（docs/decisions/retention.md の 8）
+ */
+export async function deferForFeedBudget(
+  platform: Pick<Platform, "db">,
+  input: { articleId: string; kind: FeedBudgetDeferralKind },
+): Promise<void> {
+  await markFeedBudgetDeferral(platform.db, input);
+  await reportFeedBudgetRefusal(platform, input.articleId);
+}
+
+/**
+ * あとから付く行を記事のフィードの予算で断ったことを、構造化ログ（feed_storage_budget_reached）に出す。断ったことは
+ * 書く文で分かっているので、使用量によらず出す（確保の分のせいで断ったときも出す）
+ */
+export async function reportFeedBudgetRefusal(
+  platform: Pick<Platform, "db">,
+  articleId: string,
+): Promise<void> {
+  const feed = await getRow<{ feedId: string; bytes: number; limitBytes: number }>(
+    platform.db,
+    sql`select a.feed_id as feedId, u.bytes, s.feed_limit_bytes as limitBytes
+      from articles a join feed_storage_usage u on u.feed_id = a.feed_id, storage_usage s
+      where a.id = ${articleId} and s.id = 1`,
+  );
+  if (!feed) return;
+  console.warn("feed_storage_budget_reached", {
+    feedId: feed.feedId,
+    budgetBytes: feed.limitBytes,
+    usedBytes: feed.bytes,
+  });
 }
 
 /**

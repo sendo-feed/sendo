@@ -6,7 +6,10 @@
  * delay_expected・delayed）と起点は、この値から system-status/backlog-state.ts の judgeBacklog だけが決める。
  * 最後に進んだ時刻を自分で持たない仕組みは、待ちを 1 件以上減らしたときに recordBacklogProgress で書く。
  *
- * 何を待ちとして数えるかは、それぞれの決定と、その仕組みが拾う条件に従う（関数名を添える）。待ちをジョブの表の
+ * 何を待ちとして数えるかは、それぞれの決定と、その仕組みが拾う条件に従う（関数名を添える）。記事のフィードの予算で
+ * 書けずに後回しにした待ち（後回しの印 feed_budget_deferrals のある待ち。db/feed-budget.ts）は、待っている数にも
+ * いちばん古い待ちの時刻にも数えない（決定の 2。印は予算で断ったときだけ付くので、使用量が予算の手前でも、予算で
+ * 断られ続ける待ちは数えない）。待ちをジョブの表の
  * 行だけで持つ仕組み（ページの本文の抽出、ベルの通知を送る仕事など）は、ジョブの表の種類ごとの数で足りるので、
  * ここには入れない。1 日 1 回の片付けが消す行も数えない。
  *
@@ -21,6 +24,7 @@ import type { ConfigValues } from "../platform/config-values";
 import type { Database } from ".";
 import { type AnalysisRevisions, waitingForAnalysis } from "./article-analysis-backfill";
 import { DB_NOW_MS } from "./clock";
+import { deferredByFeedBudget } from "./feed-budget";
 import { MAX_LEASE } from "./feeds";
 
 /** 口の名前（英語の固定の名前）。並びは返す順 */
@@ -238,13 +242,15 @@ function reportQueries(input: BacklogInput): Record<BacklogName, SQL> {
         select a.created_at as at
         from articles a left join article_languages l on l.article_id = a.id
           and l.source = case when a.content_key is null then 'metadata' else 'feed' end
-        where l.pipeline_revision is null or l.pipeline_revision < ${input.languageRevision}
+        where (l.pipeline_revision is null or l.pipeline_revision < ${input.languageRevision})
+          and not ${deferredByFeedBudget(sql`a.id`, sql`'language:' || case when a.content_key is null then 'metadata' else 'feed' end`)}
         union all
         select p.attempted_at as at
         from page_contents p join articles a on a.id = p.article_id
         left join article_languages l on l.article_id = a.id and l.source = 'page'
         where p.status = 'extracted' and p.html is not null
           and (l.pipeline_revision is null or l.pipeline_revision < ${input.languageRevision})
+          and not ${deferredByFeedBudget(sql`a.id`, "language:page")}
       )
     `,
     // 待ちの表の行（やり直しを待つ行も含む）と、遡及がまだなら索引のない記事（createSqliteArticleSearch の
@@ -254,6 +260,7 @@ function reportQueries(input: BacklogInput): Record<BacklogName, SQL> {
       from (
         select case when q.queued_at > 0 then q.queued_at * 1000 else a.created_at end as at
         from article_search_pending q join articles a on a.id = q.article_id
+        where not ${deferredByFeedBudget(sql`q.article_id`, "search")}
         union all
         select a.created_at as at
         from articles a, article_search_state st
@@ -274,6 +281,7 @@ function reportQueries(input: BacklogInput): Record<BacklogName, SQL> {
         ) as last
       from articles a
       where a.created_at >= ${DB_NOW_MS} - ${input.analysisWindowMs} and ${waiting}
+        and not ${deferredByFeedBudget(sql`a.id`, "analysis")}
     `,
     // 窓より古く、今の版の解析を待つ記事（遡及がたどるもの。位置を越えて取り残された記事も数える）。最後に
     // 進んだ時刻は、取り込んでから窓の長さがたってから解析した時刻
@@ -285,6 +293,7 @@ function reportQueries(input: BacklogInput): Record<BacklogName, SQL> {
         ) as last
       from articles a
       where a.created_at < ${DB_NOW_MS} - ${input.analysisWindowMs} and ${waiting}
+        and not ${deferredByFeedBudget(sql`a.id`, "analysis")}
     `,
     // 訳すと決めて、まだ訳文を書いていない記事（バッチに送る前と、送ったもの。markForBatch、
     // listBatchesToCheck）。最後に進んだ時刻は、仕組みが持つ訳した時刻（決定の 2）。待ちの行を訳した時刻の
