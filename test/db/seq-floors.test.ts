@@ -202,25 +202,33 @@ async function highest(table: string) {
   return row?.seq ?? 0;
 }
 
-/** 本番の操作で行を作り、その行の番号を表の最大にする。返すのはその番号 */
-async function createHighestRow(name: string) {
+function creatorOf(name: string) {
   const creator = CREATORS[name];
   if (!creator) {
     throw new Error(
       `${name} は seq の列を持つが、テストの CREATORS にも EXCEPTIONS にもない。行を作る手順を足すか、下限を持たない理由を書く`,
     );
   }
+  return creator;
+}
+
+/** 本番の操作（REST）で、新しいユーザーの行を 1 つ作る */
+async function createRow(name: string) {
+  const creator = creatorOf(name);
   const { fetch } = fakeFetch(() => new Response(rss));
   const { platform } = createTestPlatform({ fetch });
-  const user = await createUser();
-  const row = await creator.create(platform, user);
+  return { creator, platform, row: await creator.create(platform, await createUser()) };
+}
+
+/** 行の番号を、表の最大と下限より 1 つ上げる（番号を飛ばした最大の行にする）。返すのはその番号 */
+async function raiseToHighest(name: string, row: RowRef) {
   const seq = (await highest(name)) + 1;
   const updated = await testDb
     .prepare(`UPDATE "${name}" SET seq = ? WHERE ${row.where}`)
     .bind(seq, ...row.args)
     .run();
   expect(updated.changes).toBe(1);
-  return { creator, platform, row, seq };
+  return seq;
 }
 
 async function deleteRow(name: string, row: RowRef) {
@@ -229,6 +237,11 @@ async function deleteRow(name: string, row: RowRef) {
     .bind(...row.args)
     .run();
   expect(deleted.changes).toBe(1);
+}
+
+async function count(name: string) {
+  const row = await testDb.prepare(`SELECT count(*) AS n FROM "${name}"`).first<{ n: number }>();
+  return row?.n ?? 0;
 }
 
 async function nextSeqOf(platform: Platform, table: SeqTable) {
@@ -250,20 +263,26 @@ describe("変更番号の表の一覧", () => {
 
 describe("行を物理的に消したあとの下限", () => {
   it.each(checkedTables)(
-    "%s：表の最大の行を消しても、次の番号は消した番号より大きい",
+    "%s：ほかの行が残る中で表の最大の行を消しても、次の番号は消した番号より大きい",
     async (name) => {
-      const { creator, platform, row, seq } = await createHighestRow(name);
+      // 残る行は、消す行より小さい番号を持つ
+      await createRow(name);
+      const { creator, platform, row } = await createRow(name);
+      const seq = await raiseToHighest(name, row);
 
       await deleteRow(name, row);
 
+      expect(await count(name)).toBeGreaterThan(0);
       expect(await nextSeqOf(platform, creator.table)).toBeGreaterThan(seq);
     },
   );
 
+  // このテストは、ほかの行を外部キーを外して消すので、親を失った行が同じファイルのあとのテストに残る。
+  // ここより後にテストを足さず、CREATORS は既存の行に頼らず新しいユーザーで行を作る
   it.each(checkedTables)(
     "%s：表に 1 行だけのときに消しても、次の番号は消した番号より大きい",
     async (name) => {
-      const { creator, platform, row, seq } = await createHighestRow(name);
+      const { creator, platform, row } = await createRow(name);
       // ほかの行を先に消し、表を 1 行にする。ほかのテストの行が参照されていても消せるように、外部キーを外す
       await testDb.exec("PRAGMA foreign_keys = OFF");
       try {
@@ -274,10 +293,10 @@ describe("行を物理的に消したあとの下限", () => {
       } finally {
         await testDb.exec("PRAGMA foreign_keys = ON");
       }
-      const count = await testDb
-        .prepare(`SELECT count(*) AS n FROM "${name}"`)
-        .first<{ n: number }>();
-      expect(count?.n).toBe(1);
+      expect(await count(name)).toBe(1);
+      // ほかの行を消して上がった下限より上に、消す行の番号を上げる。消す前の次の番号は、消す行の番号＋1
+      const seq = await raiseToHighest(name, row);
+      expect(await nextSeqOf(platform, creator.table)).toBe(seq + 1);
 
       await deleteRow(name, row);
 
