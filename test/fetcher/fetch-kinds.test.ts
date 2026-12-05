@@ -99,6 +99,40 @@ describe("共通の取得の仕組み", () => {
     expect(budget.total("feed-a", clock)).toBe(5000);
   });
 
+  it("別の取得を除いている途中で切れたら、そこまでを除いて記録する（二重に数えない）", () => {
+    let clock = 0;
+    const budget = new FetchTimeBudget({ now: () => clock });
+    const platform = withFetchSource({ fetch }, "feed-a", budget);
+    const controller = new AbortController();
+    const external = new ExternalFetch("page", platform.fetch, { signal: controller.signal });
+    clock += 1000;
+    void external.excluding(() => new Promise<void>(() => {}));
+    clock += 9000;
+    controller.abort();
+    expect(budget.total("feed-a", clock)).toBe(1000);
+  });
+
+  it("基になる fetch が順番を待ち終えて送り始めたところ（sending）から測る", () => {
+    let clock = 0;
+    const budget = new FetchTimeBudget({ now: () => clock });
+    const platform = withFetchSource({ fetch }, "feed-a", budget);
+    const external = new ExternalFetch("discord-rest", platform.fetch, {
+      transportDeadline: true,
+    });
+    clock += 7000;
+    external.sending();
+    clock += 2000;
+    external.end();
+    expect(budget.total("feed-a", clock)).toBe(2000);
+  });
+
+  it("機能が重ねた短い期限は、種類を替えても持ち続ける", () => {
+    const external = new ExternalFetch("page", fetch, { timeoutMs: 3000 });
+    external.switchKind("pdf", { maxBytes: 1024 });
+    expect(external.timeoutMs).toBe(3000);
+    external.end();
+  });
+
   it("取る側が中断したら、そこで切れたとして記録する", () => {
     let clock = 0;
     const budget = new FetchTimeBudget({ now: () => clock });

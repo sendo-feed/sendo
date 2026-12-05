@@ -7,6 +7,7 @@ import { readLimited } from "../lib/read-limited";
 import type { DiscordConfig } from "../platform";
 import { FIXED_VALUES } from "../platform/config-values";
 import { isDiscordAccessDeniedCode, readDiscordErrorCode } from "./access-denied";
+import type { BotRequestInit } from "./bot-request";
 
 const DISCORD_API = "https://discord.com/api/v10";
 const DISCORD_EPOCH_MS = Date.UTC(2015, 0, 1);
@@ -354,7 +355,14 @@ async function request<T>(
     const url = toFetchableUrl(DISCORD_API + path);
     const headers = new Headers(init.headers);
     headers.set("user-agent", "DiscordBot (https://github.com/sendo-feed/sendo, 0.0)");
-    const res = await external.fetch(url, { ...init, headers, redirect: "manual" });
+    // Bot の fetch は、順番を待ち終えて送り始めるときに onSend を呼ぶ（順番を待つ時間は数えない）
+    const sendInit: BotRequestInit = {
+      ...init,
+      headers,
+      redirect: "manual",
+      onSend: () => external.sending(),
+    };
+    const res = await external.fetch(url, sendInit);
     if (!res.ok) {
       const retryHeader = res.headers.get("retry-after")?.trim() ?? null;
       // Discord のレート制限は、秒数に小数が入る場合がある。

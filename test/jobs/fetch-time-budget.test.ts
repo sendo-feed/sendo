@@ -307,3 +307,30 @@ describe("読者が開いたときの取得", () => {
     expect(stored).toHaveLength(1);
   });
 });
+
+describe("後回しと、外の仕事の予算・取り分", () => {
+  it("フィードの取得が読む数の上限より多く待っていても、予算の条件で動かせなければ、使い切ったもとの記事のページの仕事が取り分の中で動く。後回しの行は待ちに数え、フィードの取得は記事の中身の取り分を借りない", async () => {
+    const { platform } = createTestPlatform();
+    const exhausted = await subscribeFeed(platform, { url: uniqueUrl() });
+    const queue = createSqliteJobQueue(platform.db, {
+      now: () => new Date(START),
+      fetchTimeBudget: { exhaustedSources: () => [exhausted.id] },
+    });
+    // フィードの取得（ふつうのフィードとして 10MiB）を 40 件と、使い切ったもとの記事のページの仕事（28MiB）を 1 件
+    await queue.enqueue(
+      Array.from({ length: 40 }, () => ({
+        type: "fetch-feed" as const,
+        feedId: crypto.randomUUID(),
+      })),
+    );
+    await queue.enqueue([{ type: "fetch-page-articles", feedId: exhausted.id }]);
+    const ran: Job["type"][] = [];
+    await queue.runDue(async (job) => {
+      ran.push(job.type);
+    }, 32);
+    // 既定の 256MiB の予算。記事の中身の待ち（後回しの行）があるので、フィードの取得は記事の中身の取り分（64MiB）を
+    // 借りず 19 本まで。残りのフィードの取得は今動かせないので、使い切ったもとの仕事が動く
+    expect(ran.filter((type) => type === "fetch-feed")).toHaveLength(19);
+    expect(ran.filter((type) => type === "fetch-page-articles")).toHaveLength(1);
+  });
+});

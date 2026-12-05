@@ -81,6 +81,7 @@ import {
   type FetchJobCategory,
   fetchJobBytes,
   isFetchJobType,
+  smallestFetchJobBytes,
 } from "./fetch-job-budget";
 
 /** 1 つの仕事を試す回数の上限（docs/decisions/jobs.md の 5） */
@@ -632,16 +633,10 @@ export function createSqliteJobQueue(
       let { blocked, requeued } = first;
       const deferredCount = deferred.feed.length + deferred.content.length;
       if (deferredCount > 0) {
-        if (claimed.length > before) {
-          // フィードの ID と URL は出さない
-          console.info("deferred fetch jobs of sources over the fetch time budget", {
-            deferred: deferredCount,
-            claimed: claimed.length - before,
-          });
-        }
-        // ほかに今動かせる外の仕事がない（選び終え、取り分の先頭で止まらず、読んでいない候補もない）ときだけ、使い切った
-        // もとの仕事を、今までどおりの順で選ぶ
-        if (!blocked && claimed.length < limit && !more.feed && !more.content) {
+        const claimedFirst = claimed.length - before;
+        // ほかに今動かせる外の仕事がない（選び終え、取り分の先頭で止まらず、読んでいない候補にも今動かせるものがない）
+        // ときだけ、使い切ったもとの仕事を、今までどおりの順で選ぶ
+        if (!blocked && claimed.length < limit && !unreadMovable(more, waiting)) {
           const second = await claimFrom(deferred, waiting, more, claimed, limit, at, {
             feed: false,
             content: false,
@@ -649,11 +644,39 @@ export function createSqliteJobQueue(
           blocked = second.blocked;
           requeued ||= second.requeued;
         }
+        const left = deferredCount - (claimed.length - before - claimedFirst);
+        if (claimedFirst > 0 && left > 0) {
+          // フィードの ID と URL は出さない
+          console.info("deferred fetch jobs of sources over the fetch time budget", {
+            deferred: left,
+            claimed: claimedFirst,
+          });
+        }
       }
       // 積み直しで時期の来た行が減ったときだけ、読んでいない待ちを読み直す
       if (blocked || !requeued || !(more.feed || more.content)) return false;
     }
     return false;
+  }
+
+  /**
+   * 読んでいない候補に、今動かせるものがあるかもしれないか。読んだ数が上限に届いた区分で、その区分のいちばん小さい
+   * 仕事でも予算か本数の条件で今動かせなければ、読んでいない候補も今動かせない（docs/decisions/jobs.md の 2 の
+   * 「今動かせる外の仕事」）
+   */
+  function unreadMovable(
+    more: Record<FetchJobCategory, boolean>,
+    waiting: Record<FetchJobCategory, number>,
+  ): boolean {
+    return (["feed", "content"] as const).some((category) => {
+      if (!more[category]) return false;
+      const opposite = category === "feed" ? "content" : "feed";
+      return budget.canStart(
+        category,
+        smallestFetchJobBytes(category, pdfMaxMib),
+        waiting[opposite] > 0 || more[opposite],
+      );
+    });
   }
 
   /**

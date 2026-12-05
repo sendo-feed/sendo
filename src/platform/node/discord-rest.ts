@@ -1,4 +1,5 @@
 import { isDiscordAccessDeniedCode, readDiscordErrorCode } from "../../discord/access-denied";
+import type { BotRequestInit } from "../../discord/bot-request";
 import { FetchFeedError, parseRetryAfter } from "../../fetcher/fetch-feed";
 import { FETCH_KINDS } from "../../fetcher/fetch-kinds";
 import { readLimited } from "../../lib/read-limited";
@@ -112,12 +113,14 @@ export function createDiscordBotFetch(
     );
     if (until > at) throw rateLimited("Discord REST rate limit has not reset", until - at);
 
-    // 順番待ちを通信の期限に含めない。中断済みの仕事は送らない。
+    // 順番待ちを通信の期限にも、時間の予算にも含めない。中断済みの仕事は送らない。
+    const { onSend, ...requestInit } = (init ?? {}) as BotRequestInit;
+    onSend?.();
     const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
-    const signal = init?.signal ? AbortSignal.any([init.signal, timeout]) : timeout;
+    const signal = requestInit.signal ? AbortSignal.any([requestInit.signal, timeout]) : timeout;
     let response: Response;
     try {
-      response = await fetch(input, { ...init, signal });
+      response = await fetch(input, { ...requestInit, signal });
     } catch (error) {
       recordSafely(externalCalls, "discord-api", { failed: true, kind: NO_RESPONSE });
       throw error;

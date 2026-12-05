@@ -103,8 +103,12 @@ export class ExternalFetch {
   /** 期限を数える起点（実際の時刻） */
   readonly #startedAt = Date.now();
   /** 長さを測る起点（予算の時計） */
-  readonly #measuredFrom: number;
+  #measuredFrom: number;
   #excludedMs = 0;
+  /** 除いている途中の区間の始まり（予算の時計）。除いていなければ null */
+  #excludingSince: number | null = null;
+  /** 機能が重ねた期限。種類を替えるときに渡さなければ、持ち続ける */
+  #featureTimeoutMs: number;
   #kind!: FetchKind;
   #timeoutMs!: number;
   #maxBytes!: number;
@@ -134,6 +138,7 @@ export class ExternalFetch {
     this.#source = fetchSourceOf(fetcher);
     this.#measuredFrom = this.#source?.budget.now() ?? 0;
     this.#transportDeadline = options.transportDeadline === true;
+    this.#featureTimeoutMs = options.timeoutMs ?? Number.POSITIVE_INFINITY;
     this.signal =
       options.signal === undefined
         ? this.#deadline.signal
@@ -175,16 +180,32 @@ export class ExternalFetch {
    */
   switchKind(kind: FetchKind, limits: FetchLimits = {}): void {
     if (this.#ended || this.#deadline.signal.aborted) return;
+    // 替えた種類の期限を機能が渡したら、それに替える（PDF の期限）。渡さなければ、前に重ねた期限を持ち続ける
+    if (limits.timeoutMs !== undefined) this.#featureTimeoutMs = limits.timeoutMs;
     this.#apply(kind, limits);
   }
 
-  /** task の間（別の取得を待つ間）を、この取得の長さから除く */
+  /**
+   * 基になる fetch が順番を待ち終えて、要求を送り始めたときに呼ぶ（Discord の Bot の取得）。長さを、ここから測り直す
+   * （順番を待つ時間は数えない。docs/decisions/fetch.md の 3）
+   */
+  sending(): void {
+    if (this.#ended || this.#source === null) return;
+    this.#measuredFrom = this.#source.budget.now();
+  }
+
+  /** task の間（別の取得を待つ間）を、この取得の長さから除く。除いている途中で終えたら、そこまでを除く */
   async excluding<T>(task: () => Promise<T>): Promise<T> {
-    const from = this.#source?.budget.now() ?? 0;
+    if (this.#source === null || this.#excludingSince !== null) return task();
+    const budget = this.#source.budget;
+    this.#excludingSince = budget.now();
     try {
       return await task();
     } finally {
-      if (this.#source) this.#excludedMs += this.#source.budget.now() - from;
+      if (!this.#ended && this.#excludingSince !== null) {
+        this.#excludedMs += budget.now() - this.#excludingSince;
+      }
+      this.#excludingSince = null;
     }
   }
 
@@ -197,13 +218,18 @@ export class ExternalFetch {
     if (this.#source === null) return;
     const { source, budget } = this.#source;
     const at = budget.now();
-    budget.record(source, at - this.#measuredFrom - this.#excludedMs, at);
+    const excluding = this.#excludingSince === null ? 0 : at - this.#excludingSince;
+    budget.record(source, at - this.#measuredFrom - this.#excludedMs - excluding, at);
   }
 
   #apply(kind: FetchKind, limits: FetchLimits): void {
     const table = FETCH_KINDS[kind];
     this.#kind = kind;
-    this.#timeoutMs = Math.min(table.timeoutMs, limits.timeoutMs ?? Number.POSITIVE_INFINITY);
+    this.#timeoutMs = Math.min(
+      table.timeoutMs,
+      this.#featureTimeoutMs,
+      limits.timeoutMs ?? Number.POSITIVE_INFINITY,
+    );
     this.#maxBytes = Math.min(table.maxBytes, limits.maxBytes ?? Number.POSITIVE_INFINITY);
     if (this.#transportDeadline) return;
     if (this.#timer !== undefined) clearTimeout(this.#timer);
@@ -223,20 +249,5 @@ export class ExternalFetch {
     this.#deadline.abort(new DOMException("The fetch timed out", "TimeoutError"));
     // 期限で切れたら、本体を読んでいなくても、そこで終える
     this.end();
-  }
-}
-
-/** kind の取得を 1 回して、終えたら（失敗しても）end する */
-export async function withExternalFetch<T>(
-  kind: FetchKind,
-  fetcher: typeof fetch,
-  options: ConstructorParameters<typeof ExternalFetch>[2],
-  task: (external: ExternalFetch) => Promise<T>,
-): Promise<T> {
-  const external = new ExternalFetch(kind, fetcher, options);
-  try {
-    return await task(external);
-  } finally {
-    external.end();
   }
 }

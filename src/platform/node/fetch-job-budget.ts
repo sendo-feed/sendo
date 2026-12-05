@@ -90,6 +90,15 @@ export function fetchJobBytes(
   }
 }
 
+/** 区分の外の仕事が確保する量のうち、いちばん小さいもの */
+export function smallestFetchJobBytes(category: FetchJobCategory, pdfMaxMib: number): number {
+  const types = FETCH_JOB_TYPES.filter((type) => FETCH_JOB_CATEGORIES[type] === category);
+  const methods: (FeedFetchMethod | null)[] = ["feed", "page", "sitemap"];
+  return Math.min(
+    ...types.flatMap((type) => methods.map((method) => fetchJobBytes(type, method, pdfMaxMib))),
+  );
+}
+
 export const FETCH_JOB_CONCURRENCY = FIXED_VALUES.fetchJobConcurrencyCount.value;
 
 const SHARE_RATIO = FIXED_VALUES.fetchJobShareRatio.value;
