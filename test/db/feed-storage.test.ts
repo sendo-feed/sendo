@@ -8,6 +8,7 @@ import { recordArticleLanguage } from "../../src/db/article-languages";
 import { reserveArticlePdf } from "../../src/db/article-pdfs";
 import { insertArticles } from "../../src/db/articles";
 import { reserveContents } from "../../src/db/content";
+import { leaseDueFeeds } from "../../src/db/feeds";
 import { deliverNewArticles, setArticleState } from "../../src/db/inbox";
 import { recordExtractedPageContent } from "../../src/db/page-contents";
 import { evictArticles, readFeedStorageUsage } from "../../src/db/storage";
@@ -118,10 +119,33 @@ describe("予算のちょうどまで（docs/decisions/retention.md の 8）", (
 
     // 2 件目を入れると 1 バイト超える予算
     setFeedStorageBudgetBytes(platform, 2 * one - 1);
+    const startedAt = Date.now();
     expect(await runFetchFeed(platform, feed.id)).toEqual({ status: "feed-storage-full" });
     expect(await guidsOf(feed.id)).toHaveLength(1);
     expect(await used(platform, feed.id)).toBe(one);
     expect(await etagOf(feed.id)).toBeNull();
+    // 取得の時刻と次の取得の時刻は、ふつうの間隔の決め方で記録し、最後に成功した時刻は進めない。次の取得の時刻まで、
+    // 定期の取得（借りの期限の 15 分を含む）は取り直さない
+    const row = await testDb
+      .prepare(
+        "SELECT next_fetch_at, last_fetched_at, last_successful_fetch_at FROM feeds WHERE id = ?",
+      )
+      .bind(feed.id)
+      .first<{
+        next_fetch_at: number;
+        last_fetched_at: number | null;
+        last_successful_fetch_at: number | null;
+      }>();
+    const minMs = platform.configValues.fetchIntervalMinutes * 60 * 1000;
+    expect(row?.last_successful_fetch_at).toBeNull();
+    expect(row?.last_fetched_at).toBeGreaterThanOrEqual(startedAt);
+    expect(row?.next_fetch_at).toBeGreaterThanOrEqual(startedAt + minMs);
+    const leased = await leaseDueFeeds(platform.db, {
+      now: new Date((row?.next_fetch_at ?? 0) - 1),
+      leaseUntil: new Date((row?.next_fetch_at ?? 0) + 60_000),
+      limit: 90,
+    });
+    expect(leased).not.toContain(feed.id);
 
     // ちょうど 2 件分の予算なら、次の取得で残りが入り、ETag を進める
     setFeedStorageBudgetBytes(platform, 2 * one);

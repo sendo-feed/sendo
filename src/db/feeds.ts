@@ -246,6 +246,44 @@ function fetchedBefore(now: Date) {
   return or(isNull(feeds.lastFetchedAt), lt(feeds.lastFetchedAt, now));
 }
 
+/**
+ * 取り込みをフィードの予算で断った回（docs/decisions/retention.md の 4、8）。取得の時刻と次の取得の時刻だけを記録し、
+ * ETag・配信元の更新時刻・Discord の取得位置・最後に成功した時刻と失敗の記録は変えない。予算を埋めたままのフィードが、
+ * 借りの期限や Discord の定期の投入ですぐに取り直されないようにする。条件は recordFetchSuccess と同じで、取得を
+ * 始めたあとにほかの取得が記録を書いていれば書かない
+ *
+ * @returns 書いたか
+ */
+export async function recordFetchDeferred(
+  db: Database,
+  id: string,
+  input: {
+    now: Date;
+    nextFetchAt: Date;
+    fetchIntervalMs: number;
+    discord?: { connectionId: string; previousCursor: string; previousFetchedAt: Date | null };
+  },
+): Promise<boolean> {
+  const current = input.discord
+    ? and(
+        eq(feeds.discordConnectionId, input.discord.connectionId),
+        eq(feeds.discordCursor, input.discord.previousCursor),
+        sql`${feeds.lastFetchedAt} IS ${input.discord.previousFetchedAt?.getTime() ?? null}`,
+      )
+    : fetchedBefore(input.now);
+  const rows = await db
+    .update(feeds)
+    .set({
+      lastFetchedAt: input.now,
+      nextFetchAt: input.nextFetchAt,
+      fetchIntervalMs: input.fetchIntervalMs,
+    })
+    .where(and(eq(feeds.id, id), current))
+    .returning({ id: feeds.id })
+    .all();
+  return rows.length > 0;
+}
+
 export async function recordFetchSuccess(
   db: Database,
   id: string,

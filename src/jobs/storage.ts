@@ -3,6 +3,8 @@ import { getRow } from "../db";
 import { recordBacklogProgress } from "../db/backlogs";
 import { DB_NOW_MS } from "../db/clock";
 import { usedKey } from "../db/content";
+import { recordFetchDeferred } from "../db/feeds";
+import type { Feed } from "../db/schema";
 import {
   configureStorage,
   evictArticles,
@@ -13,6 +15,7 @@ import {
 import type { Platform } from "../platform";
 import { FIXED_VALUES } from "../platform/config-values";
 import { storageLimitBytes, storageLimits } from "../platform/resolve-config-values";
+import { nextFetchInterval } from "./fetch-slots";
 
 /** 既存本文を少しずつ測る。集計の途中では新規取り込み・容量による削除を始めない */
 export async function measureExistingContents(
@@ -126,13 +129,37 @@ export async function reportFeedBudgetIfReached(
 
 /**
  * 取得の仕事で、取り込みの書き込みが保存容量で断られた回の結果。構造化ログに出し、全体の上限で断られたなら片付けを
- * 積む（docs/decisions/retention.md の 4、8）。フィードの予算で断られたなら、ほかのフィードは取り込めるので積まない
+ * 積む（docs/decisions/retention.md の 4、8）。フィードの予算で断られたなら、ほかのフィードは取り込めるので積まず、
+ * 次の取得の時刻を記録して、その時刻まで取り直さない
  */
 export async function storageRefused(
   platform: Pick<Platform, "db" | "configValues" | "jobs">,
-  feedId: string,
+  feed: Pick<Feed, "id" | "createdAt" | "discordConnectionId" | "discordCursor" | "lastFetchedAt">,
+  fetch: { startedAt: Date; minIntervalMs: number; pageFeed?: boolean },
 ): Promise<{ status: "storage-full" | "feed-storage-full" }> {
-  if ((await reportStorageRefusal(platform, feedId)) === "feed") {
+  if ((await reportStorageRefusal(platform, feed.id)) === "feed") {
+    // 取得の時刻と次の取得の時刻は、ふつうの間隔の決め方のまま記録する。ETag・配信元の更新時刻・Discord の取得位置・
+    // 最後に成功した時刻は進めない（docs/decisions/retention.md の 4、8）
+    const intervalMs = await nextFetchInterval(platform.db, {
+      feedId: feed.id,
+      now: fetch.startedAt,
+      minMs: fetch.minIntervalMs,
+      feedCreatedAt: feed.createdAt,
+      ...(fetch.pageFeed && { pageFeed: true }),
+    });
+    await recordFetchDeferred(platform.db, feed.id, {
+      now: fetch.startedAt,
+      nextFetchAt: new Date(fetch.startedAt.getTime() + intervalMs),
+      fetchIntervalMs: intervalMs,
+      ...(feed.discordConnectionId !== null &&
+        feed.discordCursor !== null && {
+          discord: {
+            connectionId: feed.discordConnectionId,
+            previousCursor: feed.discordCursor,
+            previousFetchedAt: feed.lastFetchedAt,
+          },
+        }),
+    });
     return { status: "feed-storage-full" };
   }
   await platform.jobs.enqueue([{ type: "clean-up" }]);

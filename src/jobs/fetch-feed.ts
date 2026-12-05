@@ -272,7 +272,7 @@ export async function runFetchFeed(
     if (existing !== null && existing.size < new Set(rows.map((row) => row.guid)).size) {
       // 全体の上限か、このフィードの予算で断られた。ETag と配信元の更新時刻を進めず、次の取得で残りを試す
       // （docs/decisions/retention.md の 4、8）。予算で断られたなら、全体の片付けは起こさない
-      return storageRefused(platform, feed.id);
+      return storageRefused(platform, feed, { startedAt, minIntervalMs });
     }
     const usage = await readStorageUsage(db);
     if (
@@ -450,7 +450,9 @@ async function runFetchSitemapFeed(
   const minIntervalMs = pageFeedFetchIntervalMs(platform.configValues);
   const result = await readSitemapFeed(platform, feed, startedAt);
   // 全体の上限か、このフィードの予算で書けなかった（docs/decisions/retention.md の 4、8）
-  if (result.status === "storage-full") return storageRefused(platform, feed.id);
+  if (result.status === "storage-full") {
+    return storageRefused(platform, feed, { startedAt, minIntervalMs, pageFeed: true });
+  }
   const nextIntervalMs =
     result.status === "fetched" && result.leftover
       ? minIntervalMs

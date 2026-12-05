@@ -764,8 +764,15 @@ describe("Discord の購読", () => {
         .where(eq(articles.feedId, feedId))
         .orderBy(articles.guid);
     expect(await stored()).toEqual([{ guid: newerId }]);
-    expect((await getFeed(platform.db, feedId))?.discordCursor).toBe(startCursor);
+    const refused = await getFeed(platform.db, feedId);
+    expect(refused?.discordCursor).toBe(startCursor);
     expect(enqueued).not.toContainEqual({ type: "clean-up" });
+    // 次の取得の時刻を、ふつうの間隔の決め方で記録する（定期の投入はそれまで積まない）。最後に成功した時刻は進めない
+    expect(refused?.nextFetchAt.getTime()).toBeGreaterThanOrEqual(
+      FIXED_NOW.getTime() + platform.configValues.fetchIntervalMinutes * 60 * 1000,
+    );
+    expect(refused?.lastSuccessfulFetchAt).toBeNull();
+    expect(refused?.lastFetchedAt?.getTime()).toBe(FIXED_NOW.getTime());
     expect((await readFeedStorageUsage(platform.db, feedId))?.bytes).toBeLessThanOrEqual(
       used + 3700,
     );

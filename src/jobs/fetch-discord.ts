@@ -174,7 +174,10 @@ export async function runFetchDiscord(
       if (!(await getDiscordSubscriber(db, feed))) return { status: "missing" };
       // 全体の上限か、このフィードの予算で断られた（docs/decisions/retention.md の 4、8）。前もって全体の上限に届いて
       // いた回は、取得の初めに出したので、片付けだけを積む
-      if (canStore) return storageRefused(platform, feed.id);
+      if (canStore) {
+        const minIntervalMs = fetchIntervalMs(platform.configValues);
+        return storageRefused(platform, feed, { startedAt, minIntervalMs });
+      }
       await platform.jobs.enqueue([{ type: "clean-up" }]);
       return { status: "storage-full" };
     }
