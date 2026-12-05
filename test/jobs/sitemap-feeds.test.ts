@@ -6,16 +6,18 @@ import { hostGate } from "../../src/fetcher/polite-fetch";
 import { runJob } from "../../src/jobs";
 import type { Job } from "../../src/jobs/job";
 import { runScheduled } from "../../src/jobs/schedule";
-import type { PageFeedReader } from "../../src/platform";
+import type { PageFeedReader, PdfTextExtractor } from "../../src/platform";
 import { createSqliteJobQueue } from "../../src/platform/node/job-queue";
 import {
   createPageContentExtractor,
   createPageFeedReader,
   loadNativeModule,
 } from "../../src/platform/node/native";
+import { createPdfTextExtractor } from "../../src/platform/node/pdf-text";
 import { defaultConfigValues } from "../../src/platform/resolve-config-values";
 import { normalizeSourceUrl } from "../../src/translation/source-url";
-import { NATIVE_MODULE, testDb } from "../db";
+import { NATIVE_MODULE, PDF_TEXT_EXECUTABLE, testDb } from "../db";
+import { IR_PDF_WORD, irPdf } from "../fixtures/pdfs";
 import {
   clockedDatabase,
   createSessionHeaders,
@@ -119,7 +121,9 @@ const sitemapIndex = (children: readonly string[]) =>
  * 時計、サイト（一覧のページ、robots.txt、サイトマップ、記事のページ）、仕事の表をそろえる。サイトは
  * https://<ホスト>/ に置き、一覧のページは /news（JavaScript で記事を描くページ）。中身はテストが書き換える
  */
-function createWorld(options: { push?: boolean; pageFeed?: PageFeedReader } = {}) {
+function createWorld(
+  options: { push?: boolean; pageFeed?: PageFeedReader; pdfText?: PdfTextExtractor } = {},
+) {
   const clock = { ms: Math.floor(Date.now() / SECOND) * SECOND };
   let hook: { match: RegExp; run: () => Promise<void> } | undefined;
   const db = clockedDatabase(clock, async (sql) => {
@@ -178,6 +182,7 @@ function createWorld(options: { push?: boolean; pageFeed?: PageFeedReader } = {}
     now,
     pageFeed: options.pageFeed ?? pageFeed,
     pageContent,
+    ...(options.pdfText && { pdfText: options.pdfText }),
     configValues: defaultConfigValues(),
     ...(options.push && {
       push: { subject: "mailto:admin@example.com", readerOrigin: "https://reader.example.com" },
@@ -1158,6 +1163,54 @@ describe("新しい URL を取り込む（docs/decisions/page-feed-sitemaps.md �
     expect(((await inbox.json()) as { items: { url: string }[] }).items).toEqual([
       expect.objectContaining({ url: fresh }),
     ]);
+  });
+
+  it("次の取得で新しく載った URL が PDF を返すと、記事のページの仕事が PDF を保管し、PDF の文書情報のタイトルと抜いた文字で記事にする（page-feeds.md の 11）", async () => {
+    const world = createWorld({
+      pdfText: createPdfTextExtractor({ command: PDF_TEXT_EXECUTABLE }),
+    });
+    const old = urls(world.origin, "/inside/", 2);
+    for (const url of old) world.article(url, articleHtml("古い記事"));
+    world.urlset("/sitemap.xml", entries(old));
+    const user = await createUser();
+    const feedId = await subscribed(world, user.token);
+    await fetchAndDrain(world, feedId);
+    expect(await articleRows(feedId)).toEqual([]);
+
+    const fresh = `${world.origin}/inside/ir/report.pdf`;
+    const bytes = irPdf();
+    world.article(
+      fresh,
+      () =>
+        new Response(bytes, {
+          headers: { "content-type": "application/pdf", "content-length": String(bytes.length) },
+        }),
+    );
+    world.urlset("/sitemap.xml", entries([fresh, ...old]));
+    await fetchAndDrain(world, feedId);
+
+    const [article] = await articleRows(feedId);
+    expect(article).toMatchObject({
+      url: fresh,
+      title: "連結業績予想の修正に関するお知らせ",
+      in_current_feed: 0,
+    });
+    const pdf = await requestApp(world.platform, `/api/v1/articles/${article?.id}/pdf`, {
+      token: user.token,
+    });
+    expect(pdf.status).toBe(200);
+    expect(new Uint8Array(await pdf.arrayBuffer())).toEqual(bytes);
+    const content = await requestApp(
+      world.platform,
+      `/api/v1/articles/${article?.id}/content?source=page`,
+      { token: user.token },
+    );
+    expect(await content.json()).toMatchObject({
+      hasPdf: true,
+      html: expect.stringContaining(IR_PDF_WORD),
+    });
+    expect(await queueRows(feedId)).toEqual([]);
+    expect(await seenGuids(feedId)).toContain(guidOf(fresh));
   });
 
   it("見た記録が 100 件のフィードで新しい候補が 60 件（上限 50 を超え、合う URL 160 件の半分未満）の回は保留せず、lastmod の新しい順に 50 件を入れ、残りの 10 件は見た記録に足さず、次の回で入れる", async () => {

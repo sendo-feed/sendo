@@ -1,3 +1,4 @@
+import { reservePdfFetch } from "../db/article-pdfs";
 import { findArticleByGuid, insertArticles } from "../db/articles";
 import { recordBacklogProgress } from "../db/backlogs";
 import { isSitemapFeed } from "../db/feeds";
@@ -18,9 +19,15 @@ import {
   recordFailedPageContent,
 } from "../db/page-contents";
 import type { PageArticleQueueRow } from "../db/schema";
-import { FetchPageError } from "../fetcher/fetch-page";
+import { hasPdfSignature, pdfFetchLimits, storeArticlePdf } from "../fetcher/article-pdf";
+import { type FetchedPage, FetchPageError } from "../fetcher/fetch-page";
 import { GateTicket } from "../fetcher/host-gate";
-import { finishExtractedContent, youtubeMarkerContent } from "../fetcher/page-content";
+import {
+  finishExtractedContent,
+  PdfTextUnavailableError,
+  readPdfText,
+  youtubeMarkerContent,
+} from "../fetcher/page-content";
 import { MAX_SUMMARY_LENGTH, normalizeText } from "../fetcher/parse-feed";
 import { politeFetchPage } from "../fetcher/polite-fetch";
 import { rustWorkArea } from "../fetcher/rust-work-area";
@@ -42,7 +49,8 @@ import { enqueueDecideTranslations } from "./translations";
  * 記事の一覧のページで見つけた URL を、記事のページを読んでから記事にする仕事（docs/decisions/page-feeds.md の
  * 2〜7）。フィードごとに 1 つ（ジョブの表の一意の枠）で、そのフィードの進めてよい待ちの行を、次に試す時刻の古い
  * 順に 1 件ずつ、1 つの仕事で 10 件まで進める。ページの側の失敗と諦めは、仕事としては成功にし、やり直しは行の
- * 回数と次に試す時刻で行う。
+ * 回数と次に試す時刻で行う。記事のページの代わりに PDF が返ったら、PDF から文書情報のタイトルと文字を読み、記事を入れた
+ * あとで PDF を保管する（決定の 11。保管と抜き直しは、ふつうのフィードの記事と同じ fetcher/article-pdf.ts と抜く仕事を使う）。
  */
 
 /** 1 つの仕事が進める待ちの行 */
@@ -140,6 +148,11 @@ type ArticleFields = {
   /** YouTube の oEmbed から採ったサムネイルと作者（決定の 10）。ほかの記事は null */
   thumbnailUrl: string | null;
   author: string | null;
+  /**
+   * 記事のページの代わりに返った PDF（先頭が `%PDF-` であることは確かめ済み。決定の 11）。記事の行を入れたあとに
+   * 保管する。ほかの記事は省く
+   */
+  pdf?: Uint8Array;
 };
 
 /** 待ちの行を 1 件進める（決定の 5 の 1〜7） */
@@ -180,10 +193,20 @@ async function advance(platform: Platform, id: string): Promise<StepOutcome> {
   const videoId = youtubeVideoId(row.url);
   if (videoId !== null) return advanceYoutube(platform, row, attempt, { videoId, ticket, detail });
 
-  // 7. 記事のページを取り、本文とタイトル・公開日時・要約を一度に読む
-  let page: Awaited<ReturnType<typeof politeFetchPage>>;
+  // 7. 記事のページを取り、本文とタイトル・公開日時・要約を一度に読む。PDF が返ったら、大きさと時間の上限を PDF の
+  // ものにし、本文を読む前に、待ちの行のフィードの PDF の試みを 1 回分確保する（決定の 11、content.md の 27）
+  let page: FetchedPage;
   try {
-    page = await politeFetchPage(platform, row.url, ticket);
+    page = await politeFetchPage(platform, row.url, ticket, {
+      pdf: {
+        ...pdfFetchLimits(platform),
+        beforeRead: () =>
+          reservePdfFetch(db, {
+            feedId: row.feedId,
+            perFeedPerDay: platform.configValues.pdfFetchesPerFeedPerDayCount,
+          }),
+      },
+    });
   } catch (error) {
     if (!(error instanceof FetchPageError)) throw error;
     const transient = isTransient(error);
@@ -198,6 +221,7 @@ async function advance(platform: Platform, id: string): Promise<StepOutcome> {
     if (transient && attempts < MAX_ATTEMPTS) return "done";
     return giveUp(platform, row, attempt);
   }
+  if (page.pdf) return advancePdf(platform, row, attempt, { page, detail });
   let read: ArticlePage;
   try {
     read = await platform.pageContent.readArticlePage({
@@ -288,6 +312,58 @@ async function advanceYoutube(
 }
 
 /**
+ * 記事のページの代わりに PDF が返った行を記事にする（決定の 11）。先頭が `%PDF-` でなければ、確かな失敗として諦める
+ * （決定の 4）。Rust の子のプロセスで文書情報のタイトルと文字を読み、タイトルは一覧の見出し、なければ文書情報の
+ * タイトル。どちらもなければ諦める。公開日時は一覧の日付、なければ見つけた時刻（印は付けない）、要約は null。
+ * 子のプロセスを起こせなければ、一時的な失敗として、次に試す時刻（先に送った）まで待つ（5 回目は諦める）。文字が
+ * 抜けなければ、読めたタイトルで記事にし、抜けなかったと記録する。PDF は記事の行を入れたあとに保管する
+ */
+async function advancePdf(
+  platform: Platform,
+  row: PageArticleQueueRow,
+  attempt: Attempt,
+  input: { page: FetchedPage; detail: Record<string, string> },
+): Promise<StepOutcome> {
+  const { page, detail } = input;
+  if (!hasPdfSignature(page.bytes)) {
+    console.warn("the pdf of a list page does not start with %PDF-", detail);
+    return giveUp(platform, row, attempt);
+  }
+  let text: Awaited<ReturnType<typeof readPdfText>>;
+  try {
+    // 記事のページの仕事は外の仕事なので、子のプロセスは Rust の作業の領域を使う（docs/decisions/jobs.md の 2）
+    text = await readPdfText(platform, { url: row.url, bytes: page.bytes, detail }, rustWorkArea);
+  } catch (error) {
+    if (!(error instanceof PdfTextUnavailableError)) throw error;
+    console.warn("could not start the pdf text process for a list page", {
+      ...detail,
+      error: loggableError(error),
+      attempts: attempt.attempts,
+    });
+    if (attempt.attempts < MAX_ATTEMPTS) return "done";
+    return giveUp(platform, row, attempt);
+  }
+  // タイトルは一覧の見出し、PDF の文書情報のタイトルの順。どちらもなければ記事にしない（決定の 11）
+  const title = normalizeText(row.title ?? text.title ?? undefined, TITLE_CHARS);
+  if (title === null) return giveUp(platform, row, attempt);
+  return insertArticle(
+    platform,
+    row,
+    {
+      title,
+      summary: null,
+      publishedAt: listedOrFound(row),
+      timeKnown: false,
+      html: text.html,
+      thumbnailUrl: null,
+      author: null,
+      pdf: page.bytes,
+    },
+    attempt,
+  );
+}
+
+/**
  * 諦める（決定の 4）。一覧の見出しがあれば、その見出しと一覧の日付（なければ見つけた時刻）で記事にし、本文は
  * 抜けなかったと記録する（記事の URL が YouTube の動画なら、印のリンク 1 つだけの全文にする。docs/decisions/content.md
  * の 24）。見出しがなければ、記事にせず諦めた時刻を書く
@@ -366,12 +442,27 @@ async function insertArticle(
     await platform.jobs.enqueue([{ type: "clean-up" }]);
     return "storage";
   }
+  let html = fields.html;
+  if (fields.pdf) {
+    // 記事の行を入れたあとに PDF を置き、抜いた結果の行の前に PDF の行を書く（決定の 11）。保存容量か PDF の合計の
+    // 上限で置けなければ、ふつうのフィードの記事と同じく、PDF なしの記事のまま抜けなかったと記録する（content.md の 28）
+    const stored = await storeArticlePdf(platform, { articleId, bytes: fields.pdf });
+    if (stored.status !== "stored") {
+      console.warn("could not store the pdf of a list page", {
+        feedId: row.feedId,
+        candidateId: row.id,
+        articleId,
+        reason: stored.status,
+      });
+      html = null;
+    }
+  }
   // 抜いた結果の行を書く（docs/decisions/content.md の 13、14）
   const now = platform.now();
-  if (fields.html === null) {
+  if (html === null) {
     await recordFailedPageContent(db, { articleId, now });
   } else {
-    await recordExtractedPageContent(db, { articleId, html: fields.html, now });
+    await recordExtractedPageContent(db, { articleId, html, now });
   }
   return afterInsert(platform, row, articleId, {
     title: fields.title,
@@ -434,8 +525,10 @@ function listedOrFound(row: PageArticleQueueRow): Date {
 }
 
 /**
- * 一時的な失敗か（決定の 4）。確かなもの：429 を除く 4xx、HTML でない、3MB を超える、リダイレクトが多すぎる、
- * SSRF の守りで止まる、robots.txt で許されていない。どちらにも入らないものは一時的なものとして扱う
+ * 一時的な失敗か（決定の 4）。確かなもの：429 を除く 4xx、HTML でも PDF でもない、大きさの上限（記事のページは 3MB、
+ * PDF は PDF_MAX_MIB）を超える、リダイレクトが多すぎる、SSRF の守りで止まる、robots.txt で許されていない。PDF の
+ * フィードごとの試みの上限で本文を読まなかった（pdf_limit）のは一時的なもの（決定の 11）。どちらにも入らないものは
+ * 一時的なものとして扱う
  */
 function isTransient(error: FetchPageError): boolean {
   switch (error.code) {
@@ -445,6 +538,8 @@ function isTransient(error: FetchPageError): boolean {
     case "too_large":
     case "too_many_redirects":
       return false;
+    case "pdf_limit":
+      return true;
     case "http_status": {
       const status = error.detail?.stage === "article_http" ? error.detail.httpStatus : undefined;
       return status === undefined || status === 429 || status < 400 || status >= 500;
