@@ -41,6 +41,7 @@ import { enqueueArticleAnalyses } from "./article-analyses";
 import { enqueueArticleLanguages } from "./article-languages";
 import { enqueueArticleSearch } from "./article-search";
 import { notifyBells } from "./bell-notifications";
+import { enqueueFeedReclaimIfPressed } from "./feed-storage";
 import { canStoreArticles, reportStorageRefusal } from "./storage";
 import { enqueueQueuedJudges } from "./tag-judging";
 import { enqueueDecideTranslations } from "./translations";
@@ -439,10 +440,10 @@ async function insertArticle(
         nextAttemptAt: attempt.previousNextAttemptAt,
       });
     }
-    // 全体の上限で断られたときだけ、全体の片付けを積む
+    // 全体の上限で断られたときだけ、全体の片付けを積む。フィードの予算なら、そのフィードの片付けを積む（retention.md の 8）
     if ((await reportStorageRefusal(platform, row.feedId)) === "storage") {
       await platform.jobs.enqueue([{ type: "clean-up" }]);
-    }
+    } else await enqueueFeedReclaimIfPressed(platform, row.feedId);
     return "storage";
   }
   let html = fields.html;

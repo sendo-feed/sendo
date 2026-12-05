@@ -15,7 +15,7 @@ import {
 import { getFeed, recordFeedIcon, recordFetchFailure, recordFetchSuccess } from "../db/feeds";
 import { deliverNewArticles } from "../db/inbox";
 import type { Feed, FeedErrorCode } from "../db/schema";
-import { isStorageLimitError, readStorageUsage } from "../db/storage";
+import { isStorageLimitError } from "../db/storage";
 import { findFeedRelocation, MAX_FEED_LINK_PAGE_BYTES } from "../fetcher/discover";
 import { type FetchedFeedPage, FetchFeedError, fetchFeed } from "../fetcher/fetch-feed";
 import { findFeedIcon, ICON_CHECK_INTERVAL_MS } from "../fetcher/find-icon";
@@ -34,15 +34,12 @@ import { fetchYoutubeOembed } from "../fetcher/youtube-oembed";
 import { hasMarkupBeyondText, sanitizeHtml } from "../lib/sanitize-html";
 import type { Platform } from "../platform";
 import { FIXED_VALUES } from "../platform/config-values";
-import {
-  fetchIntervalMs,
-  pageFeedFetchIntervalMs,
-  storageLimitBytes,
-} from "../platform/resolve-config-values";
+import { fetchIntervalMs, pageFeedFetchIntervalMs } from "../platform/resolve-config-values";
 import { enqueueArticleAnalyses } from "./article-analyses";
 import { enqueueArticleLanguages } from "./article-languages";
 import { enqueueArticleSearch } from "./article-search";
 import { notifyBells } from "./bell-notifications";
+import { enqueueReclaimsIfPressed } from "./feed-storage";
 import { runFetchDiscord } from "./fetch-discord";
 import {
   backoffInterval,
@@ -274,13 +271,8 @@ export async function runFetchFeed(
       // （docs/decisions/retention.md の 4、8）。予算で断られたなら、全体の片付けは起こさない
       return storageRefused(platform, feed, { startedAt, minIntervalMs });
     }
-    const usage = await readStorageUsage(db);
-    if (
-      usage.bytes >=
-      storageLimitBytes(platform.configValues) * FIXED_VALUES.storageReclaimStartRatio.value
-    ) {
-      await platform.jobs.enqueue([{ type: "clean-up" }]);
-    }
+    // 全体かこのフィードが片付けを始める割合に届いていれば、片付けを積む（docs/decisions/retention.md の 4、8）
+    await enqueueReclaimsIfPressed(platform, feed.id);
 
     // 今回入った記事も含めて、間隔を決め直す
     const nextIntervalMs = await nextFetchInterval(db, {
@@ -423,13 +415,7 @@ async function runFetchPageFeed(
     );
   }
   if (result.status === "not-modified") return { status: "not-modified" };
-  const usage = await readStorageUsage(db);
-  if (
-    usage.bytes >=
-    storageLimitBytes(platform.configValues) * FIXED_VALUES.storageReclaimStartRatio.value
-  ) {
-    await platform.jobs.enqueue([{ type: "clean-up" }]);
-  }
+  await enqueueReclaimsIfPressed(platform, feed.id);
   return { status: "fetched", inserted: result.inserted };
 }
 
@@ -486,13 +472,7 @@ async function runFetchSitemapFeed(
     );
   }
   if (result.status === "not-modified") return { status: "not-modified" };
-  const usage = await readStorageUsage(db);
-  if (
-    usage.bytes >=
-    storageLimitBytes(platform.configValues) * FIXED_VALUES.storageReclaimStartRatio.value
-  ) {
-    await platform.jobs.enqueue([{ type: "clean-up" }]);
-  }
+  await enqueueReclaimsIfPressed(platform, feed.id);
   return { status: "fetched", inserted: result.inserted };
 }
 

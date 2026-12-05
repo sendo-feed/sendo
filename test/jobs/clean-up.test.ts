@@ -68,6 +68,7 @@ describe("runCleanUp", () => {
     expect(await runCleanUp(platform)).toEqual({
       inbox: 0,
       articles: 0,
+      feedReclaims: 0,
       removals: 2,
       settings: 0,
       savedPages: 0,

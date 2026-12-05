@@ -17,6 +17,11 @@ export const jobSchema = z.discriminatedUnion("type", [
   /** 1 日 1 回の片付け（docs/decisions/retention.md の 4、5）。定期実行が積む */
   z.object({ type: z.literal("clean-up") }),
   /**
+   * フィードの予算による片付け（docs/decisions/retention.md の 8）。圧迫を検知した取得の仕事と、1 日 1 回の片付けが積む。
+   * フィードごとに未着手は 1 つ（枠）
+   */
+  z.object({ type: z.literal("reclaim-feed-storage"), feedId: z.string().min(1) }),
+  /**
    * 片付けで消しきれなかった通知の行の続き（docs/decisions/notifications.md の 10）。片付けと、この
    * 仕事が、最後の文まで満杯に消したときに積む
    */

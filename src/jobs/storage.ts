@@ -15,6 +15,7 @@ import {
 import type { Platform } from "../platform";
 import { FIXED_VALUES } from "../platform/config-values";
 import { storageLimitBytes, storageLimits } from "../platform/resolve-config-values";
+import { enqueueFeedReclaimIfPressed } from "./feed-storage";
 import { nextFetchInterval } from "./fetch-slots";
 
 /** 既存本文を少しずつ測る。集計の途中では新規取り込み・容量による削除を始めない */
@@ -129,8 +130,8 @@ export async function reportFeedBudgetIfReached(
 
 /**
  * 取得の仕事で、取り込みの書き込みが保存容量で断られた回の結果。構造化ログに出し、全体の上限で断られたなら片付けを
- * 積む（docs/decisions/retention.md の 4、8）。フィードの予算で断られたなら、ほかのフィードは取り込めるので積まず、
- * 次の取得の時刻を記録して、その時刻まで取り直さない
+ * 積む（docs/decisions/retention.md の 4、8）。フィードの予算で断られたなら、ほかのフィードは取り込めるので全体の片付けは
+ * 積まずにそのフィードの片付けを積み、次の取得の時刻を記録して、その時刻まで取り直さない
  */
 export async function storageRefused(
   platform: Pick<Platform, "db" | "configValues" | "jobs">,
@@ -160,6 +161,8 @@ export async function storageRefused(
           },
         }),
     });
+    // そのフィードの片付けを積む（決定の 8）
+    await enqueueFeedReclaimIfPressed(platform, feed.id);
     return { status: "feed-storage-full" };
   }
   await platform.jobs.enqueue([{ type: "clean-up" }]);
@@ -248,7 +251,7 @@ export async function reclaimStorage(
       returning id`,
     );
     if (!batch) return { inbox: 0, articles: 0 };
-    return await evictArticles(platform.db, candidates, token);
+    return await evictArticles(platform.db, candidates, { token });
   } finally {
     await platform.db.run(sql`update storage_usage set reclaim_token = null, reclaim_until = 0
       where id = 1 and reclaim_token = ${token}`);

@@ -410,12 +410,12 @@ describe("容量回収の並行実行", () => {
     await seed(platform, ["old"]);
     await platform.db.run(sql`update storage_usage set reclaim_token = 'new-owner',
       reclaim_until = cast(unixepoch('subsec') * 1000 as integer) + 60000, limit_bytes = 1`);
-    expect(await evictArticles(platform.db, ["old"], "old-owner")).toEqual({
+    expect(await evictArticles(platform.db, ["old"], { token: "old-owner" })).toEqual({
       inbox: 0,
       articles: 0,
     });
     await platform.db.run(sql`update storage_usage set reclaim_until = 0`);
-    expect(await evictArticles(platform.db, ["old"], "new-owner")).toEqual({
+    expect(await evictArticles(platform.db, ["old"], { token: "new-owner" })).toEqual({
       inbox: 0,
       articles: 0,
     });

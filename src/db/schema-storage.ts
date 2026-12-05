@@ -73,3 +73,18 @@ export const storageUsage = sqliteTable("storage_usage", {
    */
   feedLimitBytes: integer("feed_limit_bytes").notNull().default(13421772),
 });
+
+/**
+ * フィードの予算による片付け（docs/decisions/retention.md の 8）の状態。フィードごとに 1 行で、片付けを初めて起こしたときに
+ * 作る（フィードの行は消さないので、参照は持たない）。全体の片付け（storage_usage の同じ名前の列）と同じ形で、片付けの
+ * 所有権、90% から 80% までの片付けの途中か、UTC の 1 日の回数を持つ。回数はフィードごとに数え、全体とは別
+ */
+export const feedStorageReclaims = sqliteTable("feed_storage_reclaims", {
+  feedId: text("feed_id").primaryKey(),
+  reclaiming: integer("reclaiming", { mode: "boolean" }).notNull().default(false),
+  evictionDay: integer("eviction_day").notNull().default(-1),
+  evictionBatches: integer("eviction_batches").notNull().default(0),
+  /** 片付けの所有権。期限切れの実行は、削除する文でもトークンを確かめて止める */
+  reclaimToken: text("reclaim_token"),
+  reclaimUntil: integer("reclaim_until").notNull().default(0),
+});

@@ -1,5 +1,5 @@
 /**
- * 1 日 1 回の片付け（docs/decisions/jobs.md の 12、docs/decisions/retention.md の 3、5）。定期実行（schedule.ts）が、既定で日本時間 3:00
+ * 1 日 1 回の片付け（docs/decisions/jobs.md の 12、docs/decisions/retention.md の 3、5、8）。定期実行（schedule.ts）が、既定で日本時間 3:00
  * （CLEAN_UP_UTC_HOUR）に積む。
  */
 import { ACTIVITY_RETENTION_MS, collectExpiredArticleActivity } from "../db/activity";
@@ -32,6 +32,7 @@ import {
 import { collectOldJobRuns, collectOldSystemSamples } from "../db/system-status";
 import { collectRemovedTags, TAG_REMOVAL_RETENTION_MS } from "../db/tags";
 import type { Platform } from "../platform";
+import { enqueueFeedReclaims } from "./feed-storage";
 import { measureExistingContents, reclaimStorage } from "./storage";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -76,6 +77,8 @@ export const SWEEP_ROUNDS = {
 export type CleanUpOutcome = {
   inbox: number;
   articles: number;
+  /** フィードの予算による片付けの仕事を積んだフィードの数 */
+  feedReclaims: number;
   removals: number;
   settings: number;
   savedPages: number;
@@ -228,6 +231,8 @@ export async function runCleanUp(
   const batch = platform.configValues.cleanUpRowsPerStatementCount;
   await measureExistingContents(platform);
   const { inbox, articles } = await reclaimStorage(platform);
+  // フィードの予算による片付けは、フィードごとの仕事に積む（docs/decisions/retention.md の 8）
+  const feedReclaims = await enqueueFeedReclaims(platform);
 
   // 回収の下限を先に引き上げてから、消した記録を消す
   await raiseRemovalHorizons(db, { before: new Date(now - REMOVAL_RETENTION_MS) });
@@ -338,6 +343,7 @@ export async function runCleanUp(
   return {
     inbox,
     articles,
+    feedReclaims,
     removals,
     settings,
     savedPages,
