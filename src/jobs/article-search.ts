@@ -1,3 +1,5 @@
+import { sql } from "drizzle-orm";
+import { getRow } from "../db";
 import { recordBacklogProgress } from "../db/backlogs";
 import { feedBudgetReached } from "../db/feed-budget";
 import { configureStorage, readStorageUsage } from "../db/storage";
@@ -98,8 +100,13 @@ async function indexOne(
   const { articleSearch } = platform;
   if (await feedBudgetReached(platform.db, row.articleId)) {
     // 全体の 80% でも書けないなら、全体の容量で書けない待ちとして扱う（遅れに数える。system-status.md の 2）
+    // 本文を読む前なので、書く行の大きさは最小の見積もりで比べる（store と同じく、今の行の分は引く）
     const usage = await readStorageUsage(platform.db);
-    const least = FIXED_VALUES.searchIndexRowBytes.value;
+    const current = await getRow<{ bytes: number }>(
+      platform.db,
+      sql`select bytes from article_search_documents where article_id = ${row.articleId}`,
+    );
+    const least = FIXED_VALUES.searchIndexRowBytes.value - (current?.bytes ?? 0);
     if (usage.bytes + least > usage.limitBytes * FIXED_VALUES.searchIndexStorageRatio.value) {
       await articleSearch.retry(row);
       return "storage-full";

@@ -510,3 +510,33 @@ describe("索引と解析の、書く文とトリガーの予算ちょうど", (
     expect(size).toBe(1024);
   });
 });
+
+describe("索引：全体の 80% とフィードの予算の分かれ目", () => {
+  it("全体の 80% ちょうどまで書けるなら予算で後回しにして数えず、1 バイト超えるなら全体の容量で書けない待ちとして数える", async () => {
+    const { platform, enqueued } = world();
+    const full = await seed(platform, 1);
+    const limit = 5 * 1024 * 1024;
+    setStorageLimitBytes(platform, limit, 5);
+    await fillBudget(platform, full.feed.id);
+    const marks = async () =>
+      (await deferrals(full.ids)).filter(({ kind }) => kind === "search").length;
+    const index = async (bytes: number) => {
+      await testDb.prepare("UPDATE storage_usage SET bytes = ? WHERE id = 1").bind(bytes).run();
+      enqueued.splice(0);
+      await runJob(platform, { type: "index-article-search" });
+    };
+    const row = 512;
+
+    await index(limit * 0.8 - row);
+    expect(await marks()).toBe(1);
+    expect((await backlogs(platform))["article-search"]).toMatchObject({ pending: 0 });
+
+    await passRetryTime();
+    await index(limit * 0.8 - row + 1);
+    expect(await marks()).toBe(0);
+    expect((await backlogs(platform))["article-search"]).toMatchObject({ pending: 1 });
+    // 全体の容量で書けなかった回は、続きの仕事を積まない
+    expect(enqueued.filter((job) => job.type === "index-article-search")).toEqual([]);
+    await testDb.exec("UPDATE storage_usage SET bytes = 0 WHERE id = 1");
+  });
+});

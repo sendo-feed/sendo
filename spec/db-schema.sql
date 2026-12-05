@@ -992,16 +992,6 @@ CREATE TRIGGER `article_candidates_storage_insert` AFTER INSERT ON `article_cand
     + length(cast(NEW.`key` AS blob)) + length(cast(NEW.`surface` AS blob)) WHERE `id` = 1;
 END;
 
-CREATE TRIGGER `article_categories_feed_budget_admission` BEFORE INSERT ON `article_categories`
-WHEN NOT EXISTS (SELECT 1 FROM user_articles WHERE article_id = NEW.article_id AND starred_at IS NOT NULL)
-  AND (SELECT u.bytes + 128 + coalesce(length(cast(NEW.name as blob)), 0) + (SELECT coalesce(sum(p.feed_article_bytes), 0)
-      FROM content_sizes p WHERE p.feed_id = u.feed_id AND p.feed_article_bytes > 0) > s.feed_limit_bytes
-    FROM articles a JOIN feed_storage_usage u ON u.feed_id = a.feed_id, storage_usage s
-    WHERE a.id = NEW.article_id AND s.id = 1)
-BEGIN
-  SELECT RAISE(IGNORE);
-END;
-
 CREATE TRIGGER `article_categories_feed_storage_delete` AFTER DELETE ON `article_categories`
 WHEN NOT EXISTS (SELECT 1 FROM user_articles WHERE article_id = OLD.article_id AND starred_at IS NOT NULL)
 BEGIN
