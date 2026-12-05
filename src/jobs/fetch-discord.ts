@@ -15,7 +15,6 @@ import {
 import { recordDiscordSiteIcon, recordFetchSuccess } from "../db/feeds";
 import { deliverNewArticles } from "../db/inbox";
 import type { Feed } from "../db/schema";
-import { readStorageUsage } from "../db/storage";
 import {
   DISCORD_CURSOR_START,
   DISCORD_ICON_SITE_URL,
@@ -33,11 +32,11 @@ import { FetchFeedError } from "../fetcher/fetch-feed";
 import { findFeedIcon, ICON_CHECK_INTERVAL_MS } from "../fetcher/find-icon";
 import { sanitizeHtml } from "../lib/sanitize-html";
 import type { Platform } from "../platform";
-import { FIXED_VALUES } from "../platform/config-values";
-import { fetchIntervalMs, storageLimitBytes } from "../platform/resolve-config-values";
+import { fetchIntervalMs } from "../platform/resolve-config-values";
 import { enqueueArticleAnalyses } from "./article-analyses";
 import { enqueueArticleSearch } from "./article-search";
 import { notifyBells } from "./bell-notifications";
+import { enqueueReclaimsIfPressed } from "./feed-storage";
 import type { FetchFeedOutcome } from "./fetch-feed";
 import { nextFetchInterval } from "./fetch-slots";
 import { storageRefused } from "./storage";
@@ -165,7 +164,6 @@ export async function runFetchDiscord(
   // 新しい投稿は、行を入れた文の中で索引の待ちに入っている。索引の仕事を積む
   // （docs/decisions/article-search.md の 3）。積めなければ定期実行が拾う
   if (insertedIds.size > 0) await enqueueArticleSearch(platform);
-  const usage = await readStorageUsage(db);
   if (inserted !== articles.length) {
     // 容量のトリガーで一部だけ入らなかった場合は、次回も同じ範囲を取り直す。
     const guids = [...new Set(articles.map((article) => article.guid))];
@@ -182,12 +180,8 @@ export async function runFetchDiscord(
       return { status: "storage-full" };
     }
   }
-  if (
-    usage.bytes >=
-    storageLimitBytes(platform.configValues) * FIXED_VALUES.storageReclaimStartRatio.value
-  ) {
-    await platform.jobs.enqueue([{ type: "clean-up" }]);
-  }
+  // 全体かこのフィードが片付けを始める割合に届いていれば、片付けを積む（docs/decisions/retention.md の 4、8）
+  await enqueueReclaimsIfPressed(platform, feed.id);
 
   const hasMore = mayHaveOlder || (!first && messages.length === DISCORD_PAGE_SIZE);
   const minMs = fetchIntervalMs(platform.configValues);

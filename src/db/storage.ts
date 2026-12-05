@@ -138,20 +138,55 @@ export async function readEvictionCandidates(
   return ids;
 }
 
-/** 受信箱を先に、共有の記事を後に消す。競合してスター・受信箱が増えた記事は保護する */
+/**
+ * フィードの予算による片付け（docs/decisions/retention.md の 8）の候補。そのフィードの記事を古い順に読み、消すとフィードの
+ * 使用量から減る量（記事とそれに付く行、本文・PDF の確保。トリガーの集計と同じビューで求める）を足して、desiredBytes に
+ * 届くまでを返す。守る記事は全体の片付けと同じ。削除と同じ文でも条件を確かめ直す
+ */
+export async function readFeedEvictionCandidates(
+  db: Database,
+  feedId: string,
+  limit: number,
+  desiredBytes: number,
+): Promise<string[]> {
+  const rows = await db.all<{ id: string; bytes: number }>(sql`select a.id,
+    (select v.attached_bytes + v.content_bytes from article_feed_storage v where v.article_id = a.id) as bytes
+    from articles a where a.feed_id = ${feedId} and ${evictable}
+    order by a.created_at, a.id limit ${limit}`);
+  const ids: string[] = [];
+  let bytes = 0;
+  for (const row of rows) {
+    if (bytes >= desiredBytes) break;
+    ids.push(row.id);
+    bytes += row.bytes;
+  }
+  return ids;
+}
+
+/**
+ * 受信箱を先に、共有の記事を後に消す。競合してスター・受信箱が増えた記事は保護する。owner を渡すと、片付けの所有権を
+ * 持ち、使用量がまだ目標を超えているときだけ消す（feedId があればそのフィードの予算による片付けで、そのフィードの記事だけ）
+ */
 export async function evictArticles(
   db: Database,
   ids: readonly string[],
-  reclaimToken?: string,
+  owner?: { token: string; feedId?: string },
 ): Promise<{ inbox: number; articles: number }> {
   if (ids.length === 0) return { inbox: 0, articles: 0 };
+  const target = FIXED_VALUES.storageReclaimTargetRatio.value;
   const owned =
-    reclaimToken === undefined
+    owner === undefined
       ? sql`1`
-      : sql`exists (
-    select 1 from storage_usage where id = 1 and reclaim_token = ${reclaimToken}
+      : owner.feedId === undefined
+        ? sql`exists (
+    select 1 from storage_usage where id = 1 and reclaim_token = ${owner.token}
       and reclaim_until > ${DB_NOW_MS}
-      and bytes > limit_bytes * ${FIXED_VALUES.storageReclaimTargetRatio.value}
+      and bytes > limit_bytes * ${target}
+  )`
+        : sql`a.feed_id = ${owner.feedId} and exists (
+    select 1 from feed_storage_reclaims r, feed_storage_usage u, storage_usage s
+    where r.feed_id = ${owner.feedId} and r.reclaim_token = ${owner.token} and r.reclaim_until > ${DB_NOW_MS}
+      and u.feed_id = r.feed_id and s.id = 1 and u.bytes > s.feed_limit_bytes * ${target}
   )`;
   const chosen = sql`a.id in (select value from json_each(${JSON.stringify(ids)}))`;
   const inbox = await db.all<{ id: string }>(sql`delete from user_articles

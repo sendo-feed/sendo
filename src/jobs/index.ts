@@ -27,6 +27,7 @@ import {
   sweepJobRuns,
   sweepPdfFetchAttempts,
 } from "./clean-up";
+import { reclaimFeedStorage } from "./feed-storage";
 import { runFetchFeed } from "./fetch-feed";
 import { runSendHealthAlert } from "./health-alerts";
 import { runImportFeeds } from "./import-feeds";
@@ -112,6 +113,13 @@ async function runJobWith(platform: Platform, job: Job): Promise<void> {
     }
     case "clean-up": {
       console.info("cleaned up", await runCleanUp(platform));
+      return;
+    }
+    case "reclaim-feed-storage": {
+      const reclaimed = await reclaimFeedStorage(platform, job.feedId);
+      if (reclaimed.inbox + reclaimed.articles > 0) {
+        console.info("reclaimed feed storage", { feedId: job.feedId, ...reclaimed });
+      }
       return;
     }
     case "clean-up-bell-notifications": {

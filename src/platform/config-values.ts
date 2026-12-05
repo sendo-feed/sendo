@@ -214,10 +214,12 @@ export const CONFIG_VALUES = {
     max: 500,
     unit: "count",
     decision: { file: "retention.md", item: "4" },
-    summary: "容量が圧迫したときに、1 つの仕事で消す記事の数（仕事は UTC の 1 日に 10 回まで）",
-    reason: "1 日に消すのは 1,000 件まで。容量を誤って小さくしても、1 日で大量には消えない",
+    summary:
+      "容量が圧迫したときに、1 つの仕事で消す記事の数。仕事は、全体の片付けで UTC の 1 日に 10 回まで、フィードの予算による片付けでフィードごとに 1 日 10 回まで",
+    reason:
+      "全体の片付けで 1 日に消すのは 1,000 件まで、フィードの予算による片付けではフィードごとに 1,000 件まで。容量を誤って小さくしても、全体の片付けでは 1 日で大量には消えない（フィードの予算による片付けで消える量は、フィードの数に比例して増える。retention.md の 8）",
     whenToChange:
-      "取り込む量が多く、1 日に消せる量が追いつかないときは増やす。増やすと、容量を誤って小さくしたときに 1 日に消える量も増える（最大の 500 で 1 日 5,000 件）。増やすときは、消した記事の分だけ増える本文の書き留めと削除記録を消せるよう、CLEAN_UP_ROWS_PER_STATEMENT_COUNT も合わせて増やす",
+      "取り込む量が多く、1 日に消せる量が追いつかないときは増やす。増やすと、容量を誤って小さくしたときに 1 日に消える量も増える（最大の 500 で、全体の片付けで 1 日 5,000 件、フィードの予算による片付けでフィードごとに 1 日 5,000 件）。増やすときは、消した記事の分だけ増える本文の書き留めと削除記録を消せるよう、CLEAN_UP_ROWS_PER_STATEMENT_COUNT も合わせて増やす",
   },
   storageMeasurementPerJobCount: {
     env: "STORAGE_MEASUREMENT_PER_JOB_COUNT",
@@ -839,6 +841,7 @@ export interface FixedValueDefinition {
 const CONTENT_20 = { file: "content.md", item: "20" } as const;
 const LONG_RESPONSES = { file: "long-responses.md", item: "2" } as const;
 const LONG_RESPONSES_JOBS = { file: "long-responses.md", item: "4" } as const;
+const RETENTION_3 = { file: "retention.md", item: "3" } as const;
 /** 決定に書いた固定の値（「変えられない」）。使う側は名前で読む */
 export const FIXED_VALUES = {
   // 仕事の流し方（docs/decisions/jobs.md）
@@ -910,17 +913,9 @@ export const FIXED_VALUES = {
     decision: { file: "retention.md", item: "2" },
   },
   /** 使用量がこの割合以上で片付けを始める */
-  storageReclaimStartRatio: {
-    value: 0.9,
-    unit: "ratio",
-    decision: { file: "retention.md", item: "3" },
-  },
+  storageReclaimStartRatio: { value: 0.9, unit: "ratio", decision: RETENTION_3 },
   /** 片付けはこの割合以下を目指す */
-  storageReclaimTargetRatio: {
-    value: 0.8,
-    unit: "ratio",
-    decision: { file: "retention.md", item: "3" },
-  },
+  storageReclaimTargetRatio: { value: 0.8, unit: "ratio", decision: RETENTION_3 },
   /** 容量の片付けの仕事を、UTC の 1 日に動かす回数 */
   storageEvictionPerDayCount: {
     value: 10,

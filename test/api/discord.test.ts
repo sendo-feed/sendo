@@ -767,6 +767,12 @@ describe("Discord の購読", () => {
     const refused = await getFeed(platform.db, feedId);
     expect(refused?.discordCursor).toBe(startCursor);
     expect(enqueued).not.toContainEqual({ type: "clean-up" });
+    // 断られたら、使用量が予算の 90% 以上のときだけ、このフィードの片付けを積む（docs/decisions/retention.md の 8）
+    const pressed =
+      ((await readFeedStorageUsage(platform.db, feedId))?.bytes ?? 0) >= (used + 3700) * 0.9;
+    expect(
+      enqueued.some((job) => job.type === "reclaim-feed-storage" && job.feedId === feedId),
+    ).toBe(pressed);
     // 次の取得の時刻を、ふつうの間隔の決め方で記録する（定期の投入はそれまで積まない）。最後に成功した時刻は進めない
     expect(refused?.nextFetchAt.getTime()).toBeGreaterThanOrEqual(
       FIXED_NOW.getTime() + platform.configValues.fetchIntervalMinutes * 60 * 1000,

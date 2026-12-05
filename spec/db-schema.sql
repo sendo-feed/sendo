@@ -475,6 +475,15 @@ CREATE TABLE `discord_connections` (
 	FOREIGN KEY (`user_id`) REFERENCES `users`(`id`) ON UPDATE no action ON DELETE cascade
 );
 
+CREATE TABLE `feed_storage_reclaims` (
+	`feed_id` text PRIMARY KEY NOT NULL,
+	`reclaiming` integer DEFAULT false NOT NULL,
+	`eviction_day` integer DEFAULT -1 NOT NULL,
+	`eviction_batches` integer DEFAULT 0 NOT NULL,
+	`reclaim_token` text,
+	`reclaim_until` integer DEFAULT 0 NOT NULL
+);
+
 CREATE TABLE `feed_storage_usage` (
 	`feed_id` text PRIMARY KEY NOT NULL,
 	`bytes` integer DEFAULT 0 NOT NULL,
