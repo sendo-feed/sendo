@@ -136,6 +136,17 @@ jobs:
             exit 1
           fi
 
+      # マイグレーションを足したのに、当てたあとのスキーマ（spec/db-schema.sql）を書き出し忘れていないか
+      - name: Check DB schema snapshot
+        if: steps.changes.outputs.docs_only != 'true'
+        run: |
+          pnpm db:schema
+          if [ -n "$(git status --porcelain -- spec/db-schema.sql)" ]; then
+            git --no-pager diff --stat -- spec/db-schema.sql
+            echo "::error::spec/db-schema.sql がマイグレーションと合っていない。pnpm db:schema を実行してコミットする"
+            exit 1
+          fi
+
       # API を変えたのに、OpenAPI の定義（spec/openapi.json）を書き出し忘れていないか
       - name: Check OpenAPI spec
         if: steps.changes.outputs.docs_only != 'true'

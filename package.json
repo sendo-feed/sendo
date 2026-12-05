@@ -17,6 +17,7 @@
     "start": "node --enable-source-maps dist/node/sendo.mjs",
     "openapi:generate": "tsx scripts/generate-openapi.ts",
     "db:generate": "drizzle-kit generate",
+    "db:schema": "tsx scripts/generate-db-schema.ts",
     "token:create": "node scripts/dev.mjs token:create",
     "typecheck": "tsc --noEmit && tsc --noEmit -p test && tsc --noEmit -p scripts && tsc --noEmit -p tsconfig.config-values.json",
     "config:docs": "node scripts/config-docs.mjs",
