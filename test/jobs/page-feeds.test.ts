@@ -3191,6 +3191,43 @@ describe("PDF の記事（docs/decisions/page-feeds.md の 11、content.md の 2
     expect(await queueRows(feedId)).toEqual([]);
   });
 
+  it("PDF の文字を抜く子のプロセスを 5 回目まで起こせなければ諦め、見出しのある行は PDF なしで見出しの記事にし、見出しのない行は記事にしない", async () => {
+    const pdfText = fakePdfText();
+    const world = createWorld({ pdfText: pdfText.extractor });
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const titledUrl = world.article(pdfResponse(pdfBytes(2048)));
+    const untitledUrl = world.article(pdfResponse(pdfBytes(3072)));
+    world.list.cards = [{ url: world.article({}), title: "ほかの記事" }];
+    const user = await createUser();
+    const feedId = await subscribed(world, user.token);
+    await dropJobs();
+    await addCandidates(world, feedId, [
+      { url: titledUrl, title: "一覧の見出し" },
+      { url: untitledUrl },
+    ]);
+    const t0 = world.now().getTime();
+    pdfText.setUnavailable(true);
+
+    let at = t0;
+    await runPageArticles(world, feedId);
+    for (const wait of [10 * MINUTE, HOUR, 6 * HOUR, DAY]) {
+      expect(await articleRows(feedId)).toEqual([]);
+      at += wait;
+      world.clock.ms = at;
+      await runPageArticles(world, feedId);
+    }
+
+    expect(world.fetchCount(titledUrl)).toBe(5);
+    const article = await articleByUrl(feedId, titledUrl);
+    expect(article).toMatchObject({ title: "一覧の見出し", published_at: t0 });
+    expect(await pdfKeyOf(article?.id ?? "")).toBeNull();
+    expect(await pageContentStatus(article?.id ?? "")).toBe("failed");
+    expect(await articleByUrl(feedId, untitledUrl)).toBeUndefined();
+    expect(await queueRows(feedId)).toMatchObject([
+      { url: untitledUrl, attempts: 5, given_up_at: expect.any(Number) },
+    ]);
+  });
+
   it("PDF の文字を抜く子のプロセスを起こせなければ、一時的な失敗としてやり直し、PDF の試みはやり直しの回も数える", async () => {
     const pdfText = fakePdfText();
     const world = createWorld({ pdfText: pdfText.extractor });
