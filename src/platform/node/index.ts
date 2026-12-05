@@ -14,6 +14,7 @@ import type {
   LanguageDetector,
   PageContentExtractor,
   PageFeedReader,
+  PdfTextExtractor,
   Platform,
   StatusUpdates,
   SyncUpdates,
@@ -93,6 +94,8 @@ export function createNodePlatform(input: {
   fetch?: typeof fetch;
   /** 記事のページから本文を抜く（Rust のモジュール） */
   pageContent: PageContentExtractor;
+  /** PDF から文字を抜く（Rust の実行ファイルを子のプロセスで起こす） */
+  pdfText: PdfTextExtractor;
   /** 記事の一覧のページから記事のカードを見つける（Rust のモジュール） */
   pageFeed: PageFeedReader;
   /** 記事の主言語を調べる（Rust のモジュール） */
@@ -133,6 +136,7 @@ export function createNodePlatform(input: {
       }),
     }),
     pageContent: input.pageContent,
+    pdfText: input.pdfText,
     pageFeed: input.pageFeed,
     languageDetection: input.languageDetection,
     articleAnalysis: input.articleAnalysis,

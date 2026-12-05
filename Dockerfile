@@ -50,8 +50,11 @@ RUN set -eu; \
   if [ "$TARGETARCH" = "$BUILDARCH" ]; then \
     unset CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER; \
   fi; \
-  cargo build --release --locked -p sendo-node --target "$target"; \
-  cp "target/$target/release/libsendo_node.so" /sendo.node
+  cargo build --release --locked -p sendo-node -p sendo-pdf-text --target "$target"; \
+  cp "target/$target/release/libsendo_node.so" /sendo.node; \
+  # PDF の文字を抜く実行ファイル。sendo がモジュールと同じディレクトリから、抜くたびに子のプロセスとして起こす
+  # （docs/decisions/content.md の 31）
+  cp "target/$target/release/sendo-pdf-text" /sendo-pdf-text
 
 # バンドルを作る。依存はバンドルに入れず（--packages=external）、動かすときに入れる
 FROM base AS build
@@ -74,6 +77,7 @@ RUN pnpm install --prod --frozen-lockfile --ignore-scripts \
 COPY migrations ./migrations
 COPY --from=build /app/dist/node ./dist/node
 COPY --from=native /sendo.node ./native/sendo.node
+COPY --from=native /sendo-pdf-text ./native/sendo-pdf-text
 COPY --from=model /models/potion-multilingual-128m ./models/potion-multilingual-128m
 USER node
 VOLUME ["/data"]

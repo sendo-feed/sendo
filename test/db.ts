@@ -19,6 +19,11 @@ export const MIGRATIONS_DIR = fileURLToPath(new URL("../migrations", import.meta
 /** pnpm build:native が作るモジュール（pnpm check はテストの前に作る） */
 export const NATIVE_MODULE = fileURLToPath(new URL("../native/sendo.node", import.meta.url));
 
+/** pnpm build:native が作る、PDF の文字を抜く実行ファイル（docs/decisions/content.md の 31） */
+export const PDF_TEXT_EXECUTABLE = fileURLToPath(
+  new URL("../native/sendo-pdf-text", import.meta.url),
+);
+
 export type TestDatabase = OpenedDatabase & {
   client: Client;
   directory: string;

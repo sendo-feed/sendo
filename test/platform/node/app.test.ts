@@ -114,6 +114,7 @@ describe("本番の組み立てでアプリを動かす", () => {
       pageContent: createPageContentExtractor(loadNativeModule(NATIVE_MODULE)),
       pageFeed: createPageFeedReader(loadNativeModule(NATIVE_MODULE)),
       languageDetection: createLanguageDetector(loadNativeModule(NATIVE_MODULE)),
+      pdfText: unusedNative.pdfText,
       articleAnalysis: unusedNative.articleAnalysis,
     });
     token = await createTokenForEmail(

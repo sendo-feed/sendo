@@ -1,0 +1,22 @@
+[package]
+name = "sendo-pdf-text"
+version = "0.0.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "PDF から文字を抜く。抜くたびに起こす短命の子のプロセスとして動かす（docs/decisions/content.md の 31）"
+
+[dependencies]
+# lopdf の既定の機能（rayon など）は入れない。pdf-extract が使う版と同じにする
+lopdf = { version = "=0.42.0", default-features = false }
+pdf-extract = "=0.12.1"
+# アドレス空間の上限を、unsafe を書かずに当てる（docs/decisions/content.md の 31）
+rustix = { version = "=1.1.6", default-features = false, features = ["std", "process"] }
+
+[[bin]]
+name = "sendo-pdf-text"
+path = "src/main.rs"
+
+[dev-dependencies]
+# 作り込んだ PDF（伸ばすと大きくなるストリーム）を組み立てる。lopdf が使う版と同じ
+flate2 = "=1.1.11"

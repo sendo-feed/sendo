@@ -4,7 +4,10 @@
  * そのリクエストの中で抜く（PDF は、そのリクエストでは取らず抜かず、抜く仕事を積む。決定の 14）。
  * サニタイズした本文は、DB の行（db/page-contents.ts の表）に入れる（置き場には置かない）。結果は全員で共有する。
  *
- * 抜く処理は緩衝層（platform.pageContent。Rust）が持つ。
+ * 抜く処理は緩衝層（platform.pageContent。Rust）が持つ。記事の URL が PDF なら、抜く仕事が PDF を保管し、
+ * そのバイト列（保管済みなら置き場から読んだもの）から、緩衝層（platform.pdfText。抜くたびに起こす Rust の子の
+ * プロセス）で文字を抜き、ページの本文と同じ行に書く（決定の 31）。子のプロセスを起こせなければ、仕事を
+ * やり直す（PdfTextUnavailableError）。落ちた・止めた・形が違う・短すぎるときは、抜けなかったと記録する
  *
  * ページを取りにいくときは、同じホストへは 1 本ずつにし（決定の 17）、robots.txt を守る（決定の 18）。
  * どちらの状態も、プロセスのメモリに持つ（Sendo は 1 つのプロセスで動く）。
@@ -59,14 +62,20 @@ export type PageContentResult =
 
 type PageContentPlatform = Pick<
   Platform,
-  "db" | "content" | "fetch" | "now" | "configValues" | "jobs" | "translator"
+  "db" | "content" | "fetch" | "now" | "configValues" | "jobs" | "translator" | "pdfText"
 >;
 
 /**
  * ページを取りにいって抜いた結果。html は抜けなければ null。pdf は、記事の URL の PDF を保管してあるか。pdfDetected は、
  * 開いたときの抜き取りで PDF が返り、読まずにやめたか（決定の 14）
  */
-type ExtractOutcome = { html: string | null; pdf: boolean; pdfDetected?: boolean };
+type ExtractOutcome = {
+  html: string | null;
+  pdf: boolean;
+  pdfDetected?: boolean;
+  /** 抜く仕事が取って保管した PDF のバイト列。ここから文字を抜く（決定の 31） */
+  pdfBytes?: Uint8Array;
+};
 
 /**
  * 誰が抜くか。request は読者が開いたときの抜き取りで、PDF を取らず、保管した PDF からも抜かない（決定の 14）。job は
@@ -122,7 +131,11 @@ export async function loadPageContent(
   const running = inflight.get(inflightKey("job", articleId));
   if (running) {
     running.ticket.promote();
-    return running.task;
+    // 仕事が PDF の文字を抜く子のプロセスを起こせず、やり直しになったときは、まだ抜いていないときと同じに返す
+    return running.task.catch((error: unknown) => {
+      if (error instanceof PdfTextUnavailableError) return { status: "unavailable" } as const;
+      throw error;
+    });
   }
   // 開いたときに積んだ抜く仕事がまだ終わっていなければ、取りにいかない（決定の 14）
   if (await hasUnfinishedJob(platform.db, extractPageSlot(articleId))) {
@@ -200,19 +213,39 @@ async function extractAndRecord(
   mode: ExtractMode,
   workArea: RustWorkArea | undefined,
 ): Promise<PageContentResult> {
-  // PDF の行がある記事は、取りにいき直さない（決定の 14、31）。抜く仕事だけがここに来る
-  const storedPdf = (await getArticlePdfKey(platform.db, article.id)) !== undefined;
-  if (!storedPdf && !(await canStoreArticles(platform))) return { status: "unavailable" };
-  const { html, pdf, pdfDetected }: ExtractOutcome = storedPdf
-    ? { html: null, pdf: true }
-    : await extract(platform, extractor, article, ticket, mode, workArea);
+  // PDF の行がある記事は、取りにいき直さず、保管した PDF から抜く（決定の 14、31）。抜く仕事だけがここに来る
+  const storedPdfKey = await getArticlePdfKey(platform.db, article.id);
+  if (storedPdfKey === undefined && !(await canStoreArticles(platform))) {
+    return { status: "unavailable" };
+  }
+  const outcome: ExtractOutcome =
+    storedPdfKey !== undefined
+      ? { html: null, pdf: true }
+      : await extract(platform, extractor, article, ticket, mode, workArea);
+  const { pdf, pdfDetected } = outcome;
   if (pdfDetected) {
     // 開いたときに PDF が返った。抜けなかったと記録せず、抜く仕事に任せる（決定の 14）
     await enqueueInteractiveExtract(platform, article.id);
     return { status: "unavailable" };
   }
+  let html = outcome.html;
+  if (pdf && mode === "job") {
+    // 保管した PDF から文字を抜く（決定の 31）。今取った PDF はそのバイト列を、保管済みなら置き場から読む
+    const bytes =
+      outcome.pdfBytes ??
+      (storedPdfKey !== undefined ? await platform.content.getBytes(storedPdfKey) : null);
+    if (bytes === null) {
+      console.warn("the stored article pdf is missing", { articleId: article.id });
+    } else {
+      html = await extractPdfText(
+        platform,
+        { articleId: article.id, url: article.url, bytes },
+        workArea,
+      );
+    }
+  }
   if (html === null) {
-    // PDF の文字を抜くのは、まだしない。PDF を保管した記事も、文字は抜けなかったと記録する
+    // 抜けなかった。PDF を保管した記事も、文字が抜けなければ抜けなかったと記録する（決定の 30、31）
     await recordFailedPageContent(platform.db, { articleId: article.id, now: platform.now() });
     // ページの判定を待たずに、訳すかどうかを決める（docs/decisions/jobs.md の 13）
     await enqueueDecideTranslations(platform, [article.id]);
@@ -240,8 +273,8 @@ async function extractAndRecord(
 
 /**
  * ページを取りにいって本文を抜き、サニタイズする。抜けなければ html は null（理由はログにだけ出す）。記事の URL が
- * YouTube の動画なら、取りにいかずに印だけの全文を返す。PDF が返ったら、抜く仕事は保管し（決定の 27、28）、開いたときの
- * 抜き取りは読まずにやめる（pdfDetected。決定の 14）
+ * YouTube の動画なら、取りにいかずに印だけの全文を返す。PDF が返ったら、抜く仕事は保管して、文字を抜くために
+ * バイト列を返し（決定の 27、28、31）、開いたときの抜き取りは読まずにやめる（pdfDetected。決定の 14）
  */
 async function extract(
   platform: Pick<Platform, "db" | "content" | "fetch" | "now" | "configValues">,
@@ -299,7 +332,7 @@ async function extract(
       console.warn("could not store the article pdf", { ...detail, reason: stored.status });
       return failed;
     }
-    return { html: null, pdf: true };
+    return { html: null, pdf: true, pdfBytes: page.bytes };
   }
 
   let extracted: Awaited<ReturnType<PageContentExtractor["extract"]>>;
@@ -322,6 +355,64 @@ async function extract(
     detail,
   });
   return { html, pdf: false };
+}
+
+/** PDF の文字を抜く子のプロセスを起こせなかった（sendo の側の問題）。仕事をやり直す（決定の 31） */
+export class PdfTextUnavailableError extends Error {
+  constructor(reason: string) {
+    super(`could not start the pdf text process: ${reason}`);
+    this.name = "PdfTextUnavailableError";
+  }
+}
+
+/**
+ * PDF のバイト列から文字を抜き、全文にする（決定の 31）。子のプロセスは Rust の作業の領域の 1 つを使い、子が
+ * 終わってから返す（docs/decisions/jobs.md の 2）。抜いた本文はサニタイズし、256KB を超えたらページの切れ目まで
+ * 戻し、下限（100 文字）を確かめる。19〜22、25 の本文の領域の判定と画像の処理は当てない。抜けなければ null
+ * （理由はログにだけ出す）。子のプロセスを起こせなければ PdfTextUnavailableError を投げる（仕事のやり直し）
+ */
+export async function extractPdfText(
+  platform: Pick<Platform, "pdfText">,
+  input: { articleId: string; url: string; bytes: Uint8Array },
+  workArea: RustWorkArea | undefined,
+): Promise<string | null> {
+  const detail = { articleId: input.articleId };
+  const run = () => platform.pdfText.extract(input.bytes);
+  const result = await (workArea ? workArea.run(run) : run());
+  if (result.status === "unavailable") throw new PdfTextUnavailableError(result.reason);
+  if (result.status === "failed") {
+    console.warn("could not extract the text of the article pdf", {
+      ...detail,
+      reason: result.reason,
+    });
+    return null;
+  }
+  const html = fitPdfHtml(sanitizeHtml(result.html, input.url));
+  const textLength = [...(htmlToText(html, Number.POSITIVE_INFINITY) ?? "")].length;
+  if (textLength < MIN_PAGE_TEXT_LENGTH) {
+    console.warn("the text of the article pdf is too short", { ...detail, textLength });
+    return null;
+  }
+  return html;
+}
+
+/** PDF のページの区切り（決定の 31）。サニタイズしても形は変わらない */
+const PDF_PAGE_BREAK = "<hr>";
+
+/**
+ * サニタイズした PDF の本文が 256KB を超えたら、後ろのページから落として、超えないページの切れ目まで戻す
+ * （決定の 31。子のプロセスはサニタイズする前の大きさで打ち切るので、ふつうは超えない）
+ */
+function fitPdfHtml(html: string): string {
+  const encoder = new TextEncoder();
+  if (encoder.encode(html).byteLength <= MAX_CONTENT_BYTES) return html;
+  const pages = html.split(PDF_PAGE_BREAK);
+  while (pages.length > 0) {
+    pages.pop();
+    const fitted = pages.join(PDF_PAGE_BREAK);
+    if (encoder.encode(fitted).byteLength <= MAX_CONTENT_BYTES) return fitted;
+  }
+  return "";
 }
 
 /** 記事 1 件で、全文の印に画像を足すために取りにいく YouTube の動画と Speaker Deck のスライドの合計（決定の 25、34） */

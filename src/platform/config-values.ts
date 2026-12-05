@@ -148,7 +148,7 @@ export const CONFIG_VALUES = {
     summary:
       "記事の URL が PDF のときに、取って保管する PDF 1 つの大きさの上限（超えた PDF は保管せず、元の URL へのリンクだけにする）",
     reason:
-      "ふつうの資料の PDF が収まる。取ってから文字を抜くまでメモリに持つ PDF の本体は、外の仕事の予算（FETCH_JOBS_MEMORY_MIB）の中に入り、記事のページの仕事の量（ページと本文の画像の 28MiB）を超えないので、既定では記事の中身の仕事の重なり方を変えない（抜く処理が伸ばしたデータの分は、Rust の作業の領域として別）",
+      "ふつうの資料の PDF が収まる。取ってから文字を抜くまでメモリに持つ PDF の本体は、外の仕事の予算（FETCH_JOBS_MEMORY_MIB）の中に入り、記事のページの仕事の量（ページと本文の画像の 28MiB）を超えないので、既定では記事の中身の仕事の重なり方を変えない（文字を抜く子のプロセスの分は、Rust の作業の領域として別）",
     whenToChange:
       "大きな PDF の記事が多く、リンクだけになるのが困るときは増やす。ディスクが小さいときは減らす。28 より大きくすると、記事の中身の仕事 1 本が確保する量がこの値になり、同じ予算で重なる本数が減る。予算より大きくはできないので、予算（FETCH_JOBS_MEMORY_MIB）より大きくしたいときは、予算も増やす",
   },
@@ -832,7 +832,7 @@ export const FIXED_VALUES = {
   fetchJobConcurrencyCount: { value: 32, unit: "count", decision: { file: "jobs.md", item: "2" } },
   /** 外の仕事の区分（フィードの取得、記事の中身）ごとに、予算のうち最低限持たせる取り分 */
   fetchJobShareRatio: { value: 0.25, unit: "ratio", decision: { file: "jobs.md", item: "2" } },
-  /** Rust の作業の領域（本文の画像の照合のデコード、PDF の中の伸ばし）を、外の仕事の全体で同時に使える数 */
+  /** Rust の作業の領域（本文の画像の照合のデコード、PDF の文字を抜く子のプロセス）を、外の仕事の全体で同時に使える数 */
   rustWorkAreaConcurrencyCount: {
     value: 1,
     unit: "count",
@@ -1464,6 +1464,22 @@ export const FIXED_VALUES = {
   pdfResponsesCount: { value: 32, unit: "count", decision: { file: "content.md", item: "29" } },
   /** PDF を配る応答を、送り始めてから送り終えるまでの期限 */
   pdfResponseMinutes: { value: 5, unit: "minutes", decision: { file: "content.md", item: "29" } },
+  /** 文字を抜く PDF のページ数の上限 */
+  pdfPagesCount: { value: 1000, unit: "count", decision: { file: "content.md", item: "31" } },
+  /** PDF から文字を抜く時間の上限（子のプロセスの中で、起こされてから数える） */
+  pdfTextSeconds: { value: 10, unit: "seconds", decision: { file: "content.md", item: "31" } },
+  /** PDF の文字を抜く子のプロセスのアドレス空間の上限（400MiB。Rust の作業の領域 1 つ分） */
+  pdfProcessMemoryBytes: {
+    value: 419430400,
+    unit: "bytes",
+    decision: { file: "content.md", item: "31" },
+  },
+  /** PDF の文字を抜く子のプロセスを、起こしてから親が止めるまで */
+  pdfProcessKillSeconds: {
+    value: 15,
+    unit: "seconds",
+    decision: { file: "content.md", item: "31" },
+  },
   pageContentRetryDays: { value: 1, unit: "days", decision: { file: "content.md", item: "14" } },
   sameHostIntervalSeconds: {
     value: 1,
