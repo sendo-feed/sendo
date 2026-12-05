@@ -90,6 +90,8 @@ export type SitemapPreview =
 export async function previewSitemap(
   platform: Pick<Platform, "fetch" | "now" | "pageFeed">,
   listUrl: string,
+  /** 購読の手続きの期限（docs/decisions/long-responses.md の 3）。中断されたら、順番を待つのをやめる */
+  requestSignal?: AbortSignal,
 ): Promise<SitemapPreview> {
   const deadline = platform.now().getTime() + PREVIEW_MS;
   const left = () => deadline - platform.now().getTime();
@@ -100,7 +102,7 @@ export async function previewSitemap(
   try {
     roots = await sitemapRoots(platform, listUrl, {
       ticket: new GateTicket("interactive"),
-      queueSignal: AbortSignal.timeout(Math.max(0, Math.floor(left()))),
+      queueSignal: untilDeadline(left(), requestSignal),
     });
   } catch (error) {
     // 締め切りまでに同じホストの順番が来なかった。ないとはみなさない（時間切れは一時的な失敗）
@@ -129,7 +131,7 @@ export async function previewSitemap(
     // 取れなかったのではなく、途中で止めたものとする
     let limitedByDeadline = false;
     // 同じホストの順番を待つ間も締め切りを当てる。混み合っていても、締め切りを過ぎたら取りにいかない
-    const queueSignal = AbortSignal.timeout(Math.max(0, Math.floor(left())));
+    const queueSignal = untilDeadline(left(), requestSignal);
     const result = await readSitemapFile(platform, next.url, {
       listHost,
       ticket: new GateTicket("interactive"),
@@ -257,4 +259,10 @@ function prefixOf(key: string): string | null {
   if (segments.length <= GROUP_DEPTH) return null;
   const prefix = `/${segments.slice(0, GROUP_DEPTH).join("/")}/`;
   return prefix.length > PREFIX_CHARS ? null : prefix;
+}
+
+/** 残りの時間で中断される合図。購読の手続きの期限（requestSignal）が先に来ても中断される */
+function untilDeadline(leftMs: number, requestSignal: AbortSignal | undefined): AbortSignal {
+  const timeout = AbortSignal.timeout(Math.max(0, Math.floor(leftMs)));
+  return requestSignal === undefined ? timeout : AbortSignal.any([timeout, requestSignal]);
 }

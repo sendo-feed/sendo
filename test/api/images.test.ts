@@ -1,10 +1,12 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { appSecrets } from "../../src/db/schema";
 import { imageSigner } from "../../src/db/secrets";
+import { FIXED_VALUES } from "../../src/platform/config-values";
 import { HTML, PNG, SVG } from "../fixtures/images";
 import {
   createSessionHeaders,
   createTestPlatform,
+  createUser,
   fakeFetch,
   requestApp,
   TEST_USER,
@@ -178,5 +180,154 @@ describe("GET /api/v1/images", () => {
     const res = await requestApp(platform, await relayUrl());
     expect(res.status).toBe(200);
     await res.body?.cancel();
+  });
+});
+
+/*
+ * 長く続く応答の共通の守り（docs/decisions/long-responses.md の 2、3。画像の中継は、同じ利用者で 16 本、全体で 64 本、
+ * 送り始めてから 1 分）
+ */
+describe("GET /api/v1/images の同時の数と期限", () => {
+  /** 先頭だけ送って止まる配信元。取り消されたら数える。fail で、読む途中で失敗させる */
+  function heldUpstream() {
+    const state = { cancelled: 0, streams: [] as ReadableStreamDefaultController<Uint8Array>[] };
+    const fake = fakeFetch(
+      () =>
+        new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(PNG.slice(0, 32));
+              state.streams.push(controller);
+            },
+            cancel() {
+              state.cancelled++;
+            },
+          }),
+          { headers: { "content-type": "image/png" } },
+        ),
+    );
+    const { platform } = createTestPlatform({ fetch: fake.fetch });
+    const open = async (token?: string, init: RequestInit = {}) => {
+      const relay = await imageSigner(platform.db).toRelayUrl(SOURCE);
+      if (relay === null) throw new Error("no relay url");
+      return requestApp(platform, relay, { ...init, ...(token !== undefined && { token }) });
+    };
+    return { platform, calls: fake.calls, state, open };
+  }
+
+  it("同じ利用者は 16 本ちょうどまで中継し、17 本目は配信元へ取りにいかずに 429 と Retry-After を返す。切断すると枠が戻る", async () => {
+    const { calls, state, open } = heldUpstream();
+    const held: Response[] = [];
+    for (let i = 0; i < 16; i++) {
+      const res = await open();
+      expect(res.status).toBe(200);
+      held.push(res);
+    }
+    const over = await open();
+    expect(over.status).toBe(429);
+    expect(over.headers.get("retry-after")).toMatch(/^\d+$/);
+    expect(await over.json()).toMatchObject({ error: { code: "too_many_image_responses" } });
+    expect(calls).toHaveLength(16);
+
+    // 相手が切断すると、配信元への取得もやめて枠が戻る
+    await held[0]?.body?.cancel();
+    expect(state.cancelled).toBe(1);
+    const again = await open();
+    expect(again.status).toBe(200);
+    // 送り終えても枠が戻る
+    state.streams.at(-1)?.close();
+    expect((await again.arrayBuffer()).byteLength).toBe(32);
+    const more = await open();
+    expect(more.status).toBe(200);
+    for (const res of [...held.slice(1), more]) await res.body?.cancel();
+  });
+
+  it("全体では 64 本ちょうどまで中継し、65 本目はほかの利用者でも 429 にする", async () => {
+    const { calls, open } = heldUpstream();
+    const held: Response[] = [];
+    for (let u = 0; u < 4; u++) {
+      const user = await createUser();
+      for (let i = 0; i < 16; i++) {
+        const res = await open(user.token);
+        expect(res.status).toBe(200);
+        held.push(res);
+      }
+    }
+    const other = await createUser();
+    expect((await open(other.token)).status).toBe(429);
+    expect(calls).toHaveLength(64);
+    await held[0]?.body?.cancel();
+    const ok = await open(other.token);
+    expect(ok.status).toBe(200);
+    for (const res of [...held.slice(1), ok]) await res.body?.cancel();
+  });
+
+  it("送り始めてから 1 分で送り終わらなければ打ち切り、配信元への取得を閉じて枠を返す", async () => {
+    const { state, open } = heldUpstream();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const held: Response[] = [];
+      for (let i = 0; i < 16; i++) held.push(await open());
+      expect((await open()).status).toBe(429);
+      vi.advanceTimersByTime(FIXED_VALUES.imageResponseMinutes.value * 60_000 - 1);
+      expect((await open()).status).toBe(429);
+      vi.advanceTimersByTime(1);
+      // 打ち切った応答は、そろったものとして終えない（読もうとすると失敗する）
+      for (const res of held) await expect(res.arrayBuffer()).rejects.toThrow();
+      expect(state.cancelled).toBe(16);
+      const next = await open();
+      expect(next.status).toBe(200);
+      await next.body?.cancel();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("配信元から読む途中で切れたら、応答を正常に終えずに中断し、枠を返す", async () => {
+    const { state, open } = heldUpstream();
+    const held: Response[] = [];
+    for (let i = 0; i < 16; i++) held.push(await open());
+    for (const controller of state.streams) controller.error(new Error("upstream reset"));
+    for (const res of held) await expect(res.arrayBuffer()).rejects.toThrow();
+    const next = await open();
+    expect(next.status).toBe(200);
+    await next.body?.cancel();
+  });
+
+  it("応答を書き始める前に相手が切断しても、配信元への取得をやめて枠を返す", async () => {
+    const { state, open } = heldUpstream();
+    for (let i = 0; i < 16; i++) {
+      const controller = new AbortController();
+      const res = await open(undefined, { signal: controller.signal });
+      expect(res.status).toBe(200);
+      controller.abort();
+    }
+    expect(state.cancelled).toBe(16);
+    const next = await open();
+    expect(next.status).toBe(200);
+    await next.body?.cancel();
+  });
+
+  it("HEAD は本文を送らず、配信元への取得をすぐやめて枠を返す", async () => {
+    const { state, open } = heldUpstream();
+    for (let i = 0; i < 17; i++) {
+      const res = await open(undefined, { method: "HEAD" });
+      expect(res.status).toBe(200);
+      expect(res.headers.get("content-type")).toBe("image/png");
+    }
+    expect(state.cancelled).toBe(17);
+    const next = await open();
+    expect(next.status).toBe(200);
+    await next.body?.cancel();
+  });
+
+  it("配信元から取れないとき（502）と署名が合わないとき（403）は、枠を残さない", async () => {
+    const { platform, relayUrl } = setup(() => new Response("gone", { status: 404 }));
+    for (let i = 0; i < 17; i++) {
+      expect((await requestApp(platform, await relayUrl())).status).toBe(502);
+    }
+    for (let i = 0; i < 17; i++) {
+      expect((await requestApp(platform, "/api/v1/images?url=x&sig=y")).status).toBe(403);
+    }
   });
 });

@@ -69,8 +69,14 @@ export function politeFetchPage(
       fetch: platform.fetch,
       now: platform.now(),
       ...(checkRobots && {
+        // 取る側の中断の合図（なければ順番を待つのをやめる合図）があれば robots.txt の取得にも渡す。中断された取得の
+        // 結果は、ほかへ共有も保存もしない（中断した購読の手続きの「届かない」を、ほかの利用者と仕事に持ち越さない）
         isAllowed: async (target: URL) =>
-          (await robots.denial(target, { fetch: platform.fetch, now: platform.now() })) ?? true,
+          (await robots.denial(target, {
+            fetch: platform.fetch,
+            now: platform.now(),
+            ...((rest.signal ?? queueSignal) && { signal: rest.signal ?? queueSignal }),
+          })) ?? true,
       }),
     });
   // URL として読めなければ、順番を待たずに fetchPage に断らせる（blocked_url）

@@ -1,4 +1,5 @@
 import { createRoute, OpenAPIHono, z } from "@hono/zod-openapi";
+import type { Context } from "hono";
 import { getFolder } from "../db/folders";
 import { imageSigner } from "../db/secrets";
 import {
@@ -9,7 +10,12 @@ import {
 } from "../db/subscriptions";
 import { getWorkspace, WorkspaceNotFoundError } from "../db/workspaces";
 import { FeedDisplayNameInput } from "../feeds/display-name";
-import { PreviewError, previewSubscription, toPreviewResponse } from "../feeds/preview";
+import {
+  PreviewError,
+  previewSubscription,
+  toPreviewResponse,
+  withSubscribeRequest,
+} from "../feeds/preview";
 import { SitemapPrefixesInput } from "../feeds/sitemap-prefixes";
 import { subscribeToUrl } from "../feeds/subscribe";
 import { DiscoverError, findFeedLinks } from "../fetcher/discover";
@@ -17,6 +23,7 @@ import { FetchFeedError, fetchFeed } from "../fetcher/fetch-feed";
 import { ParseFeedError, parseFeed } from "../fetcher/parse-feed";
 import { toFetchableUrl, UrlNotAllowedError } from "../fetcher/url-guard";
 import { enqueueRejudgeAfterWrite } from "../jobs/tag-judging";
+import { LONG_RESPONSE_RETRY_AFTER_SECONDS } from "../lib/response-slots";
 import type { Platform } from "../platform";
 import type { AuthVariables } from "./auth";
 import { defaultHook } from "./hook";
@@ -41,6 +48,20 @@ const error = (description: string) => ({
   description,
   content: { "application/json": { schema: ErrorSchema } },
 });
+
+/** 購読の手続き（購読・フィードの候補・プレビュー）の同時の数の上限（docs/decisions/long-responses.md の 2） */
+const tooManyRequests = {
+  description:
+    "購読の手続き（購読、フィードの候補、プレビュー。MCP の subscribe と preview_subscription も合わせて数える）を同時に進めている数が上限（同じ利用者で 2 本、全体で 8 本）に達した（too_many_subscribe_requests）。Retry-After の秒数のあとで試す",
+  headers: z.object({
+    "Retry-After": z.string().openapi({ description: "試し直すまで待つ秒数" }),
+  }),
+  content: { "application/json": { schema: ErrorSchema } },
+};
+
+/** 購読の手続きの説明に足す、同時の数とリクエスト全体の期限の文 */
+const LIMITS_DESCRIPTION =
+  "購読の手続きを同時に進めている数が上限（同じ利用者で 2 本、全体で 8 本）なら、取りにいかずに 429（too_many_subscribe_requests）を返す。リクエスト全体で 2 分たったら打ち切り、取れなかったときと同じ 422（fetch_failed）にする。";
 
 const SubscribeBodySchema = z
   .object({
@@ -73,7 +94,8 @@ const subscribeRoute = createRoute({
     "読めることを確かめてから登録し、記事の取得をキューに積む。",
     "フィードが見つからなければ、プレビューと同じくそのページを記事の一覧のページとして読み、記事が見つかれば",
     "一覧のページから作るフィードとして購読する。記事が見つからなければ 422（no_articles）、robots.txt で",
-    "許されていなければ 422（robots_disallowed）、同時に進めるプレビューが多いときは 503（preview_busy）を返す。",
+    "許されていなければ 422（robots_disallowed）、ほかの購読の手続きがサイトマップを読んでいて読めないときは 503（preview_busy）を返す。",
+    LIMITS_DESCRIPTION,
     "sitemapPrefixes を渡すと、プレビューがサイトマップの区切りの候補を返すときだけ、サイトマップの方式のフィードとして購読する。",
     "ふつうのフィードがあるか、同じホストの記事のカードがあるか、別のホストのカードだけでサイトマップがないか、まとめられる URL がなければ 422（sitemap_not_available）、",
     "記事のカードもサイトマップもなければ 422（no_articles）、",
@@ -96,9 +118,8 @@ const subscribeRoute = createRoute({
     422: error(
       "取得できなかった（fetch_failed）、記事の一覧のページとして読んでも記事が見つからなかった（no_articles）、robots.txt で許されていない（robots_disallowed）、区切りを渡したが、ふつうのフィードがある・同じホストのカードがある・別のホストのカードだけでサイトマップがないか、まとめられる URL がない（sitemap_not_available）、サイトマップが大きすぎる（sitemap_too_large）、サイトマップの一部が読めない（sitemap_unreadable）",
     ),
-    503: error(
-      "同時に進めるプレビューが多いか、ほかのプレビューがサイトマップを読んでいる（preview_busy）。あとで試す",
-    ),
+    429: tooManyRequests,
+    503: error("ほかの購読の手続きがサイトマップを読んでいる（preview_busy）。あとで試す"),
   },
 });
 
@@ -106,8 +127,10 @@ const discoverRoute = createRoute({
   method: "get",
   path: "/feeds/discover",
   summary: "URL にあるフィードの候補を調べる",
-  description:
+  description: [
     "購読はしない。サイトに複数のフィード（記事、コメントなど）があるときに選ぶのに使う。",
+    LIMITS_DESCRIPTION,
+  ].join("\n"),
   request: { query: z.object({ url: z.string().max(2048) }) },
   responses: {
     200: {
@@ -121,7 +144,8 @@ const discoverRoute = createRoute({
       },
     },
     400: error("URL が正しくない、または取得が許されていない"),
-    422: error("取得できなかった"),
+    422: error("取得できなかった（fetch_failed）"),
+    429: tooManyRequests,
   },
 });
 
@@ -201,7 +225,8 @@ const previewRoute = createRoute({
     "同じホストの記事のカードが 0 件なら、同じホストのサイトマップを 3 ファイル・30 秒まで読み、URL をパスの先頭の区切りでまとめた候補を返す（page.sitemap）。",
     "サイトマップのファイル（最初に読むファイルのうち目次でないものと、目次の子。重なりを除く）が 20 個を超えると分かったか、目次の子がまた目次か、ファイルが大きすぎれば 422（sitemap_too_large）、一部のファイルしか読めなければ 422（sitemap_unreadable）、一時的に取れなければ（5xx、429、時間切れなど）422（fetch_failed）を返す。",
     "記事のカードもサイトマップの候補もなければ 422（no_articles）、robots.txt で許されていなければ 422（robots_disallowed）、",
-    "取れなければ 422（fetch_failed）を返す。同時に進めるプレビューが多いときは、取りにいかずに 503（preview_busy）を返す。",
+    "取れなければ 422（fetch_failed）を返す。",
+    LIMITS_DESCRIPTION,
     "サイトマップを読むのはプロセスの中で同時に 1 本だけで、ほかのプレビューがサイトマップを読んでいるときに、サイトマップを読む必要が出たら 503（preview_busy）を返す。",
   ].join("\n"),
   request: { query: z.object({ url: z.string().max(2048) }) },
@@ -214,9 +239,8 @@ const previewRoute = createRoute({
     422: error(
       "記事が見つからない（no_articles）、robots.txt で許されていない（robots_disallowed）、取れない（fetch_failed）、サイトマップが大きすぎる（sitemap_too_large）、サイトマップの一部が読めない（sitemap_unreadable）",
     ),
-    503: error(
-      "同時に進めるプレビューが多いか、ほかのプレビューがサイトマップを読んでいる（preview_busy）。あとで試せる",
-    ),
+    429: tooManyRequests,
+    503: error("ほかのプレビューがサイトマップを読んでいる（preview_busy）。あとで試せる"),
   },
 });
 
@@ -366,6 +390,7 @@ export function feedsApi(platform: Platform) {
           folderId,
           workspaceId: body.workspaceId,
           sitemapPrefixes: body.sitemapPrefixes,
+          signal: c.req.raw.signal,
         });
         return c.json(
           { feed: await toFeedResponse(subscription, imageSigner(db)) },
@@ -373,9 +398,7 @@ export function feedsApi(platform: Platform) {
         );
       } catch (e) {
         if (e instanceof DiscoverError) return c.json(errorBody(e.code, e.message), 422);
-        if (e instanceof PreviewError) {
-          return c.json(errorBody(e.code, e.message), e.code === "preview_busy" ? 503 : 422);
-        }
+        if (e instanceof PreviewError) return previewFailure(c, e);
         if (e instanceof WorkspaceNotFoundError) {
           return c.json(errorBody("workspace_not_found", e.message), 400);
         }
@@ -390,9 +413,19 @@ export function feedsApi(platform: Platform) {
 
       let page: Awaited<ReturnType<typeof fetchFeed>>;
       try {
-        page = await fetchFeed(url.href, { fetch: platform.fetch });
+        // 購読の手続きの枠を取ってから取りにいく。期限か切断で打ち切ったら、取れなかったときと同じ 422 にする
+        page = await withSubscribeRequest(
+          platform,
+          { userId: c.get("user").id, signal: c.req.raw.signal },
+          (scoped) => fetchFeed(url.href, { fetch: scoped.fetch }),
+        );
       } catch (e) {
         if (e instanceof FetchFeedError) return c.json(errorBody("fetch_failed", e.message), 422);
+        if (e instanceof PreviewError && e.code === "too_many_subscribe_requests") {
+          return c.json(errorBody(e.code, e.message), 429, {
+            "retry-after": String(LONG_RESPONSE_RETRY_AFTER_SECONDS),
+          });
+        }
         throw e;
       }
       if (page.status !== "ok") return c.json({ candidates: [] }, 200);
@@ -410,14 +443,16 @@ export function feedsApi(platform: Platform) {
     })
     .openapi(previewRoute, async (c) => {
       try {
-        const preview = await previewSubscription(platform, { url: c.req.valid("query").url });
+        const preview = await previewSubscription(platform, {
+          url: c.req.valid("query").url,
+          userId: c.get("user").id,
+          signal: c.req.raw.signal,
+        });
         return c.json(toPreviewResponse(preview), 200);
       } catch (e) {
         if (e instanceof UrlNotAllowedError)
           return c.json(errorBody("url_not_allowed", e.message), 400);
-        if (e instanceof PreviewError) {
-          return c.json(errorBody(e.code, e.message), e.code === "preview_busy" ? 503 : 422);
-        }
+        if (e instanceof PreviewError) return previewFailure(c, e);
         throw e;
       }
     })
@@ -482,4 +517,14 @@ export function feedsApi(platform: Platform) {
       if (before?.autoTagging === false) await enqueueRejudgeAfterWrite(platform, userId);
       return c.body(null, 204);
     });
+}
+
+/** 購読の手続きの失敗を返す。同時の数の上限は 429、サイトマップを読むのが埋まっていれば 503、ほかは 422 */
+function previewFailure(c: Context, e: PreviewError) {
+  if (e.code === "too_many_subscribe_requests") {
+    return c.json(errorBody(e.code, e.message), 429, {
+      "retry-after": String(LONG_RESPONSE_RETRY_AFTER_SECONDS),
+    });
+  }
+  return c.json(errorBody(e.code, e.message), e.code === "preview_busy" ? 503 : 422);
 }

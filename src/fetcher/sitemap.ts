@@ -46,7 +46,12 @@ export async function sitemapRoots(
   const lines =
     robots.cachedSitemaps(list, platform.now()) ??
     (await inHostTurn(list.hostname, input, () =>
-      robots.sitemaps(list, { fetch: platform.fetch, now: platform.now() }),
+      robots.sitemaps(list, {
+        fetch: platform.fetch,
+        now: platform.now(),
+        // 順番を待つのをやめる合図（プレビューの締め切りと購読の手続きの期限）で中断された結果は、共有も保存もしない
+        ...(input.queueSignal && { signal: input.queueSignal }),
+      }),
     ));
   const sameHost = lines.filter((line) => comparableHost(line) === host);
   return sameHost.length > 0 ? sameHost : [new URL("/sitemap.xml", list.origin).href];

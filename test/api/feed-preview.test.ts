@@ -2,9 +2,10 @@ import { gzipSync } from "node:zlib";
 import { describe, expect, it, vi } from "vitest";
 import { GateTicket } from "../../src/fetcher/host-gate";
 import { hostGate } from "../../src/fetcher/polite-fetch";
+import { FIXED_VALUES } from "../../src/platform/config-values";
 import { createPageFeedReader, loadNativeModule } from "../../src/platform/node/native";
 import { NATIVE_MODULE, testDb } from "../db";
-import { createTestPlatform, fakeFetch, requestApp } from "../helpers";
+import { createTestPlatform, createUser, fakeFetch, requestApp } from "../helpers";
 
 /*
  * 購読する前のプレビュー（docs/decisions/page-feed-discovery.md の 2〜4、7、11、12）。
@@ -43,8 +44,12 @@ function site(pages: (host: string) => Record<string, Page>, robots = "User-agen
   return { host, origin: `https://${host}`, ...fetched };
 }
 
-function preview(platform: ReturnType<typeof createTestPlatform>["platform"], url: string) {
-  return requestApp(platform, `/api/v1/feeds/preview?url=${encodeURIComponent(url)}`);
+function preview(
+  platform: ReturnType<typeof createTestPlatform>["platform"],
+  url: string,
+  init: Parameters<typeof requestApp>[2] = {},
+) {
+  return requestApp(platform, `/api/v1/feeds/preview?url=${encodeURIComponent(url)}`, init);
 }
 
 async function rowCounts() {
@@ -315,19 +320,26 @@ describe("GET /api/v1/feeds/preview", () => {
       return owner ? owner.fetch(input, init) : Promise.resolve(new Response("", { status: 404 }));
     };
     const { platform } = createTestPlatform({ fetch, pageFeed: counting });
+    // 購読の手続きの同じ利用者の上限（2 本）に当たらないよう、利用者を分ける
+    const users = await Promise.all(sites.map(() => createUser()));
 
-    const responses = await Promise.all(sites.map((s) => preview(platform, `${s.origin}/blog`)));
+    const responses = await Promise.all(
+      sites.map((s, i) =>
+        preview(platform, `${s.origin}/blog`, { token: users[i]?.token ?? null }),
+      ),
+    );
 
     expect(responses.map((res) => res.status)).toEqual([200, 200, 200]);
     expect(most).toBe(1);
   });
 
-  it("同時に進めるプレビューが 4 件のときは、5 件目を取りにいかずに 503（preview_busy）で断る", async () => {
+  /** 取りにいったところで止めておくサイトを count 個（release で応答する） */
+  function heldSites(count: number) {
     let release!: () => void;
     const holding = new Promise<void>((resolve) => {
       release = resolve;
     });
-    const sites = [0, 1, 2, 3, 4].map(() =>
+    const sites = Array.from({ length: count }, () =>
       site(() => ({
         "/blog": async () => {
           await holding;
@@ -340,20 +352,180 @@ describe("GET /api/v1/feeds/preview", () => {
       const owner = sites.find((s) => s.host === url.hostname);
       return owner ? owner.fetch(input, init) : Promise.resolve(new Response("", { status: 404 }));
     };
+    return { sites, fetch, release };
+  }
+
+  it("同じ利用者は 2 本ちょうどまで進め、3 本目は取りにいかずに 429（too_many_subscribe_requests）と Retry-After で断る。購読とフィードの候補も合わせて数える", async () => {
+    const { sites, fetch, release } = heldSites(5);
     const { platform } = createTestPlatform({ fetch, pageFeed });
 
-    const running = sites.slice(0, 4).map((s) => preview(platform, `${s.origin}/blog`));
-    await vi.waitFor(() => expect(sites.slice(0, 4).every((s) => s.calls.length > 0)).toBe(true));
-    const busy = await preview(platform, `${sites[4]?.origin}/blog`);
+    const running = sites.slice(0, 2).map((s) => preview(platform, `${s.origin}/blog`));
+    await vi.waitFor(() => expect(sites.slice(0, 2).every((s) => s.calls.length > 0)).toBe(true));
+    const busy = await preview(platform, `${sites[2]?.origin}/blog`);
+    const subscribe = await requestApp(platform, "/api/v1/feeds", {
+      method: "POST",
+      json: { url: `${sites[3]?.origin}/blog` },
+    });
+    const discover = await requestApp(
+      platform,
+      `/api/v1/feeds/discover?url=${encodeURIComponent(`${sites[4]?.origin}/blog`)}`,
+    );
+    // ほかの利用者は、まだ受ける（全体の上限の手前）
+    const other = await createUser();
+    const othersTurn = preview(platform, `${sites[2]?.origin}/blog`, { token: other.token });
+    await vi.waitFor(() => expect(sites[2]?.calls.length).toBeGreaterThan(0));
+    release();
+    const done = await Promise.all([...running, othersTurn]);
+
+    for (const res of [busy, subscribe, discover]) {
+      expect(res.status).toBe(429);
+      expect(res.headers.get("retry-after")).toMatch(/^\d+$/);
+      expect(await res.json()).toMatchObject({ error: { code: "too_many_subscribe_requests" } });
+    }
+    expect(sites[3]?.calls).toEqual([]);
+    expect(sites[4]?.calls).toEqual([]);
+    expect(done.map((res) => res.status)).toEqual([200, 200, 200]);
+    // 終わったあとは、また受ける
+    expect((await preview(platform, `${sites[3]?.origin}/blog`)).status).toBe(200);
+  });
+
+  it("全体では 8 本ちょうどまで進め、9 本目はほかの利用者でも 429 で断る", async () => {
+    const { sites, fetch, release } = heldSites(9);
+    const { platform } = createTestPlatform({ fetch, pageFeed });
+    const users = await Promise.all(sites.map(() => createUser()));
+
+    const running = sites
+      .slice(0, 8)
+      .map((s, i) =>
+        preview(platform, `${s.origin}/blog`, { token: users[Math.floor(i / 2)]?.token ?? null }),
+      );
+    await vi.waitFor(() => expect(sites.slice(0, 8).every((s) => s.calls.length > 0)).toBe(true));
+    const busy = await preview(platform, `${sites[8]?.origin}/blog`, {
+      token: users[8]?.token ?? null,
+    });
     release();
     const done = await Promise.all(running);
 
-    expect(busy.status).toBe(503);
-    expect(await busy.json()).toMatchObject({ error: { code: "preview_busy" } });
-    expect(sites[4]?.calls).toEqual([]);
-    expect(done.map((res) => res.status)).toEqual([200, 200, 200, 200]);
-    // 終わったあとは、また受ける
-    expect((await preview(platform, `${sites[4]?.origin}/blog`)).status).toBe(200);
+    expect(busy.status).toBe(429);
+    expect(sites[8]?.calls).toEqual([]);
+    expect(done.map((res) => res.status)).toEqual(Array(8).fill(200));
+    expect(
+      (await preview(platform, `${sites[8]?.origin}/blog`, { token: users[8]?.token ?? null }))
+        .status,
+    ).toBe(200);
+  });
+
+  it("同じホストの順番を待つ間も、リクエスト全体で 2 分たつか相手が切断したら打ち切り、取れなかったときと同じ 422（fetch_failed）にして枠を返す", async () => {
+    let release!: () => void;
+    const holding = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const sites = [0, 1, 2, 3].map(() =>
+      site(() => ({ "/blog": () => htmlResponse(html(card("/blog/a", "記事"))) })),
+    );
+    const fetch: typeof globalThis.fetch = (input, init) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      const owner = sites.find((s) => s.host === url.hostname);
+      return owner ? owner.fetch(input, init) : Promise.resolve(new Response("", { status: 404 }));
+    };
+    const { platform } = createTestPlatform({ fetch, pageFeed });
+    // どのホストも、ほかの取得が順番を持ったまま終わらない
+    const holders = sites.map((s) =>
+      hostGate.run(s.host, new GateTicket("background"), () => holding),
+    );
+    /** フィードを探す取得（順番を待たない）が終わり、一覧のページの取得が順番に並ぶまで待つ */
+    const queued = async (s: (typeof sites)[number]) => {
+      while (s.calls.length === 0) await new Promise((resolve) => setImmediate(resolve));
+      for (let i = 0; i < 50; i++) await new Promise((resolve) => setImmediate(resolve));
+    };
+    const minutes = FIXED_VALUES.subscribeRequestMinutes.value;
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const running = sites.slice(0, 2).map((s) => preview(platform, `${s.origin}/blog`));
+      for (const s of sites.slice(0, 2)) await queued(s);
+      expect((await preview(platform, `${sites[3]?.origin}/blog`)).status).toBe(429);
+      // 期限の手前では打ち切らない
+      vi.advanceTimersByTime(minutes * 60_000 - 1);
+      expect((await preview(platform, `${sites[3]?.origin}/blog`)).status).toBe(429);
+      vi.advanceTimersByTime(1);
+      for (const res of await Promise.all(running)) {
+        expect(res.status).toBe(422);
+        expect(await res.json()).toMatchObject({ error: { code: "fetch_failed" } });
+      }
+      // 枠が戻っている。相手が切断したときも、打ち切って枠を返す
+      const controller = new AbortController();
+      const cut = preview(platform, `${sites[2]?.origin}/blog`, { signal: controller.signal });
+      await queued(sites[2] as (typeof sites)[number]);
+      controller.abort();
+      expect((await cut).status).toBe(422);
+      // 断ったときは取りにいかなかった相手にも、枠が戻れば取りにいく
+      expect(sites[3]?.calls).toEqual([]);
+      const other = preview(platform, `${sites[3]?.origin}/blog`);
+      await queued(sites[3] as (typeof sites)[number]);
+      vi.advanceTimersByTime(minutes * 60_000);
+      expect((await other).status).toBe(422);
+    } finally {
+      vi.useRealTimers();
+      release();
+      await Promise.all(holders);
+    }
+  });
+
+  it("robots.txt を取っている間に打ち切っても、届かなかったという結果をほかの取得に残さない", async () => {
+    let hang = true;
+    let robotsCalls = 0;
+    const s = site(() => ({ "/blog": () => htmlResponse(html(card("/blog/a", "記事"))) }));
+    // robots.txt は、hang の間は応答せず、本物の fetch と同じく中断されたら失敗する
+    const fetch: typeof globalThis.fetch = (input, init) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      if (url.pathname !== "/robots.txt" || !hang) return s.fetch(input, init);
+      robotsCalls++;
+      return new Promise((_resolve, reject) => {
+        init?.signal?.addEventListener("abort", () => reject(init.signal?.reason), {
+          once: true,
+        });
+      });
+    };
+    const { platform } = createTestPlatform({ fetch, pageFeed });
+    const controller = new AbortController();
+    const cut = preview(platform, `${s.origin}/blog`, { signal: controller.signal });
+    await vi.waitFor(() => expect(robotsCalls).toBe(1));
+    controller.abort();
+    expect((await cut).status).toBe(422);
+
+    hang = false;
+    const res = await preview(platform, `${s.origin}/blog`);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ kind: "page" });
+  });
+
+  it("購読も、同じホストの順番を待つ間に 2 分たったら打ち切り、フィードも購読も作らずに 422（fetch_failed）を返す", async () => {
+    let release!: () => void;
+    const holding = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const s = site(() => ({ "/blog": () => htmlResponse(html(card("/blog/a", "記事"))) }));
+    const { platform } = createTestPlatform({ fetch: s.fetch, pageFeed });
+    const holder = hostGate.run(s.host, new GateTicket("background"), () => holding);
+    const before = await rowCounts();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const subscribing = requestApp(platform, "/api/v1/feeds", {
+        method: "POST",
+        json: { url: `${s.origin}/blog` },
+      });
+      while (s.calls.length === 0) await new Promise((resolve) => setImmediate(resolve));
+      for (let i = 0; i < 50; i++) await new Promise((resolve) => setImmediate(resolve));
+      vi.advanceTimersByTime(FIXED_VALUES.subscribeRequestMinutes.value * 60_000);
+      const res = await subscribing;
+      expect(res.status).toBe(422);
+      expect(await res.json()).toMatchObject({ error: { code: "fetch_failed" } });
+    } finally {
+      vi.useRealTimers();
+      release();
+      await holder;
+    }
+    expect(await rowCounts()).toEqual(before);
   });
 
   it("取得が許されていない URL は 400 を返す", async () => {

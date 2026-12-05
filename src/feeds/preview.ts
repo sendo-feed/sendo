@@ -4,6 +4,12 @@ import { GateTicket } from "../fetcher/host-gate";
 import { politeFetchPage } from "../fetcher/polite-fetch";
 import { comparableHost } from "../fetcher/sitemap";
 import { toFetchableUrl } from "../fetcher/url-guard";
+import {
+  abortableFetch,
+  LONG_RESPONSE_TIMEOUT_MS,
+  longResponseSlots,
+  startRequestDeadline,
+} from "../lib/response-slots";
 import type { Platform } from "../platform";
 import { FIXED_VALUES } from "../platform/config-values";
 import { normalizeSourceUrl } from "../translation/source-url";
@@ -55,6 +61,8 @@ export type PreviewErrorCode =
   | "sitemap_too_large"
   | "sitemap_unreadable"
   | "preview_busy"
+  /** 購読の手続きの同時の数が上限に達した（docs/decisions/long-responses.md の 2） */
+  | "too_many_subscribe_requests"
   /**
    * 区切りを付けた購読で、プレビューがサイトマップの区切りの候補を返さない（ふつうのフィードがある、同じホストの
    * カードがある、サイトマップがない。page-feed-sitemaps.md の 1）
@@ -72,31 +80,35 @@ export class PreviewError extends Error {
 }
 
 /**
- * URL を購読したときに何が入るかを返す。
+ * URL を購読したときに何が入るかを返す。購読の手続きの枠を取ってから取りにいく（withSubscribeRequest）。
  * @throws UrlNotAllowedError 取得してはいけない URL（fetcher/url-guard.ts）
- * @throws PreviewError フィードも記事も見つからない、取れない、robots.txt で許されていない、サイトマップが大きすぎる
- *   か一部しか読めない
+ * @throws PreviewError フィードも記事も見つからない、取れない（リクエスト全体の期限で打ち切ったときも）、robots.txt で
+ *   許されていない、サイトマップが大きすぎるか一部しか読めない、購読の手続きの同時の数が上限に達した
  */
 export async function previewSubscription(
   platform: Pick<Platform, "fetch" | "now" | "pageFeed">,
-  input: { url: string },
+  input: { url: string; userId: string; signal?: AbortSignal | undefined },
 ): Promise<SubscriptionPreview> {
   const url = toFetchableUrl(input.url);
-  return withPreviewSlot(async () => {
+  return withSubscribeRequest(platform, input, async (scoped, signal) => {
     try {
-      const feed = await discoverFeed(url, { fetch: platform.fetch });
+      const feed = await discoverFeed(url, { fetch: scoped.fetch });
       return { kind: "feed", feed: { url: feed.url, title: feed.title } };
     } catch (error) {
       if (!(error instanceof DiscoverError)) throw error;
       if (error.code !== "feed_not_found") throw new PreviewError("fetch_failed", error.message);
     }
-    return { kind: "page", page: await previewListPage(platform, url, { sitemap: true }) };
+    const page = await previewListPage(scoped, url, { sitemap: true, signal });
+    // 期限で打ち切ったら、途中まで読んだサイトマップの候補を返さず、取れなかったときと同じ失敗にする
+    throwIfPastDeadline(signal);
+    return { kind: "page", page };
   });
 }
 
 /**
  * 購読の手続きで、ふつうのフィードが見つからなかった URL を、プレビューと同じく記事の一覧のページとして取り直して
- * 読む（docs/decisions/page-feed-discovery.md の 12）。同時に進めるプレビューの数に、この読み取りも数える。
+ * 読む（docs/decisions/page-feed-discovery.md の 12）。購読の手続きの枠（withSubscribeRequest）の中で呼び、ほかに
+ * 数えない。signal は、その手続きの期限。
  * 区切りを選んだ購読（options.sitemap）は、プレビューと同じく、同じホストのカードが 0 件ならサイトマップも読み、
  * 区切りの候補を返すか確かめる（page-feed-sitemaps.md の 1、13）。区切りのない購読は、サイトマップを読まない
  * @throws PreviewError 記事が見つからない、取れない、robots.txt で許されていない、サイトマップが大きすぎるか一部しか
@@ -105,43 +117,50 @@ export async function previewSubscription(
 export function readListPage(
   platform: Pick<Platform, "fetch" | "now" | "pageFeed">,
   url: URL,
-  options: { sitemap: boolean } = { sitemap: false },
+  options: { sitemap: boolean; signal: AbortSignal },
 ): Promise<ListPage> {
-  return withPreviewSlot(() => previewListPage(platform, url, options));
+  return previewListPage(platform, url, options);
 }
 
 /** 一覧のページとして読んだ結果 */
 export type ListPage = Extract<SubscriptionPreview, { kind: "page" }>["page"];
 
 /**
- * 取ったページはプレビューが終わるまで手元に残るので、同時に進めるプレビューの数に上限を置く。
- * 上限を超えた頼みは、取りにいく前に断る（あとで試せる）
+ * 購読の手続き（REST の購読・フィードの候補・プレビューと、MCP の subscribe・preview_subscription）の枠を取って task を
+ * 動かす（docs/decisions/long-responses.md の 2、3）。上限なら取りにいかずに too_many_subscribe_requests で断る。
+ *
+ * task には、枠を取ってからリクエスト全体の期限（2 分）か相手の切断（input.signal）で中断される signal と、その signal
+ * で取得をやめる fetch に替えた platform を渡す。同じホストの順番を待つ間も、この signal で待つのをやめる。task が
+ * 終わってから（持っているものを閉じてから）枠を返す
  */
-async function withPreviewSlot<T>(task: () => Promise<T>): Promise<T> {
-  if (previewsInFlight >= MAX_PREVIEWS_IN_FLIGHT) {
-    throw new PreviewError("preview_busy", "too many previews are in progress; try again later");
+export async function withSubscribeRequest<P extends Pick<Platform, "fetch">, T>(
+  platform: P,
+  input: { userId: string; signal?: AbortSignal | undefined },
+  task: (scoped: P, signal: AbortSignal) => Promise<T>,
+): Promise<T> {
+  const release = longResponseSlots(platform, "subscribe").acquire(input.userId);
+  if (release === null) {
+    throw new PreviewError(
+      "too_many_subscribe_requests",
+      "too many subscription requests are in progress; try again later",
+    );
   }
-  previewsInFlight += 1;
+  const deadline = startRequestDeadline(LONG_RESPONSE_TIMEOUT_MS.subscribe, input.signal);
   try {
-    return await task();
+    const scoped = { ...platform, fetch: abortableFetch(platform.fetch, deadline.signal) };
+    return await task(scoped, deadline.signal);
   } finally {
-    previewsInFlight -= 1;
+    deadline.dispose();
+    release();
   }
 }
 
-/**
- * 同時に進めるプレビューの数。1 つのプレビューは、一覧のページ（3MB まで）をカードを読み終えるまで持つ。
- *
- * サイトマップを読む段は、プロセスの中で同時に 1 本だけ（sitemapGroups）なので、その分は 1 本分までになる。
- * 1 本が持つのは、ファイル 1 つずつの取ったバイト列と伸ばしたあと（10MB ずつまで）、Rust に渡す写し（10MB まで）、
- * 読んだ結果（同じホストの URL 5 万件まで。次のファイルを読む前に手放す）と、数えた URL の 53 ビットのハッシュ
- * （15 万件まで。数 MB）、区切りごとの数と例 3 件（1,000 個まで。例は 2,048 文字までなので十数 MB まで）。
- * 読んだ結果は、ふつう（ASCII の URL が 100 文字前後）なら数 MB、最悪の場合（ASCII でないパスが %XX になり、
- * ファイルの中の大きさの 3 倍の長さになる）で Rust と JS の両方に 30MB ずつ。合わせて、ふつうは数十 MB、
- * 最悪の場合で 100MB ほどまで
- */
-const MAX_PREVIEWS_IN_FLIGHT = 4;
-let previewsInFlight = 0;
+/** 購読の手続きを期限で打ち切っていたら、相手から取れなかったときと同じ失敗にする（決定の 3） */
+export function throwIfPastDeadline(signal: AbortSignal): void {
+  if (signal.aborted) {
+    throw new PreviewError("fetch_failed", "the request took too long; try again later");
+  }
+}
 
 /**
  * 記事の一覧のページとして読む。一覧のページの取得には、記事のページと同じ守り（大きさと時間の上限、
@@ -153,10 +172,10 @@ let previewsInFlight = 0;
 async function previewListPage(
   platform: Pick<Platform, "fetch" | "now" | "pageFeed">,
   url: URL,
-  options: { sitemap: boolean },
+  options: { sitemap: boolean; signal: AbortSignal },
 ): Promise<ListPage> {
   // 一覧のページのバイト列は、カードを読み終えたら手放す（サイトマップを読む間に持ち続けない）
-  const { pageUrl, found } = await readCards(platform, url);
+  const { pageUrl, found } = await readCards(platform, url, options.signal);
   const listHost = comparableHost(pageUrl);
   const seen = new Set<string>();
   const articles: PreviewArticle[] = [];
@@ -174,7 +193,7 @@ async function previewListPage(
   }
   const sitemap =
     options.sitemap && articles.every((article) => article.otherHost)
-      ? await sitemapGroups(platform, pageUrl)
+      ? await sitemapGroups(platform, pageUrl, options.signal)
       : null;
   // サイトマップがなく（途中で止めたときは、候補が空でも「ある」とする）、別のホストのカードもなければ、記事は
   // 見つからない（page-feed-sitemaps.md の 13）
@@ -188,13 +207,18 @@ async function previewListPage(
 async function readCards(
   platform: Pick<Platform, "fetch" | "now" | "pageFeed">,
   url: URL,
+  signal: AbortSignal,
 ): Promise<{
   pageUrl: string;
   found: Awaited<ReturnType<Platform["pageFeed"]["findCards"]>>;
 }> {
   let page: Awaited<ReturnType<typeof politeFetchPage>>;
   try {
-    page = await politeFetchPage(platform, url.href, new GateTicket("interactive"));
+    // 手続きの期限が来たら、同じホストの順番を待つのもやめる（timeout の失敗になる）
+    page = await politeFetchPage(platform, url.href, new GateTicket("interactive"), {
+      queueSignal: signal,
+      signal,
+    });
   } catch (error) {
     if (!(error instanceof FetchPageError)) throw error;
     if (error.code === "robots_disallowed") {
@@ -227,6 +251,7 @@ async function readCards(
 async function sitemapGroups(
   platform: Pick<Platform, "fetch" | "now" | "pageFeed">,
   listUrl: string,
+  signal: AbortSignal,
 ): Promise<Extract<SubscriptionPreview, { kind: "page" }>["page"]["sitemap"]> {
   // サイトマップを読む段（取得、伸張、Rust で読む、数える）は、プロセスの中で同時に 1 本だけ。持つ量を 1 本分まで
   // にするため、読んでいる 1 本があれば待たずに断る（あとで試せる）。カードの段はこの外
@@ -235,7 +260,7 @@ async function sitemapGroups(
   }
   readingSitemap = true;
   try {
-    return await readSitemapGroups(platform, listUrl);
+    return await readSitemapGroups(platform, listUrl, signal);
   } finally {
     readingSitemap = false;
   }
@@ -247,6 +272,7 @@ let readingSitemap = false;
 async function readSitemapGroups(
   platform: Pick<Platform, "fetch" | "now" | "pageFeed">,
   listUrl: string,
+  signal: AbortSignal,
 ): Promise<Extract<SubscriptionPreview, { kind: "page" }>["page"]["sitemap"]> {
   const found = await previewSitemap(
     {
@@ -257,6 +283,7 @@ async function readSitemapGroups(
       },
     },
     listUrl,
+    signal,
   );
   switch (found.status) {
     case "too_large":

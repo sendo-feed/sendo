@@ -68,7 +68,7 @@ import {
 } from "../../db/schema";
 import { recordJobRun } from "../../db/system-status";
 import type { SameHostCheck } from "../../jobs/fetch-host";
-import { extractPageSlot, type Job, jobSchema } from "../../jobs/job";
+import { type Job, jobSchema } from "../../jobs/job";
 import { errorKind } from "../../lib/error-kind";
 import { loggableError } from "../../lib/log-error";
 import type { JobQueue, RunningJob } from "..";
@@ -83,6 +83,7 @@ import {
   isFetchJobType,
   smallestFetchJobBytes,
 } from "./fetch-job-budget";
+import { slotOf, unfinishedPerUserBelow } from "./job-slots";
 
 /** 1 つの仕事を試す回数の上限（docs/decisions/jobs.md の 5） */
 export const MAX_ATTEMPTS = FIXED_VALUES.jobMaxAttemptsCount.value;
@@ -142,22 +143,6 @@ function fetchFeedSlot(feedId: string): SQL {
     select ${SITEMAP_FETCH_SLOT_PREFIX} || ${feeds.id} from ${feeds}
     where ${feeds.id} = ${feedId} and ${feeds.sitemapPrefixes} is not null
   )`;
-}
-
-/** 同時に 1 本だけ動かす仕事の枠の名前。枠のない仕事は null */
-function slotOf(job: Job): string | null {
-  if (job.type === "backfill-article-analyses") return "article-analysis-backfill";
-  // 検索の索引は、全体で 1 つ（docs/decisions/article-search.md の 3）
-  if (job.type === "index-article-search") return "article-search";
-  // 自動のタグ付けの判定し直しは、人ごとに 1 つ（docs/decisions/auto-tagging.md の「判定の仕事」）
-  if (job.type === "rejudge-tags") return `tag-rejudge:${job.userId}`;
-  // 判定の仕事も人ごとに 1 つ（判定し直しとは別の枠）
-  if (job.type === "judge-tags") return `tag-judge:${job.userId}`;
-  // 記事の一覧のページで見つけた URL を記事にする仕事は、フィードごとに 1 つ（docs/decisions/page-feeds.md の 5）
-  if (job.type === "fetch-page-articles") return `page-article:${job.feedId}`;
-  // 読者が開いたときに積む、ページから抜く仕事は、記事ごとに 1 つ（docs/decisions/content.md の 14）
-  if (job.type === "extract-page" && job.interactive) return extractPageSlot(job.articleId);
-  return null;
 }
 
 export interface SqliteJobQueue extends JobQueue {
@@ -990,6 +975,7 @@ export function createSqliteJobQueue(
             insert into ${jobQueue} ("id", "job", "slot", "attempts", "run_at")
             select ${crypto.randomUUID()}, ${JSON.stringify(job)}, ${slot}, 0, ${at.getTime()}
             where not exists (select 1 from ${jobQueue} where "slot" = ${slot} ${blocking})
+              ${unfinishedPerUserBelow(job, options.perUserLimit)}
             on conflict do nothing
             returning "id"
           `);

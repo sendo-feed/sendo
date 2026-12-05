@@ -822,6 +822,8 @@ export interface FixedValueDefinition {
   readonly decision: { readonly file: string; readonly item: string };
 }
 
+const LONG_RESPONSES = { file: "long-responses.md", item: "2" } as const;
+const LONG_RESPONSES_JOBS = { file: "long-responses.md", item: "4" } as const;
 /** 決定に書いた固定の値（「変えられない」）。使う側は名前で読む */
 export const FIXED_VALUES = {
   // 仕事の流し方（docs/decisions/jobs.md）
@@ -1199,18 +1201,6 @@ export const FIXED_VALUES = {
     unit: "seconds",
     decision: { file: "system-status.md", item: "15" },
   },
-  /** 今の状態が変わったことの知らせの、1 人の接続の数の上限 */
-  adminStatusConnectionsPerUserCount: {
-    value: 4,
-    unit: "count",
-    decision: { file: "system-status.md", item: "15" },
-  },
-  /** 今の状態が変わったことの知らせの、全体の接続の数の上限（同期の通知の接続とは別に数える） */
-  adminStatusConnectionsCount: {
-    value: 16,
-    unit: "count",
-    decision: { file: "system-status.md", item: "15" },
-  },
   /** 諦めた仕事・途中で落ちた仕事・取得の失敗の割合を数える長さ */
   healthWindowMinutes: {
     value: 60,
@@ -1344,6 +1334,26 @@ export const FIXED_VALUES = {
     unit: "minutes",
     decision: { file: "translation.md", item: "9" },
   },
+  // 長く続く応答の共通の守り（docs/decisions/long-responses.md の 2、4）。入口ごとに別に数える、同じ利用者と全体の
+  // 同時の数と期限（管理者の知らせの接続も、同期の通知の接続とは別に数える）
+  pdfResponsesPerUserCount: { value: 4, unit: "count", decision: LONG_RESPONSES },
+  pdfResponsesCount: { value: 32, unit: "count", decision: LONG_RESPONSES },
+  pdfResponseMinutes: { value: 5, unit: "minutes", decision: LONG_RESPONSES },
+  imageResponsesPerUserCount: { value: 16, unit: "count", decision: LONG_RESPONSES },
+  imageResponsesCount: { value: 64, unit: "count", decision: LONG_RESPONSES },
+  imageResponseMinutes: { value: 1, unit: "minutes", decision: LONG_RESPONSES },
+  pageContentOnOpenCount: { value: 1, unit: "count", decision: LONG_RESPONSES },
+  pageContentOnOpenJobsPerUserCount: { value: 8, unit: "count", decision: LONG_RESPONSES_JOBS },
+  subscribeRequestsPerUserCount: { value: 2, unit: "count", decision: LONG_RESPONSES },
+  subscribeRequestsCount: { value: 8, unit: "count", decision: LONG_RESPONSES },
+  subscribeRequestMinutes: { value: 2, unit: "minutes", decision: LONG_RESPONSES },
+  discordRequestsPerUserCount: { value: 2, unit: "count", decision: LONG_RESPONSES },
+  discordRequestsCount: { value: 8, unit: "count", decision: LONG_RESPONSES },
+  discordRequestMinutes: { value: 2, unit: "minutes", decision: LONG_RESPONSES },
+  syncNotifyConnectionsPerUserCount: { value: 8, unit: "count", decision: LONG_RESPONSES },
+  syncNotifyConnectionsCount: { value: 512, unit: "count", decision: LONG_RESPONSES },
+  adminStatusConnectionsPerUserCount: { value: 4, unit: "count", decision: LONG_RESPONSES },
+  adminStatusConnectionsCount: { value: 16, unit: "count", decision: LONG_RESPONSES },
   // 差分同期（docs/decisions/sync.md）
   initialSyncDays: { value: 30, unit: "days", decision: { file: "sync.md", item: "4" } },
   syncNotifyCoalesceSeconds: {
@@ -1454,16 +1464,6 @@ export const FIXED_VALUES = {
   pageFetchSeconds: { value: 10, unit: "seconds", decision: { file: "content.md", item: "12" } },
   /** 記事の URL が PDF のときに取る時間の上限（pageFetchSeconds の代わり） */
   pdfFetchSeconds: { value: 60, unit: "seconds", decision: { file: "content.md", item: "27" } },
-  /** PDF を配る API で、同じ利用者に同時に送っている応答の数の上限 */
-  pdfResponsesPerUserCount: {
-    value: 4,
-    unit: "count",
-    decision: { file: "content.md", item: "29" },
-  },
-  /** PDF を配る API で、全体で同時に送っている応答の数の上限 */
-  pdfResponsesCount: { value: 32, unit: "count", decision: { file: "content.md", item: "29" } },
-  /** PDF を配る応答を、送り始めてから送り終えるまでの期限 */
-  pdfResponseMinutes: { value: 5, unit: "minutes", decision: { file: "content.md", item: "29" } },
   /** 文字を抜く PDF のページ数の上限 */
   pdfPagesCount: { value: 1000, unit: "count", decision: { file: "content.md", item: "31" } },
   /** PDF から文字を抜く時間の上限（子のプロセスの中で、起こされてから数える） */

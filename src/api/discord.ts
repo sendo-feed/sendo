@@ -20,6 +20,12 @@ import {
 } from "../discord/client";
 import { FetchFeedError } from "../fetcher/fetch-feed";
 import { randomBase64Url } from "../lib/crypto";
+import {
+  LONG_RESPONSE_RETRY_AFTER_SECONDS,
+  LONG_RESPONSE_TIMEOUT_MS,
+  longResponseSlots,
+  startRequestDeadline,
+} from "../lib/response-slots";
 import type { Platform } from "../platform";
 import type { AuthVariables } from "./auth";
 import { defaultHook } from "./hook";
@@ -110,7 +116,7 @@ const callbackRoute = createRoute({
   path: `${PATH}/callback`,
   summary: "Discord の許可画面から戻る先",
   description:
-    "接続開始時の returnTo に戻る。discord=connected、access_denied、invalid_state、already_connected、provider_error のいずれかを返す。",
+    "接続開始時の returnTo に戻る。discord=connected、access_denied、invalid_state、already_connected、provider_error、busy（Discord の接続と購読の手続きを同時に進めている数が上限。少し待って接続し直す）のいずれかを返す。",
   security,
   request: {
     query: z.object({
@@ -156,7 +162,17 @@ const subscribeRoute = createRoute({
     404: error("チャンネルがないか、本人または Bot に閲覧権限がない"),
     409: error("Discord アカウントとの接続がない"),
     501: disabled,
-    502: error("Discord API が応答しないか、応答が正しくない"),
+    429: {
+      description:
+        "Discord の接続と購読の手続きを同時に進めている数が上限（同じ利用者で 2 本、全体で 8 本）に達した（too_many_discord_requests）。Retry-After の秒数のあとで試す",
+      headers: z.object({
+        "Retry-After": z.string().openapi({ description: "試し直すまで待つ秒数" }),
+      }),
+      content: { "application/json": { schema: ErrorSchema } },
+    },
+    502: error(
+      "Discord API が応答しないか、応答が正しくない。リクエスト全体で 2 分たって打ち切ったときも同じ",
+    ),
   },
 });
 
@@ -246,16 +262,25 @@ export function discordApi(platform: Platform) {
       if (query.error === "access_denied") return redirect("access_denied");
       if (!query.code || query.error) return redirect("provider_error");
 
+      // Discord の REST を呼ぶ前に、手続きの枠を取る。上限なら画面に戻す（docs/decisions/long-responses.md の 2、3）
+      const userId = c.get("user").id;
+      const release = longResponseSlots(platform, "discord").acquire(userId);
+      if (release === null) return redirect("busy");
+      const deadline = startRequestDeadline(LONG_RESPONSE_TIMEOUT_MS.discord, c.req.raw.signal);
       try {
-        const discordUserId = await identifyDiscordUser(platform.fetch, config, query.code);
+        const { signal } = deadline;
+        const discordUserId = await identifyDiscordUser(platform.fetch, config, query.code, signal);
+        // 期限で打ち切っていたら、つながず、Discord から取れなかったときと同じにする
+        if (signal.aborted) return redirect("provider_error");
         return redirect(
-          (await connectDiscord(db, c.get("user").id, discordUserId))
-            ? "connected"
-            : "already_connected",
+          (await connectDiscord(db, userId, discordUserId)) ? "connected" : "already_connected",
         );
       } catch (e) {
         if (e instanceof FetchFeedError) return redirect("provider_error");
         throw e;
+      } finally {
+        deadline.dispose();
+        release();
       }
     })
     .openapi(subscribeRoute, async (c) => {
@@ -274,6 +299,16 @@ export function discordApi(platform: Platform) {
       if (!connection)
         return c.json(errorBody("discord_not_connected", "connect a Discord account first"), 409);
 
+      // Discord の REST を呼ぶ前に、手続きの枠を取る。上限なら呼ばずに断る（docs/decisions/long-responses.md の 2、3）
+      const release = longResponseSlots(platform, "discord").acquire(userId);
+      if (release === null) {
+        return c.json(
+          errorBody("too_many_discord_requests", "too many Discord requests are in progress"),
+          429,
+          { "retry-after": String(LONG_RESPONSE_RETRY_AFTER_SECONDS) },
+        );
+      }
+      const deadline = startRequestDeadline(LONG_RESPONSE_TIMEOUT_MS.discord, c.req.raw.signal);
       let channel: Awaited<ReturnType<typeof getReadableChannel>>;
       try {
         channel = await getReadableChannel(
@@ -281,11 +316,19 @@ export function discordApi(platform: Platform) {
           config,
           address,
           connection.discordUserId,
+          deadline.signal,
         );
+        // 期限で打ち切っていたら、購読せず、Discord から取れなかったときと同じ失敗にする
+        if (deadline.signal.aborted) {
+          throw new FetchFeedError("network", "the Discord request took too long");
+        }
       } catch (e) {
         if (e instanceof FetchFeedError)
           return c.json(errorBody("discord_unavailable", e.message), 502);
         throw e;
+      } finally {
+        deadline.dispose();
+        release();
       }
       if (!channel) {
         return c.json(

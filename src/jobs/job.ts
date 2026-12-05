@@ -145,6 +145,11 @@ export const jobSchema = z.discriminatedUnion("type", [
     type: z.literal("extract-page"),
     articleId: z.string().min(1),
     interactive: z.literal(true).optional(),
+    /**
+     * 開いたときに積んだ仕事の、積んだ利用者（docs/decisions/long-responses.md の 4）。利用者ごとに、まだ終わっていない
+     * ものを数える。前からある仕事には付いていない
+     */
+    userId: z.string().min(1).optional(),
   }),
   z.object({
     type: z.literal("import-feeds"),

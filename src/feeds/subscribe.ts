@@ -15,7 +15,7 @@ import { enqueueQueuedJudges } from "../jobs/tag-judging";
 import type { Platform } from "../platform";
 import { FIXED_VALUES } from "../platform/config-values";
 import { normalizePageFeedUrl } from "../translation/source-url";
-import { PreviewError, readListPage } from "./preview";
+import { PreviewError, readListPage, throwIfPastDeadline, withSubscribeRequest } from "./preview";
 import { areSitemapPrefixes, canonicalSitemapPrefixes } from "./sitemap-prefixes";
 
 /*
@@ -63,10 +63,13 @@ export async function subscribeFeed(
  * フィードかサイトの URL から購読する。取りにいく URL がそのまま同じふつうのフィード（共有）がすでにあれば
  * 取得せずに購読し、なければ URL を取得してフィードを見つける。ふつうのフィードが見つからなければ、プレビューと同じくそのページを
  * 記事の一覧のページとして取り直し、記事のカードが 1 件以上あれば、一覧のページから作るフィードとして購読する
- * （docs/decisions/page-feed-discovery.md の 1、12）。
+ * （docs/decisions/page-feed-discovery.md の 1、12）。入力を確かめたあと、購読の手続きの枠を取ってから進め、リクエスト
+ * 全体の期限（2 分）か相手の切断（input.signal）で打ち切る（docs/decisions/long-responses.md の 2、3。feeds/preview.ts の
+ * withSubscribeRequest）。打ち切ったら、フィードも購読も作らず、取れなかったときと同じ失敗にする
  * @throws UrlNotAllowedError 取得してはいけない URL（fetcher/url-guard.ts）
  * @throws DiscoverError 取得できない（fetcher/discover.ts）
- * @throws PreviewError 一覧のページとして読めない、記事のカードがない、robots.txt で許されていない（feeds/preview.ts）
+ * @throws PreviewError 一覧のページとして読めない、記事のカードがない、robots.txt で許されていない、取れない、
+ *   購読の手続きの同時の数が上限に達した（feeds/preview.ts）
  */
 export async function subscribeToUrl(
   platform: Platform,
@@ -80,13 +83,37 @@ export async function subscribeToUrl(
      * 候補を返すときだけ、サイトマップの方式のフィードとして購読する。形は呼ぶ側が areSitemapPrefixes で確かめる
      */
     sitemapPrefixes?: readonly string[] | undefined;
+    /** 相手の切断の合図 */
+    signal?: AbortSignal | undefined;
+  },
+): Promise<{ subscription: SubscriptionWithFeed; created: boolean }> {
+  const url = toFetchableUrl(input.url);
+  if (input.workspaceId != null) {
+    await requireWorkspace(platform.db, input.userId, input.workspaceId);
+  }
+  if (input.sitemapPrefixes !== undefined && !areSitemapPrefixes(input.sitemapPrefixes)) {
+    throw new RangeError("sitemapPrefixes must be 1 to 5 paths that start and end with /");
+  }
+  return withSubscribeRequest(platform, input, (scoped, signal) =>
+    subscribeWithinRequest(scoped, { ...input, url, signal }),
+  );
+}
+
+async function subscribeWithinRequest(
+  platform: Platform,
+  input: {
+    userId: string;
+    url: URL;
+    folderId: string | null;
+    workspaceId?: string | null | undefined;
+    sitemapPrefixes?: readonly string[] | undefined;
+    signal: AbortSignal;
   },
 ): Promise<{ subscription: SubscriptionWithFeed; created: boolean }> {
   const { db } = platform;
-  const url = toFetchableUrl(input.url);
-  if (input.workspaceId != null) await requireWorkspace(db, input.userId, input.workspaceId);
+  const { url } = input;
   if (input.sitemapPrefixes !== undefined) {
-    return subscribeToSitemap(platform, { ...input, url, sitemapPrefixes: input.sitemapPrefixes });
+    return subscribeToSitemap(platform, { ...input, sitemapPrefixes: input.sitemapPrefixes });
   }
 
   // 取りにいく URL がそのまま同じふつうのフィードがあれば、取得せずに購読する。記事の一覧のページのフィードには
@@ -102,8 +129,9 @@ export async function subscribeToUrl(
     discovered = await discoverFeed(url, { fetch: platform.fetch });
   } catch (error) {
     if (!(error instanceof DiscoverError) || error.code !== "feed_not_found") throw error;
-    return subscribeToListPage(platform, { ...input, url });
+    return subscribeToListPage(platform, input);
   }
+  throwIfPastDeadline(input.signal);
   const { feed, created: feedCreated } = await insertFeed(db, {
     id: crypto.randomUUID(),
     url: discovered.url,
@@ -127,9 +155,11 @@ async function subscribeToListPage(
     url: URL;
     folderId: string | null;
     workspaceId?: string | null | undefined;
+    signal: AbortSignal;
   },
 ): Promise<{ subscription: SubscriptionWithFeed; created: boolean }> {
-  const page = await readListPage(platform, input.url);
+  const page = await readListPage(platform, input.url, { sitemap: false, signal: input.signal });
+  throwIfPastDeadline(input.signal);
   const pageKey = normalizePageFeedUrl(page.url);
   if (pageKey === null) throw new Error(`the list page URL cannot be a key: ${page.url}`);
   const { feed, created: feedCreated } = await insertPageFeed(platform.db, {
@@ -159,11 +189,9 @@ async function subscribeToSitemap(
     folderId: string | null;
     workspaceId?: string | null | undefined;
     sitemapPrefixes: readonly string[];
+    signal: AbortSignal;
   },
 ): Promise<{ subscription: SubscriptionWithFeed; created: boolean }> {
-  if (!areSitemapPrefixes(input.sitemapPrefixes)) {
-    throw new RangeError("sitemapPrefixes must be 1 to 5 paths that start and end with /");
-  }
   const sitemapPrefixes = canonicalSitemapPrefixes(input.sitemapPrefixes);
   try {
     await discoverFeed(input.url, { fetch: platform.fetch });
@@ -174,7 +202,9 @@ async function subscribeToSitemap(
   } catch (error) {
     if (!(error instanceof DiscoverError) || error.code !== "feed_not_found") throw error;
   }
-  const page = await readListPage(platform, input.url, { sitemap: true });
+  const page = await readListPage(platform, input.url, { sitemap: true, signal: input.signal });
+  // 期限で打ち切ったら、途中まで読んだサイトマップの候補で購読しない
+  throwIfPastDeadline(input.signal);
   if (page.sitemap === null) {
     throw new PreviewError(
       "sitemap_not_available",
