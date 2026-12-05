@@ -1,10 +1,13 @@
 import { z } from "zod";
 import { FetchFeedError, parseRetryAfter } from "../fetcher/fetch-feed";
+import { ExternalFetch } from "../fetcher/fetch-kinds";
+import { inheritFetchSource, untaggedFetch } from "../fetcher/fetch-time-budget";
 import { toFetchableUrl } from "../fetcher/url-guard";
 import { readLimited } from "../lib/read-limited";
 import type { DiscordConfig } from "../platform";
 import { FIXED_VALUES } from "../platform/config-values";
 import { isDiscordAccessDeniedCode, readDiscordErrorCode } from "./access-denied";
+import type { BotRequestInit } from "./bot-request";
 
 const DISCORD_API = "https://discord.com/api/v10";
 const DISCORD_EPOCH_MS = Date.UTC(2015, 0, 1);
@@ -193,7 +196,9 @@ export async function getReadableChannel(
 function permissionReader<T>(schema: z.ZodType<T>) {
   const pendingByFetch = new WeakMap<typeof globalThis.fetch, Map<string, Promise<T>>>();
   return (fetch: typeof globalThis.fetch, config: DiscordConfig, path: string): Promise<T> => {
-    const transport = config.botFetch ?? fetch;
+    // 仕事ごとに取得のもとの印を付けた fetch は別のものなので、印を付ける前の fetch で共有する。共有した取得は、送った
+    // 側の取得として数える（docs/decisions/fetch.md の 3）
+    const transport = config.botFetch ?? untaggedFetch(fetch);
     let pending = pendingByFetch.get(transport);
     if (!pending) {
       pending = new Map();
@@ -323,8 +328,9 @@ function requestBot<T>(
   path: string,
   schema: z.ZodType<T>,
 ) {
+  // Bot の取得の順番を待つ fetch にも、取得のもとの印を写す（docs/decisions/fetch.md の 3）
   return request(
-    config.botFetch ?? fetch,
+    config.botFetch ? inheritFetchSource(fetch, config.botFetch) : fetch,
     path,
     schema,
     { headers: { authorization: `Bot ${config.botToken}` } },
@@ -332,6 +338,11 @@ function requestBot<T>(
   );
 }
 
+/**
+ * Discord の REST を 1 回取る。期限と大きさは「Discord の REST」として、共通の取得の仕組みが当てる
+ * （docs/decisions/fetch.md の 2）。applyTimeout が false（Bot の取得）なら、期限は、順番を待ったあとに Bot の fetch
+ * （platform/node/discord-rest.ts）が同じ値で当てる
+ */
 async function request<T>(
   fetch: typeof globalThis.fetch,
   path: string,
@@ -339,16 +350,19 @@ async function request<T>(
   init: RequestInit,
   applyTimeout = true,
 ): Promise<T> {
+  const external = new ExternalFetch("discord-rest", fetch, { transportDeadline: !applyTimeout });
   try {
     const url = toFetchableUrl(DISCORD_API + path);
     const headers = new Headers(init.headers);
     headers.set("user-agent", "DiscordBot (https://github.com/sendo-feed/sendo, 0.0)");
-    const res = await fetch(url, {
+    // Bot の fetch は、順番を待ち終えて送り始めるときに onSend を呼ぶ（順番を待つ時間は数えない）
+    const sendInit: BotRequestInit = {
       ...init,
       headers,
       redirect: "manual",
-      ...(applyTimeout && { signal: AbortSignal.timeout(10_000) }),
-    });
+      onSend: () => external.sending(),
+    };
+    const res = await external.fetch(url, sendInit);
     if (!res.ok) {
       const retryHeader = res.headers.get("retry-after")?.trim() ?? null;
       // Discord のレート制限は、秒数に小数が入る場合がある。
@@ -361,11 +375,13 @@ async function request<T>(
       if (!res.bodyUsed) await res.body?.cancel();
       throw new DiscordHttpError(res.status, retryAfter, discordCode);
     }
-    const bytes = await readLimited(res.body, res.headers.get("content-length"), 2 * 1024 * 1024);
+    const bytes = await readLimited(res.body, res.headers.get("content-length"), external.maxBytes);
     return schema.parse(JSON.parse(new TextDecoder().decode(bytes)));
   } catch (error) {
     if (error instanceof FetchFeedError) throw error;
     // レスポンス本文、トークン、認可コードをエラーやログに出さない。
     throw new FetchFeedError("network", "Discord API request failed");
+  } finally {
+    external.end();
   }
 }

@@ -17,6 +17,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { createApp } from "../../app";
+import { fetchTimeBudget } from "../../fetcher/fetch-time-budget";
 import { hostGate } from "../../fetcher/polite-fetch";
 import { runJob } from "../../jobs";
 import { createSameHostCheck } from "../../jobs/fetch-host";
@@ -165,6 +166,8 @@ async function runServer(env: NodeEnv): Promise<void> {
     fetchJobsMemoryMib: configValues.fetchJobsMemoryMib,
     pdfMaxMib: configValues.pdfMaxMib,
     sameHostCheck: createSameHostCheck(database.db, hostGate),
+    // 外への取得の時間の予算を使い切ったもとの仕事を後回しにする（docs/decisions/fetch.md の 4）
+    fetchTimeBudget,
     onChange: () => status.updates.notify(),
   });
   // 重い読み取りは、別のスレッドで同じファイルを開いて流す（決定の 5）

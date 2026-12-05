@@ -15,8 +15,8 @@ import { hostGate, politeFetchPage, robots } from "./polite-fetch";
 /** 1 つのファイルの、取る量（gzip のまま）と伸ばしたあとの大きさの上限（決定の 4） */
 export const SITEMAP_FILE_BYTES = FIXED_VALUES.sitemapFileBytes.value;
 
-/** 1 つのファイルを取りにいく時間の上限（決定の 4。記事のページと同じ） */
-export const SITEMAP_FILE_MS = FIXED_VALUES.pageFetchSeconds.value * 1000;
+/** 1 つのファイルを取りにいく時間の上限（「サイトマップ」の期限。docs/decisions/fetch.md の 2） */
+export const SITEMAP_FILE_MS = FIXED_VALUES.sitemapFileSeconds.value * 1000;
 
 const ACCEPT = "application/xml,text/xml;q=0.9,*/*;q=0.1";
 
@@ -161,6 +161,7 @@ export async function sitemapFileUnchanged(
   const site = comparableHost(`https://${input.listHost}`);
   try {
     const page = await politeFetchPage(platform, file.url, input.ticket, {
+      kind: "sitemap",
       accept: ACCEPT,
       anyMediaType: true,
       maxBytes: SITEMAP_FILE_BYTES,
@@ -234,6 +235,7 @@ async function fetchSitemapBytes(
   try {
     // 条件なしで要求する。304 は、ほかの想定しない応答と同じく読めなかったものになる（決定の 8）
     const page = await politeFetchPage(platform, url, input.ticket, {
+      kind: "sitemap",
       accept: ACCEPT,
       anyMediaType: true,
       maxBytes: SITEMAP_FILE_BYTES,

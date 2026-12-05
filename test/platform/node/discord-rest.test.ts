@@ -1,5 +1,6 @@
 import { expect, it, onTestFinished, vi } from "vitest";
 import { getDiscordMessages } from "../../../src/discord/client";
+import { FetchTimeBudget, withFetchSource } from "../../../src/fetcher/fetch-time-budget";
 import { createNodePlatform } from "../../../src/platform/node";
 import { createDiscordBotFetch } from "../../../src/platform/node/discord-rest";
 import { createSqliteJobQueue } from "../../../src/platform/node/job-queue";
@@ -311,4 +312,40 @@ it("4KB を超える本文の 403 でも、数えるために要求を止めな�
       failures: { "403": 2 },
     }),
   );
+});
+
+it("Bot の取得は、順番を待ち終えてからの長さだけを、その購読の時間の予算に数える（送らずに抜けるときも、順番待ちは数えない）", async () => {
+  let clock = 0;
+  const budget = new FetchTimeBudget({ now: () => clock });
+  const first = Promise.withResolvers<Response>();
+  const upstream = fakeFetch((url) => {
+    if (url.pathname.includes("/channels/301/")) return first.promise;
+    // 2 本目は、すぐに route の制限を返す。3 本目は送らずに抜ける
+    return Response.json([], {
+      headers: { "x-ratelimit-remaining": "0", "x-ratelimit-reset-after": "60" },
+    });
+  });
+  const config = {
+    clientId: "client",
+    clientSecret: "secret",
+    botToken: TOKEN,
+    redirectUri: "https://sendo.example/discord/callback",
+    botFetch: createDiscordBotFetch(upstream.fetch, TOKEN, () => clock),
+  };
+  const fetchOf = (source: string) =>
+    withFetchSource({ fetch: upstream.fetch }, source, budget).fetch;
+  // 1 本目（購読 a）が応答を 5 秒待たせる間、2 本目（購読 b）と 3 本目（購読 c）は順番を待つ。順番待ちの 5 秒は、
+  // b と c に数えない
+  const a = getDiscordMessages(fetchOf("a"), config, "301", "0");
+  await vi.waitFor(() => expect(upstream.calls).toHaveLength(1));
+  const b = getDiscordMessages(fetchOf("b"), config, "302", "0");
+  const c = getDiscordMessages(fetchOf("c"), config, "302", "0").catch((e: unknown) => e);
+  clock += 5000;
+  first.resolve(Response.json([]));
+  await a;
+  await b;
+  expect(await c).toMatchObject({ code: "rate_limited" });
+  expect(budget.total("a", clock)).toBe(5000);
+  expect(budget.total("b", clock)).toBe(0);
+  expect(budget.total("c", clock)).toBe(0);
 });

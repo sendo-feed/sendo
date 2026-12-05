@@ -49,20 +49,19 @@ export const FETCH_JOB_BYTES = {
    */
   feed: Math.max(
     FEED_MAX_BYTES,
-    FIXED_VALUES.imageFetchBytes.value,
+    FIXED_VALUES.iconFetchBytes.value,
     ICON_PAGE_MAX_BYTES,
     FIXED_VALUES.pageFetchBytes.value,
     FIXED_VALUES.oembedFetchBytes.value,
   ),
   /** 記事の一覧のページの方式：一覧のページ（「記事のページ」3MiB）と「アイコン」10MiB の大きいほう */
-  page: Math.max(FIXED_VALUES.pageFetchBytes.value, FIXED_VALUES.imageFetchBytes.value),
+  page: Math.max(FIXED_VALUES.pageFetchBytes.value, FIXED_VALUES.iconFetchBytes.value),
   /** サイトマップの方式：1 つのファイルの取る量 10MiB と伸ばしたあと 10MiB を同時に持つ */
   sitemap: FIXED_VALUES.sitemapFileBytes.value * 2,
   /**
-   * Discord の購読の取得：「Discord の REST」2MiB と、アイコンを探すときの「アイコン」10MiB の大きいほう。REST の
-   * 応答の大きさの上限は外への取得の共通の予算（#689）で入れるので、ここでは大きいほうのアイコンだけを数える
+   * Discord の購読の取得：「Discord の REST」2MiB と、アイコンを探すときの「アイコン」10MiB の大きいほう
    */
-  discord: FIXED_VALUES.imageFetchBytes.value,
+  discord: Math.max(FIXED_VALUES.discordRestBytes.value, FIXED_VALUES.iconFetchBytes.value),
   /**
    * ページから抜く仕事と、記事の一覧のページから作るフィードの記事のページの仕事：「記事のページ」3MiB ＋ 記事 1 件の
    * 本文の画像と画像のページの合計 25MiB（docs/decisions/content.md の 20）。応答が PDF なら代わりに PDF_MAX_MIB を
@@ -89,6 +88,15 @@ export function fetchJobBytes(
     case "fetch-page-articles":
       return Math.max(FETCH_JOB_BYTES.content, pdfMaxMib * MIB);
   }
+}
+
+/** 区分の外の仕事が確保する量のうち、いちばん小さいもの */
+export function smallestFetchJobBytes(category: FetchJobCategory, pdfMaxMib: number): number {
+  const types = FETCH_JOB_TYPES.filter((type) => FETCH_JOB_CATEGORIES[type] === category);
+  const methods: (FeedFetchMethod | null)[] = ["feed", "page", "sitemap"];
+  return Math.min(
+    ...types.flatMap((type) => methods.map((method) => fetchJobBytes(type, method, pdfMaxMib))),
+  );
 }
 
 export const FETCH_JOB_CONCURRENCY = FIXED_VALUES.fetchJobConcurrencyCount.value;

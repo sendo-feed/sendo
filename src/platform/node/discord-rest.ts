@@ -1,5 +1,7 @@
 import { isDiscordAccessDeniedCode, readDiscordErrorCode } from "../../discord/access-denied";
+import type { BotRequestInit } from "../../discord/bot-request";
 import { FetchFeedError, parseRetryAfter } from "../../fetcher/fetch-feed";
+import { FETCH_KINDS } from "../../fetcher/fetch-kinds";
 import { readLimited } from "../../lib/read-limited";
 import {
   type ExternalCallCounter,
@@ -10,7 +12,8 @@ import {
 const API = "https://discord.com";
 const VERSION = "/api/v10/";
 const MAX_RATE_LIMIT_BODY = 4096;
-const REQUEST_TIMEOUT_MS = 10_000;
+/** 順番を待ったあとに当てる期限。「Discord の REST」の期限（docs/decisions/fetch.md の 2） */
+const REQUEST_TIMEOUT_MS = FETCH_KINDS["discord-rest"].timeoutMs;
 
 function secondsAsMilliseconds(value: string | number | null): number | undefined {
   if (value === null || (typeof value === "string" && !/^\d+(?:\.\d+)?$/.test(value))) {
@@ -94,7 +97,10 @@ export function createDiscordBotFetch(
   let tail = Promise.resolve();
 
   async function send(input: URL, init: RequestInit | undefined): Promise<Response> {
-    init?.signal?.throwIfAborted();
+    // 順番を待ち終えた。ここから先（送らずに抜けるときも）を時間の予算に数え、順番待ちは数えない
+    const { onSend, ...requestInit } = (init ?? {}) as BotRequestInit;
+    onSend?.();
+    requestInit.signal?.throwIfAborted();
     const { route, resource } = describeRoute(input.pathname);
     const routeKey = JSON.stringify([route, resource]);
     const bucket = bucketByRoute.get(route);
@@ -112,10 +118,10 @@ export function createDiscordBotFetch(
 
     // 順番待ちを通信の期限に含めない。中断済みの仕事は送らない。
     const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
-    const signal = init?.signal ? AbortSignal.any([init.signal, timeout]) : timeout;
+    const signal = requestInit.signal ? AbortSignal.any([requestInit.signal, timeout]) : timeout;
     let response: Response;
     try {
-      response = await fetch(input, { ...init, signal });
+      response = await fetch(input, { ...requestInit, signal });
     } catch (error) {
       recordSafely(externalCalls, "discord-api", { failed: true, kind: NO_RESPONSE });
       throw error;

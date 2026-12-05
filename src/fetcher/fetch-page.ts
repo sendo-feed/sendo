@@ -1,6 +1,6 @@
 import { readLimited, TooLargeError } from "../lib/read-limited";
-import { FIXED_VALUES } from "../platform/config-values";
 import { parseRetryAfter, USER_AGENT } from "./fetch-feed";
+import { ExternalFetch } from "./fetch-kinds";
 import type { RobotsDenial } from "./robots";
 import { toFetchableUrl, UrlNotAllowedError } from "./url-guard";
 
@@ -16,6 +16,12 @@ import { toFetchableUrl, UrlNotAllowedError } from "./url-guard";
 export type FetchPageOptions = {
   /** 取得に使う fetch。テストや移植先で差し替えられるように受け取る */
   fetch: typeof fetch;
+  /**
+   * 取得の種類（docs/decisions/fetch.md の 2）。省くと「記事のページ」。サイトマップのファイルは「サイトマップ」、
+   * YouTube と Speaker Deck の oEmbed は「oEmbed」。timeoutMs と maxBytes は、種類の期限と大きさより短く・小さくだけ
+   * できる
+   */
+  kind?: "page" | "sitemap" | "oembed";
   timeoutMs?: number;
   maxBytes?: number;
   maxRedirects?: number;
@@ -54,7 +60,8 @@ export type FetchPageOptions = {
   signal?: AbortSignal;
   /**
    * PDF の応答も受ける（記事の URL が PDF のとき。docs/decisions/content.md の 27）。Content-Type が PDF を表す型なら、
-   * 大きさと時間の上限を、ここの値に替える（時間は、取りにいき始めたときから数える）。省くと、PDF は HTML でない応答と
+   * 種類を「PDF」に替え、大きさと時間の上限を、ここの値（種類の上限より大きくはできない）に替える（時間は、取りにいき
+   * 始めたときから数える。docs/decisions/fetch.md の 2）。省くと、PDF は HTML でない応答と
    * 同じく受けない。detectOnly なら、PDF と分かったところで本文を読まずにやめ、bytes を空で返す（開いたときの抜き取り。
    * docs/decisions/content.md の 14）
    */
@@ -123,12 +130,8 @@ export class FetchPageError extends Error {
   }
 }
 
-/** 大きさと時間の上限（決定の 12） */
-const DEFAULTS = {
-  timeoutMs: FIXED_VALUES.pageFetchSeconds.value * 1000,
-  maxBytes: FIXED_VALUES.pageFetchBytes.value,
-  maxRedirects: 5,
-};
+/** たどるリダイレクトの数の上限（決定の 12） */
+const MAX_REDIRECTS = 5;
 
 const HTML_TYPES = new Set(["text/html", "application/xhtml+xml"]);
 
@@ -139,7 +142,7 @@ const PDF_TYPES = new Set(["application/pdf", "application/x-pdf"]);
  * 記事のページを取得する。
  *
  * - リダイレクトは自分でたどり、行き先ごとに SSRF の確認をかける
- * - 時間と大きさに上限を設ける
+ * - 時間と大きさの上限は、種類（options.kind）ごとに共通の取得の仕組みが当てる（docs/decisions/fetch.md の 2）
  * - HTML でない応答（Content-Type が text/html ／ application/xhtml+xml でない）は受けない。options.pdf を渡したときは、
  *   PDF を表す型の応答も受け、大きさと時間の上限を PDF のものに替える
  * - 読者のこと（クッキーや言語など）は渡さない。送るのは、決めたヘッダーだけ
@@ -147,7 +150,7 @@ const PDF_TYPES = new Set(["application/pdf", "application/x-pdf"]);
  *   robots.txt の取得は、時間の上限に数えない（robots.txt の取得には、別に上限がある）
  */
 export async function fetchPage(url: string, options: FetchPageOptions): Promise<FetchedPage> {
-  const { timeoutMs, maxBytes, maxRedirects } = { ...DEFAULTS, ...options };
+  const maxRedirects = options.maxRedirects ?? MAX_REDIRECTS;
   const headers = new Headers({
     accept:
       options.accept ??
@@ -163,17 +166,19 @@ export async function fetchPage(url: string, options: FetchPageOptions): Promise
 
   let current = guard(url, options.allowUrl);
   await checkRobots(current, options, 0);
-  // 時間の上限は、PDF の応答と分かったら PDF の上限に替える。どちらも取りにいき始めたときから数える
+  // 取りにいき始める。時間の上限は、PDF の応答と分かったら PDF の上限に替える。どちらも取りにいき始めたときから数える
   const pdfLimits = options.pdf && "maxBytes" in options.pdf ? options.pdf : undefined;
-  const deadline = new Deadline(timeoutMs, pdfLimits?.timeoutMs);
-  const signal =
-    options.signal === undefined
-      ? deadline.signal
-      : AbortSignal.any([deadline.signal, options.signal]);
+  const external = new ExternalFetch(options.kind ?? "page", options.fetch, {
+    timeoutMs: options.timeoutMs,
+    maxBytes: options.maxBytes,
+    signal: options.signal,
+  });
+  const { signal } = external;
   try {
     for (let redirects = 0; ; redirects++) {
-      if (redirects > 0) await checkRobots(current, options, redirects);
-      const res = await options.fetch(current, { headers, redirect: "manual", signal });
+      // リダイレクトの行き先の robots.txt の取得は、その取得が自分で時間の予算に数える
+      if (redirects > 0) await external.excluding(() => checkRobots(current, options, redirects));
+      const res = await external.fetch(current, { headers, redirect: "manual" });
 
       if ([301, 302, 303, 307, 308].includes(res.status)) {
         await res.body?.cancel();
@@ -208,11 +213,14 @@ export async function fetchPage(url: string, options: FetchPageOptions): Promise
           await res.body?.cancel().catch(() => {});
           throw new FetchPageError("pdf_limit", "no pdf fetches left for the feed");
         }
-        deadline.extend();
+        external.switchKind("pdf", {
+          maxBytes: pdfLimits.maxBytes,
+          timeoutMs: pdfLimits.timeoutMs,
+        });
         const bytes = await readLimited(
           res.body,
           res.headers.get("content-length"),
-          pdfLimits.maxBytes,
+          external.maxBytes,
         );
         return { url: current.href, contentType, bytes, pdf: true };
       }
@@ -231,7 +239,11 @@ export async function fetchPage(url: string, options: FetchPageOptions): Promise
           lastModified: res.headers.get("last-modified"),
         };
       }
-      const bytes = await readLimited(res.body, res.headers.get("content-length"), maxBytes);
+      const bytes = await readLimited(
+        res.body,
+        res.headers.get("content-length"),
+        external.maxBytes,
+      );
       return {
         url: current.href,
         contentType,
@@ -246,9 +258,11 @@ export async function fetchPage(url: string, options: FetchPageOptions): Promise
     if (error instanceof BeforeReadError) throw error.cause;
     if (error instanceof TooLargeError) throw new FetchPageError("too_large", error.message);
     if (signal.aborted) {
-      throw new FetchPageError("timeout", `timed out after ${deadline.currentMs}ms`);
+      throw new FetchPageError("timeout", `timed out after ${external.timeoutMs}ms`);
     }
     throw new FetchPageError("network", error instanceof Error ? error.message : String(error));
+  } finally {
+    external.end();
   }
 }
 
@@ -264,48 +278,6 @@ async function beforeRead(run: () => Promise<boolean>, res: Response): Promise<b
   } catch (error) {
     await res.body?.cancel().catch(() => {});
     throw new BeforeReadError("beforeRead failed", { cause: error });
-  }
-}
-
-/**
- * 取得の時間の上限。最初は ms で打ち切り、extend を呼ぶと、取りにいき始めたときから extendedMs で打ち切るように替える
- * （PDF の応答。docs/decisions/content.md の 27）
- */
-class Deadline {
-  readonly #controller = new AbortController();
-  #extended = false;
-  #second: AbortSignal | undefined;
-
-  constructor(
-    readonly ms: number,
-    readonly extendedMs: number | undefined,
-  ) {
-    const first = AbortSignal.timeout(ms);
-    first.addEventListener("abort", () => {
-      if (!this.#extended) this.#controller.abort(first.reason);
-    });
-    if (extendedMs !== undefined) {
-      const second = AbortSignal.timeout(extendedMs);
-      second.addEventListener("abort", () => {
-        if (this.#extended) this.#controller.abort(second.reason);
-      });
-      this.#second = second;
-    }
-  }
-
-  get signal(): AbortSignal {
-    return this.#controller.signal;
-  }
-
-  get currentMs(): number {
-    return this.#extended && this.extendedMs !== undefined ? this.extendedMs : this.ms;
-  }
-
-  /** 上限を extendedMs に替える。すでに打ち切っていれば、何もしない */
-  extend(): void {
-    if (this.#second === undefined || this.#controller.signal.aborted) return;
-    this.#extended = true;
-    if (this.#second.aborted) this.#controller.abort(this.#second.reason);
   }
 }
 

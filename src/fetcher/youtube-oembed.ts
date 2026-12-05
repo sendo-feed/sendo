@@ -69,6 +69,7 @@ export async function fetchYoutubeOembed(
       youtubeOembedUrl(videoId),
       ticket,
       {
+        kind: "oembed",
         accept: "application/json",
         anyMediaType: true,
         maxBytes: budget ? Math.min(OEMBED_BYTES, budget.remainingBytes()) : OEMBED_BYTES,

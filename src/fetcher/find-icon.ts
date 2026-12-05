@@ -15,9 +15,7 @@ import { MAX_IMAGE_URL_LENGTH } from "./thumbnail";
 const MAX_SCAN_LENGTH = 512 * 1024;
 const MAX_TAG_LENGTH = 4096;
 /** サイトのページの大きさの上限（docs/decisions/fetch.md の 2 の「アイコンのページ」） */
-export const ICON_PAGE_MAX_BYTES = 2 * 1024 * 1024;
-/** 1 つの取得にかける時間の上限。取得のジョブのついでに探すので、短くする */
-const TIMEOUT_MS = 5_000;
+export const ICON_PAGE_MAX_BYTES = FIXED_VALUES.iconPageFetchBytes.value;
 /** 確かめる候補の数の上限 */
 const MAX_CANDIDATES = 5;
 
@@ -73,7 +71,8 @@ export async function findFeedIcon(input: {
 /** 実際に取得して、中継で通す形式の画像か（docs/decisions/images.md の 5）を確かめる */
 async function isImage(url: string, fetcher: typeof fetch): Promise<boolean> {
   try {
-    const image = await fetchImage(url, { fetch: fetcher, timeoutMs: TIMEOUT_MS });
+    // 期限と大きさは「アイコン」（docs/decisions/fetch.md の 2）。取得のジョブのついでに探すので、短い
+    const image = await fetchImage(url, { fetch: fetcher, kind: "icon" });
     await image.body.cancel();
     return true;
   } catch (error) {
@@ -85,11 +84,8 @@ async function isImage(url: string, fetcher: typeof fetch): Promise<boolean> {
 /** サイトのページを取得して、アイコンの候補を返す。取得できなければ空 */
 async function findPageIcons(siteUrl: string, fetcher: typeof fetch): Promise<string[]> {
   try {
-    const page = await fetchFeed(siteUrl, {
-      fetch: fetcher,
-      timeoutMs: TIMEOUT_MS,
-      maxBytes: ICON_PAGE_MAX_BYTES,
-    });
+    // 期限と大きさは「アイコンのページ」（docs/decisions/fetch.md の 2）
+    const page = await fetchFeed(siteUrl, { fetch: fetcher, kind: "icon-page" });
     return page.status === "ok" ? findIconLinks(page.body, page.url) : [];
   } catch (error) {
     if (error instanceof FetchFeedError) return [];

@@ -1,6 +1,7 @@
 import { readLimited, TooLargeError } from "../lib/read-limited";
 import { FIXED_VALUES } from "../platform/config-values";
 import { USER_AGENT } from "./fetch-feed";
+import { ExternalFetch } from "./fetch-kinds";
 import type { FetchedPage } from "./fetch-page";
 import { toFetchableUrl, UrlNotAllowedError } from "./url-guard";
 
@@ -12,6 +13,12 @@ import { toFetchableUrl, UrlNotAllowedError } from "./url-guard";
 export type FetchImageOptions = {
   /** 取得に使う fetch。テストや移植先で差し替えられるように受け取る */
   fetch: typeof fetch;
+  /**
+   * 取得の種類（docs/decisions/fetch.md の 2）。fetchImage は、省くと「画像」（中継）で、フィードのアイコンの候補は
+   * 「アイコン」。fetchImageOrPage は「本文の画像」で、画像のページと分かったら「本文の画像」の画像のページの大きさに
+   * 替える。timeoutMs と maxBytes は、種類の期限と大きさより短く・小さくだけできる
+   */
+  kind?: "image" | "icon";
   timeoutMs?: number;
   maxBytes?: number;
   maxRedirects?: number;
@@ -50,11 +57,7 @@ export class FetchImageError extends Error {
   }
 }
 
-const DEFAULTS = {
-  timeoutMs: FIXED_VALUES.imageFetchSeconds.value * 1000,
-  maxBytes: FIXED_VALUES.imageFetchBytes.value,
-  maxRedirects: FIXED_VALUES.imageFetchRedirectsCount.value,
-};
+const MAX_REDIRECTS = FIXED_VALUES.imageFetchRedirectsCount.value;
 
 /** 形式を見分けるのに読む、先頭のバイトの数 */
 const SNIFF_BYTES = 16;
@@ -101,7 +104,8 @@ export function sniffImageType(head: Uint8Array): ImageContentType | null {
  * - リクエストはここで新しく組み立てる。読者のブラウザから来たヘッダー（クッキー、Referer、
  *   IP の載るヘッダーなど）は受け取らないので、配信元に渡らない
  * - 形式は、先頭のバイトで確かめる。通す形式でなければ FetchImageError
- * - 時間（本体を読み終えるまで）と大きさに上限を置く
+ * - 時間（本体を読み終えるまで）と大きさの上限は、種類ごとに共通の取得の仕組みが当てる（docs/decisions/fetch.md の 2）。
+ *   本体は流して返すので、取得を終えるのは、本体を読み終えるか、取り消すか、切れたとき
  */
 export async function fetchImage(url: string, options: FetchImageOptions): Promise<FetchedImage> {
   const resource = await fetchResource(url, options, false);
@@ -122,23 +126,35 @@ async function fetchResource(
   options: FetchImageOptions,
   allowHtml: boolean,
 ): Promise<FetchedImage | FetchedPage> {
-  const { timeoutMs, maxBytes, maxRedirects } = { ...DEFAULTS, ...options };
-  const timeout = AbortSignal.timeout(timeoutMs);
-  const signal = options.signal ? AbortSignal.any([timeout, options.signal]) : timeout;
+  const maxRedirects = options.maxRedirects ?? MAX_REDIRECTS;
   const headers = {
     accept: allowHtml ? "image/*,text/html;q=0.9,application/xhtml+xml;q=0.9" : "image/*",
     "user-agent": USER_AGENT,
   };
 
   let current = guard(url);
+  const external = new ExternalFetch(
+    allowHtml ? "page-image" : (options.kind ?? "image"),
+    options.fetch,
+    {
+      timeoutMs: options.timeoutMs,
+      maxBytes: options.maxBytes,
+      signal: options.signal,
+    },
+  );
+  const { signal } = external;
+  // 本体を流して返したら、終えるのは本体を読み終えたとき（limitedStream）
+  let streaming = false;
   try {
     for (let redirects = 0; ; redirects++) {
       signal.throwIfAborted();
-      if (options.isAllowed && !(await options.isAllowed(current))) {
+      // robots.txt の取得は、その取得が自分で時間の予算に数える
+      const isAllowed = options.isAllowed;
+      if (isAllowed && !(await external.excluding(() => isAllowed(current)))) {
         throw new FetchImageError("robots_disallowed", "disallowed by robots.txt");
       }
       signal.throwIfAborted();
-      const res = await options.fetch(current, { headers, redirect: "manual", signal });
+      const res = await external.fetch(current, { headers, redirect: "manual" });
 
       if ([301, 302, 303, 307, 308].includes(res.status)) {
         await res.body?.cancel();
@@ -162,13 +178,16 @@ async function fetchResource(
           declaredType?.split(";")[0]?.trim().toLowerCase() ?? "",
         )
       ) {
+        // 画像のページと分かったら、画像のページの大きさを当てる（docs/decisions/fetch.md の 2）
+        external.switchKind("page-image-page", { maxBytes: options.maxBytes });
         const bytes = await readLimited(
           res.body,
           res.headers.get("content-length"),
-          Math.min(maxBytes, FIXED_VALUES.pageLinkHtmlBytes.value),
+          external.maxBytes,
         );
         return { url: current.href, contentType: declaredType, bytes };
       }
+      const { maxBytes } = external;
       const declared = parseLength(res.headers.get("content-length"));
       if (declared !== null && declared > maxBytes) {
         await res.body?.cancel();
@@ -183,9 +202,10 @@ async function fetchResource(
         await reader.cancel();
         throw new FetchImageError("not_an_image", "not a supported image format");
       }
+      streaming = true;
       return {
         contentType,
-        body: limitedStream(head, reader, maxBytes),
+        body: limitedStream(head, reader, maxBytes, external),
         // 圧縮して送られた本体は fetch が展開するので、Content-Length は展開後の大きさと合わない
         contentLength: res.headers.has("content-encoding") ? null : declared,
       };
@@ -193,8 +213,12 @@ async function fetchResource(
   } catch (error) {
     if (error instanceof FetchImageError) throw error;
     if (error instanceof TooLargeError) throw new FetchImageError("too_large", error.message);
-    if (signal.aborted) throw new FetchImageError("timeout", `timed out after ${timeoutMs}ms`);
+    if (signal.aborted) {
+      throw new FetchImageError("timeout", `timed out after ${external.timeoutMs}ms`);
+    }
     throw new FetchImageError("network", error instanceof Error ? error.message : String(error));
+  } finally {
+    if (!streaming) external.end();
   }
 }
 
@@ -239,11 +263,15 @@ async function readHead(
   return head;
 }
 
-/** 先に読んだ分に続けて、残りをそのまま流す。読んだ量が上限を超えたら、エラーにして止める */
+/**
+ * 先に読んだ分に続けて、残りをそのまま流す。読んだ量が上限を超えたら、エラーにして止める。読み終えるか、取り消すか、
+ * 切れたら、取得を終える（external.end）
+ */
 function limitedStream(
   head: Uint8Array,
   reader: ReadableStreamDefaultReader<Uint8Array>,
   maxBytes: number,
+  external: ExternalFetch,
 ): ReadableStream<Uint8Array> {
   let total = head.byteLength;
   let sentHead = false;
@@ -256,20 +284,34 @@ function limitedStream(
           return;
         }
       }
-      const { done, value } = await reader.read();
-      if (done) {
+      let chunk: Awaited<ReturnType<typeof reader.read>>;
+      try {
+        chunk = await reader.read();
+      } catch (error) {
+        external.end();
+        controller.error(
+          external.timedOut
+            ? new FetchImageError("timeout", `timed out after ${external.timeoutMs}ms`)
+            : error,
+        );
+        return;
+      }
+      if (chunk.done) {
+        external.end();
         controller.close();
         return;
       }
-      total += value.byteLength;
+      total += chunk.value.byteLength;
       if (total > maxBytes) {
+        external.end();
         await reader.cancel();
         controller.error(new FetchImageError("too_large", `body exceeds ${maxBytes} bytes`));
         return;
       }
-      controller.enqueue(value);
+      controller.enqueue(chunk.value);
     },
     async cancel(reason) {
+      external.end();
       await reader.cancel(reason);
     },
   });
