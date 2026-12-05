@@ -97,7 +97,10 @@ export function createDiscordBotFetch(
   let tail = Promise.resolve();
 
   async function send(input: URL, init: RequestInit | undefined): Promise<Response> {
-    init?.signal?.throwIfAborted();
+    // 順番を待ち終えた。ここから先（送らずに抜けるときも）を時間の予算に数え、順番待ちは数えない
+    const { onSend, ...requestInit } = (init ?? {}) as BotRequestInit;
+    onSend?.();
+    requestInit.signal?.throwIfAborted();
     const { route, resource } = describeRoute(input.pathname);
     const routeKey = JSON.stringify([route, resource]);
     const bucket = bucketByRoute.get(route);
@@ -113,9 +116,7 @@ export function createDiscordBotFetch(
     );
     if (until > at) throw rateLimited("Discord REST rate limit has not reset", until - at);
 
-    // 順番待ちを通信の期限にも、時間の予算にも含めない。中断済みの仕事は送らない。
-    const { onSend, ...requestInit } = (init ?? {}) as BotRequestInit;
-    onSend?.();
+    // 順番待ちを通信の期限に含めない。中断済みの仕事は送らない。
     const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
     const signal = requestInit.signal ? AbortSignal.any([requestInit.signal, timeout]) : timeout;
     let response: Response;
