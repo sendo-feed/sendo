@@ -82,7 +82,11 @@ function rateLimited(message: string, wait?: number): FetchFeedError {
   return new FetchFeedError("rate_limited", message, 429, wait);
 }
 
-/** Bot の読み取りを順に出し、直前の応答で分かった Discord の制限を次の送信に反映する。 */
+/**
+ * Bot の読み取りを順に出し、直前の応答で分かった Discord の制限を次の送信に反映する。順番を待っている間に要求の中断の
+ * 合図（init.signal）が来たら、待ちの列から外して、すぐに中断の理由で失敗させる（中断した手続きの読み取りを、順番が
+ * 来るまで残さない。docs/decisions/long-responses.md の 3）
+ */
 export function createDiscordBotFetch(
   fetch: typeof globalThis.fetch,
   botToken: string,
@@ -94,7 +98,22 @@ export function createDiscordBotFetch(
   const bucketByRoute = new Map<string, string>();
   const deadlines = new Map<string, number>();
   let globalUntil = 0;
-  let tail = Promise.resolve();
+  /** 順番を待っている要求（先頭から送る）と、送っている要求があるか */
+  const waiting: { start: () => Promise<void> }[] = [];
+  let sending = false;
+
+  function next(): void {
+    if (sending) return;
+    const queued = waiting.shift();
+    if (queued === undefined) return;
+    sending = true;
+    void Promise.resolve()
+      .then(queued.start)
+      .finally(() => {
+        sending = false;
+        next();
+      });
+  }
 
   async function send(input: URL, init: RequestInit | undefined): Promise<Response> {
     // 順番を待ち終えた。ここから先（送らずに抜けるときも）を時間の予算に数え、順番待ちは数えない
@@ -171,12 +190,32 @@ export function createDiscordBotFetch(
     }
     const url = new URL(input);
     if (url.origin !== API || !url.pathname.startsWith(VERSION)) return fetch(input, init);
-    const task = tail.then(() => send(url, init));
-    tail = task.then(
-      () => undefined,
-      () => undefined,
-    );
-    return task;
+    const signal = init?.signal ?? undefined;
+    return new Promise<Response>((resolve, reject) => {
+      if (signal?.aborted) {
+        reject(signal.reason);
+        return;
+      }
+      const onAbort = () => {
+        const index = waiting.indexOf(queued);
+        if (index < 0) return;
+        waiting.splice(index, 1);
+        reject(signal?.reason);
+      };
+      const queued = {
+        start: async () => {
+          signal?.removeEventListener("abort", onAbort);
+          try {
+            resolve(await send(url, init));
+          } catch (error) {
+            reject(error);
+          }
+        },
+      };
+      signal?.addEventListener("abort", onAbort, { once: true });
+      waiting.push(queued);
+      next();
+    });
   };
 }
 

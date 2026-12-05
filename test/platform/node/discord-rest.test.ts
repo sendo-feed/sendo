@@ -349,3 +349,33 @@ it("Bot の取得は、順番を待ち終えてからの長さだけを、その
   expect(budget.total("b", clock)).toBe(0);
   expect(budget.total("c", clock)).toBe(0);
 });
+
+it("順番を待つ間に中断された要求は、順番を待たずにすぐ失敗し、送らない。後ろの要求は順に送る", async () => {
+  const first = Promise.withResolvers<Response>();
+  const upstream = fakeFetch((url) =>
+    url.pathname === "/api/v10/channels/301" ? first.promise : Response.json({}),
+  );
+  const fetch = createDiscordBotFetch(upstream.fetch, TOKEN);
+  const holding = fetch(`${API}/channels/301`, bot);
+  await vi.waitFor(() => expect(upstream.calls).toHaveLength(1));
+
+  const controller = new AbortController();
+  const cut = fetch(`${API}/channels/399`, { ...bot, signal: controller.signal });
+  const after = fetch(`${API}/channels/302`, bot);
+  controller.abort(new Error("cancelled"));
+  // 前の要求がまだ終わっていなくても、すぐに失敗する
+  await expect(cut).rejects.toThrow("cancelled");
+  expect(upstream.calls).toHaveLength(1);
+
+  first.resolve(Response.json({}));
+  expect((await holding).status).toBe(200);
+  expect((await after).status).toBe(200);
+  expect(upstream.calls.map((call) => new URL(call.url).pathname)).toEqual([
+    "/api/v10/channels/301",
+    "/api/v10/channels/302",
+  ]);
+  // 中断済みの合図で頼んだ要求も、送らずに失敗する
+  await expect(fetch(`${API}/channels/303`, { ...bot, signal: controller.signal })).rejects.toThrow(
+    "cancelled",
+  );
+});
