@@ -1,5 +1,5 @@
 // PreToolUse（Edit / Write）：生成物と、もう当たったマイグレーションを手で直させない。
-// マイグレーションと OpenAPI の定義は、CI が生成し直して食い違いを検査している（README の「コマンド」）
+// マイグレーション、OpenAPI の定義、当てたあとの DB のスキーマは、CI が生成し直して食い違いを検査している（README の「コマンド」）
 import { spawnSync } from "node:child_process";
 import { locate, readInput } from "./lib.mjs";
 
@@ -28,6 +28,11 @@ const rules = [
     test: (path) => path === "spec/openapi.json",
     reason:
       "spec/openapi.json は src/api/ から pnpm openapi:generate で書き出す生成物で、手で直さない（AGENTS.md）。API を直して pnpm openapi:generate を実行する",
+  },
+  {
+    test: (path) => path === "spec/db-schema.sql",
+    reason:
+      "spec/db-schema.sql はマイグレーションを当てたあとのスキーマを pnpm db:schema で書き出す生成物で、手で直さない（AGENTS.md）。マイグレーションを足して pnpm db:schema を実行する",
   },
 ];
 

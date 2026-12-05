@@ -219,6 +219,7 @@ Sendo が OAuth の認可サーバーになり、許可の画面は sendo-reader
 | `pnpm config:docs` | 設定できる数の値の一覧（`src/platform/config-values.ts`）から、`.env.example` とセルフホストの手引きの表を作り直す（一覧を変えたら、一緒にコミットする。CI で食い違いを検査している） |
 | `pnpm openapi:generate` | API の定義を `spec/openapi.json` に書き出す（API を変えたら、一緒にコミットする。sendo-reader はこのファイルから型を作る。CI で食い違いを検査している） |
 | `pnpm db:generate` | `src/db/schema.ts` からマイグレーションの SQL を作る（起動時に当たる。スキーマを変えたら、一緒にコミットする。作ったマイグレーションは手で直さない。CI で食い違いを検査している） |
+| `pnpm db:schema` | すべてのマイグレーションを空の DB に当て、表、索引、トリガー、ビューを `spec/db-schema.sql` に書き出す（マイグレーションを足したら、一緒にコミットする。今あるトリガーを PR の差分で見るためのもので、正本はマイグレーション。CI で食い違いを検査している） |
 | `pnpm token:create --email <メール>` | 手元の DB に、ユーザーとアクセストークンを作る（`--mcp` で MCP 用） |
 
 手元でイメージを作るときは `docker build -t sendo .` です。
@@ -252,6 +253,7 @@ sendo/
 ├── models/             # 埋め込みのモデルの版と SHA-256（pnpm model:prepare で、ここにモデルを用意する）
 ├── migrations/         # マイグレーション（pnpm db:generate で作る。起動時に当たる）
 ├── spec/openapi.json   # API の定義（pnpm openapi:generate で書き出す。sendo-reader が型を作る）
+├── spec/db-schema.sql  # マイグレーションを当てたあとのスキーマ（pnpm db:schema で書き出す）
 ├── test/               # テスト（Vitest）
 ├── scripts/            # 手元と CI で動かす道具（pnpm dev、設定の表の作り直し、モデルの用意など）
 ├── docs/
