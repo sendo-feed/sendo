@@ -70,7 +70,7 @@ flowchart LR
 | API 定義 | zod-openapi（コードから生成） | 生成した OpenAPI を reader が取り込む |
 | DB | SQLite のファイル（libsql）＋ Drizzle | Postgres は今は支えない |
 | 非同期処理 | SQLite のジョブの表 ＋ 同じプロセスのタイマー | 取得・全文抽出・LLM 処理を分ける |
-| 全文抽出 | rs-trafilatura ／ dom_smoothie（Rust） | napi-rs で読み込む（[decisions/content.md](decisions/content.md)） |
+| 全文抽出 | rs-trafilatura ／ dom_smoothie（Rust）。PDF は pdf-extract（Rust） | napi-rs で読み込む。PDF の文字は、短命の子のプロセスで抜く（[decisions/content.md](decisions/content.md) の 31） |
 | 検索 | FTS5 ／ sqlite-vec | 意味検索は Phase 3 |
 | エージェント連携 | リモート MCP ＋ CLI・Skill | MCP は仕様 2026-07-28 準拠で /mcp に直接載せる |
 | LLM | 翻訳は Claude API（[decisions/translation.md](decisions/translation.md)）。ほかは OpenAI 互換で差し替え | Claude・OpenAI・Ollama |
