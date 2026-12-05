@@ -37,6 +37,11 @@ export async function sitemapRoots(
     ticket: GateTicket;
     /** 同じホストの順番を待つのをやめる合図（締め切り）。中断されたら取りにいかず、timeout の失敗にする */
     queueSignal?: AbortSignal;
+    /**
+     * 取る側の中断の合図（購読の手続きの期限。docs/decisions/long-responses.md の 3）。robots.txt を取るときに渡し、
+     * 中断された結果を共有も保存もしない
+     */
+    signal?: AbortSignal | undefined;
   },
 ): Promise<string[]> {
   const list = new URL(listUrl);
@@ -49,8 +54,8 @@ export async function sitemapRoots(
       robots.sitemaps(list, {
         fetch: platform.fetch,
         now: platform.now(),
-        // 順番を待つのをやめる合図（プレビューの締め切りと購読の手続きの期限）で中断された結果は、共有も保存もしない
-        ...(input.queueSignal && { signal: input.queueSignal }),
+        // 取る側の中断の合図（購読の手続きの期限）で中断された結果は、共有も保存もしない
+        ...(input.signal && { signal: input.signal }),
       }),
     ));
   const sameHost = lines.filter((line) => comparableHost(line) === host);

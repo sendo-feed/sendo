@@ -103,6 +103,7 @@ export async function previewSitemap(
     roots = await sitemapRoots(platform, listUrl, {
       ticket: new GateTicket("interactive"),
       queueSignal: untilDeadline(left(), requestSignal),
+      signal: requestSignal,
     });
   } catch (error) {
     // 締め切りまでに同じホストの順番が来なかった。ないとはみなさない（時間切れは一時的な失敗）

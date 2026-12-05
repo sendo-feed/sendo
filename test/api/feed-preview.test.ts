@@ -491,7 +491,10 @@ describe("GET /api/v1/feeds/preview", () => {
     const cut = preview(platform, `${s.origin}/blog`, { signal: controller.signal });
     await vi.waitFor(() => expect(robotsCalls).toBe(1));
     controller.abort();
-    expect((await cut).status).toBe(422);
+    const res0 = await cut;
+    // 許されていないとはせず、取れなかったときと同じ失敗にする
+    expect(res0.status).toBe(422);
+    expect(await res0.json()).toMatchObject({ error: { code: "fetch_failed" } });
 
     hang = false;
     const res = await preview(platform, `${s.origin}/blog`);
