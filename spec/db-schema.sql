@@ -1404,7 +1404,9 @@ END;
 CREATE TRIGGER `page_article_queue_feed_storage_admission` BEFORE INSERT ON `page_article_queue`
 WHEN (SELECT u.bytes + ((256 + coalesce(length(cast(NEW.url as blob)), 0) + coalesce(length(cast(NEW.guid as blob)), 0) + coalesce(length(cast(NEW.title as blob)), 0)) + (CASE WHEN EXISTS (SELECT 1 FROM feeds WHERE id = NEW.feed_id AND sitemap_prefixes IS NOT NULL)
       AND NOT EXISTS (SELECT 1 FROM sitemap_seen WHERE feed_id = NEW.feed_id AND guid = NEW.guid)
-    THEN (128 + coalesce(length(cast(NEW.guid as blob)), 0)) ELSE 0 END)) > s.feed_limit_bytes FROM feed_storage_usage u, storage_usage s
+    THEN (128 + coalesce(length(cast(NEW.guid as blob)), 0)) ELSE 0 END) + (SELECT coalesce(sum(max(p.article_bytes - 512 * (SELECT count(*) FROM subscriptions
+      WHERE feed_id = NEW.feed_id AND deleted_at IS NULL), 0)), 0)
+      FROM content_sizes p WHERE p.feed_id = NEW.feed_id AND p.article_bytes > 0)) > s.feed_limit_bytes FROM feed_storage_usage u, storage_usage s
     WHERE u.feed_id = NEW.feed_id AND s.id = 1)
 BEGIN
   SELECT RAISE(IGNORE);
@@ -1447,7 +1449,9 @@ END;
 CREATE TRIGGER `page_contents_feed_storage_admission` BEFORE INSERT ON `page_contents`
 WHEN NOT EXISTS (SELECT 1 FROM page_contents WHERE article_id = NEW.article_id)
   AND NOT EXISTS (SELECT 1 FROM user_articles WHERE article_id = NEW.article_id AND starred_at IS NOT NULL)
-  AND (SELECT u.bytes + ((256 + coalesce(length(cast(NEW.html as blob)), 0))) > s.feed_limit_bytes FROM feed_storage_usage u, storage_usage s
+  AND (SELECT u.bytes + ((256 + coalesce(length(cast(NEW.html as blob)), 0)) + (SELECT coalesce(sum(max(p.article_bytes - 512 * (SELECT count(*) FROM subscriptions
+      WHERE feed_id = (SELECT feed_id FROM articles WHERE id = NEW.article_id) AND deleted_at IS NULL), 0)), 0)
+      FROM content_sizes p WHERE p.feed_id = (SELECT feed_id FROM articles WHERE id = NEW.article_id) AND p.article_bytes > 0)) > s.feed_limit_bytes FROM feed_storage_usage u, storage_usage s
     WHERE u.feed_id = (SELECT feed_id FROM articles WHERE id = NEW.article_id) AND s.id = 1)
 BEGIN
   SELECT RAISE(IGNORE);
@@ -1473,7 +1477,9 @@ END;
 
 CREATE TRIGGER `page_contents_feed_storage_update_admission` BEFORE UPDATE ON `page_contents`
 WHEN (256 + coalesce(length(cast(NEW.html as blob)), 0)) > (256 + coalesce(length(cast(OLD.html as blob)), 0)) AND NOT EXISTS (SELECT 1 FROM user_articles WHERE article_id = NEW.article_id AND starred_at IS NOT NULL)
-  AND (SELECT u.bytes + ((256 + coalesce(length(cast(NEW.html as blob)), 0)) - (256 + coalesce(length(cast(OLD.html as blob)), 0))) > s.feed_limit_bytes FROM feed_storage_usage u, storage_usage s
+  AND (SELECT u.bytes + ((256 + coalesce(length(cast(NEW.html as blob)), 0)) - (256 + coalesce(length(cast(OLD.html as blob)), 0)) + (SELECT coalesce(sum(max(p.article_bytes - 512 * (SELECT count(*) FROM subscriptions
+      WHERE feed_id = (SELECT feed_id FROM articles WHERE id = NEW.article_id) AND deleted_at IS NULL), 0)), 0)
+      FROM content_sizes p WHERE p.feed_id = (SELECT feed_id FROM articles WHERE id = NEW.article_id) AND p.article_bytes > 0)) > s.feed_limit_bytes FROM feed_storage_usage u, storage_usage s
     WHERE u.feed_id = (SELECT feed_id FROM articles WHERE id = NEW.article_id) AND s.id = 1)
 BEGIN
   SELECT RAISE(IGNORE);
@@ -1516,7 +1522,9 @@ CREATE TRIGGER `saved_pages_seq_floor` AFTER DELETE ON `saved_pages` BEGIN
 END;
 
 CREATE TRIGGER `sitemap_seen_feed_storage_admission` BEFORE INSERT ON `sitemap_seen`
-WHEN (SELECT u.bytes + ((128 + coalesce(length(cast(NEW.guid as blob)), 0))) > s.feed_limit_bytes FROM feed_storage_usage u, storage_usage s
+WHEN (SELECT u.bytes + ((128 + coalesce(length(cast(NEW.guid as blob)), 0)) + (SELECT coalesce(sum(max(p.article_bytes - 512 * (SELECT count(*) FROM subscriptions
+      WHERE feed_id = NEW.feed_id AND deleted_at IS NULL), 0)), 0)
+      FROM content_sizes p WHERE p.feed_id = NEW.feed_id AND p.article_bytes > 0)) > s.feed_limit_bytes FROM feed_storage_usage u, storage_usage s
     WHERE u.feed_id = NEW.feed_id AND s.id = 1)
   AND NOT EXISTS (SELECT 1 FROM page_article_queue WHERE feed_id = NEW.feed_id AND guid = NEW.guid)
 BEGIN

@@ -232,6 +232,48 @@ describe("予算のちょうどまで（docs/decisions/retention.md の 8）", (
   });
 });
 
+describe("記事の行をまだ入れていない確保", () => {
+  it("ページの本文と待ちの行は、本文を確保して記事の行をまだ入れていない記事の分の空きを使わない", async () => {
+    const { platform, served } = world();
+    const feed = await newFeed(platform, served, [{ guid: "a1" }]);
+    await runFetchFeed(platform, feed.id);
+    const a1 = await articleIdOf(feed.id, "a1");
+    const base = (await used(platform, feed.id)) ?? 0;
+    // 取得の仕事が新しい記事の本文を確保した（記事の行はまだ）。記事の行の見積もりは 2,100 バイト
+    setFeedStorageBudgetBytes(platform, base + 356 + 2100 + 500);
+    await runFetchFeed(platform, feed.id);
+    const reserved = await reserveContents(platform.db, [
+      {
+        key: `feed/${crypto.randomUUID()}`,
+        bytes: 100,
+        articleBytes: 2100,
+        feedId: feed.id,
+        articleId: crypto.randomUUID(),
+      },
+    ]);
+    expect(reserved.size).toBe(1);
+    expect(await used(platform, feed.id)).toBe(base + 356);
+    // 残りは 2,600 バイトだが、そのうち 2,100 バイトは記事の行の分。800 バイトのページの本文は入らない
+    expect(
+      await recordExtractedPageContent(platform.db, {
+        articleId: a1,
+        html: "x".repeat(800 - 256),
+        now: new Date(),
+      }),
+    ).toBeNull();
+    expect(await used(platform, feed.id)).toBe(base + 356);
+    // 記事の分を残して入る大きさなら入る（ちょうど）
+    expect(
+      await recordExtractedPageContent(platform.db, {
+        articleId: a1,
+        html: "x".repeat(500 - 256),
+        now: new Date(),
+      }),
+    ).toHaveLength(500 - 256);
+    expect(await used(platform, feed.id)).toBe(base + 356 + 500);
+  });
+});
+
 describe("ほかのフィード", () => {
   it("予算を使い切ったフィードがあっても、同じ取得の区切りで、ほかのフィードは取り込める", async () => {
     const { platform, served } = world();
