@@ -30,6 +30,7 @@ import { FIXED_VALUES } from "../platform/config-values";
 import { normalizeSourceUrl } from "../translation/source-url";
 import { PageFeedFetchError, toPageFeedError } from "./fetch-page-feed";
 import { enqueuePageArticles } from "./page-articles";
+import { reportFeedBudgetIfReached, smallestQueueRowBytes } from "./storage";
 
 /*
  * サイトマップの方式のフィードの取得（docs/decisions/page-feed-sitemaps.md の 2、4〜7、10〜12）。ふつうのフィードと
@@ -322,6 +323,12 @@ export async function readSitemapFeed(
   const left = await findUnseenSitemapUrls(db, { feedId: feed.id, guids: batchGuids });
   if (left.unseen.size > 0 && left.seenCount + left.unseen.size > MAX_SITEMAP_SEEN) {
     throw seenTooLarge();
+  }
+  // 入れられなかった候補があれば、このフィードの予算に届いたかを構造化ログに出す（docs/decisions/retention.md の 8）
+  if (left.unseen.size > 0) {
+    const rest = batch.filter((candidate) => left.unseen.has(candidate.guid));
+    const bytes = smallestQueueRowBytes(rest.map(({ url, guid }) => ({ url, guid, title: null })));
+    await reportFeedBudgetIfReached(platform, { feedId: feed.id }, bytes);
   }
   const leftover = candidates.length > batch.length;
   // 1 回の上限で残した候補がなく、入れた候補がすべて見た記録にある（待ちの行の上限や保存容量で入れられなかった

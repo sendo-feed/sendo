@@ -6,7 +6,7 @@ import { connectDiscord, disconnectDiscord, insertDiscordArticles } from "../../
 import { findFeedByUrl, getFeed } from "../../src/db/feeds";
 import { articles, contentNotes, feeds, jobQueue, pageContents, users } from "../../src/db/schema";
 import { createSession } from "../../src/db/sessions";
-import { readStorageUsage } from "../../src/db/storage";
+import { readFeedStorageUsage, readStorageUsage } from "../../src/db/storage";
 import { subscribeMany } from "../../src/db/subscriptions";
 import { runJob } from "../../src/jobs";
 import { MAX_CONTENT_BYTES, runFetchFeed } from "../../src/jobs/fetch-feed";
@@ -28,6 +28,7 @@ import {
   createUser,
   fakeFetch,
   requestApp,
+  setFeedStorageBudgetBytes,
   setStorageLimitBytes,
   statementHook,
   subscribeFeed,
@@ -740,6 +741,38 @@ describe("Discord の購読", () => {
     expect(await stored()).toEqual([{ guid: MESSAGE_ID }, { guid: newerId }]);
     // 容量が足りずに見送った投稿も、取り直すと本文付きで入る
     expect(await contentOf(MESSAGE_ID)).toBe(body);
+    expect((await getFeed(platform.db, feedId))?.discordCursor).toBe(newerId);
+  });
+
+  it("フィードの予算で一部しか保存できなかった投稿は、取得位置を進めず、全体の片付けを積まずに、予算が空いたあとに取り直す", async () => {
+    const { platform, remote, enqueued } = await setup();
+    const user = await createUser();
+    await connectDiscord(platform.db, user.id, DISCORD_USER);
+    const feedId = await subscribe(await browser(platform, user.id));
+    const startCursor = (await getFeed(platform.db, feedId))?.discordCursor;
+    const newerId = (BigInt(MESSAGE_ID) + 1n).toString();
+    remote.setMessageIds([newerId, MESSAGE_ID]);
+
+    // 全体の上限には十分な空きがあり、このフィードの予算だけが 1 件分しかない
+    const used = (await readFeedStorageUsage(platform.db, feedId))?.bytes ?? 0;
+    setFeedStorageBudgetBytes(platform, used + 3700);
+    expect(await runFetchFeed(platform, feedId)).toEqual({ status: "feed-storage-full" });
+    const stored = () =>
+      platform.db
+        .select({ guid: articles.guid })
+        .from(articles)
+        .where(eq(articles.feedId, feedId))
+        .orderBy(articles.guid);
+    expect(await stored()).toEqual([{ guid: newerId }]);
+    expect((await getFeed(platform.db, feedId))?.discordCursor).toBe(startCursor);
+    expect(enqueued).not.toContainEqual({ type: "clean-up" });
+    expect((await readFeedStorageUsage(platform.db, feedId))?.bytes).toBeLessThanOrEqual(
+      used + 3700,
+    );
+
+    setFeedStorageBudgetBytes(platform, used + 32 * 1024);
+    expect(await runFetchFeed(platform, feedId)).toEqual({ status: "fetched", inserted: 1 });
+    expect(await stored()).toEqual([{ guid: MESSAGE_ID }, { guid: newerId }]);
     expect((await getFeed(platform.db, feedId))?.discordCursor).toBe(newerId);
   });
 

@@ -75,7 +75,13 @@ export async function reportStorageRefusal(
 ): Promise<"feed" | "storage"> {
   const usage = await readStorageUsage(platform.db);
   const feed = await readFeedStorageUsage(platform.db, feedId);
-  const left = usage.limitBytes - usage.bytes;
+  // 全体の上限には、記事の行と一緒に受信箱の確保（購読する人ごとに 1 行）も数えるので、その分を全体の残りから引いて比べる
+  const subscribers = await getRow<{ count: number }>(
+    platform.db,
+    sql`select count(*) as count from subscriptions where feed_id = ${feedId} and deleted_at is null`,
+  );
+  const left =
+    usage.limitBytes - usage.bytes - FIXED_VALUES.inboxRowBytes.value * (subscribers?.count ?? 0);
   if (usage.unmeasured === 0 && feed && feed.limitBytes - feed.bytes < left) {
     console.warn("feed_storage_budget_reached", {
       feedId,
@@ -91,13 +97,23 @@ export async function reportStorageRefusal(
 /**
  * 書けなかった行があった回に、フィードの予算（docs/decisions/retention.md の 8）に届いていれば、構造化ログに出す。
  * 書けなかった理由がほかにもありうる（1 回に入れる数の上限など）ときに使う。minBytes は、書こうとした行の最小の
- * 見積もり（既定は、記事の一覧のページで見つけた URL の待ちの行の 1 行）
+ * 見積もり（既定は、記事の一覧のページで見つけた URL の待ちの行の 1 行）。フィードは、記事から求めてもよい
  */
 export async function reportFeedBudgetIfReached(
   platform: Pick<Platform, "db">,
-  feedId: string,
+  target: { feedId: string } | { articleId: string },
   minBytes: number = FIXED_VALUES.pageArticleCandidateRowBytes.value,
 ): Promise<void> {
+  const feedId =
+    "feedId" in target
+      ? target.feedId
+      : (
+          await getRow<{ feedId: string }>(
+            platform.db,
+            sql`select feed_id as feedId from articles where id = ${target.articleId}`,
+          )
+        )?.feedId;
+  if (feedId === undefined) return;
   const feed = await readFeedStorageUsage(platform.db, feedId);
   if (feed && feed.bytes + minBytes > feed.limitBytes) {
     console.warn("feed_storage_budget_reached", {
@@ -130,6 +146,23 @@ export async function storageFull(
   reportStorageFull(platform);
   await platform.jobs.enqueue([{ type: "clean-up" }]);
   return { status: "storage-full" };
+}
+
+/** 待ちの行のうちいちばん小さい 1 行の見積もり（トリガーと同じ。docs/decisions/page-feeds.md の 1） */
+export function smallestQueueRowBytes(
+  rows: readonly { url: string; guid: string; title: string | null }[],
+): number {
+  const encoder = new TextEncoder();
+  const size = (text: string | null) => (text === null ? 0 : encoder.encode(text).length);
+  return Math.min(
+    ...rows.map(
+      (row) =>
+        FIXED_VALUES.pageArticleCandidateRowBytes.value +
+        size(row.url) +
+        size(row.guid) +
+        size(row.title),
+    ),
+  );
 }
 
 /** 片付けを始める使用量の割合と、目指す割合（docs/decisions/retention.md の 3） */

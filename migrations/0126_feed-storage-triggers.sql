@@ -43,13 +43,11 @@ UPDATE content_sizes SET (article_id, feed_id) = (
 -- 予算は、起動後の最初の確かめで設定（FEED_STORAGE_PERCENT）から書き直す。それまでは既定の 5%
 UPDATE storage_usage SET feed_limit_bytes = limit_bytes * 5 / 100 WHERE id = 1;
 --> statement-breakpoint
--- 今あるデータを、フィードごとに数え直す。確保の行のうち、記事がもうない（片付けを待つ）ものも、消すときに引くので数える
+-- 今あるデータを、フィードごとに数え直す。上で記事とフィードを書き入れた確保の行は、どれも記事があるので、記事の分として数える
 INSERT INTO feed_storage_usage (feed_id, bytes)
 SELECT f.id,
   coalesce((SELECT sum(v.attached_bytes + v.content_bytes) FROM article_feed_storage v
     WHERE v.feed_id = f.id AND NOT EXISTS (SELECT 1 FROM user_articles WHERE article_id = v.article_id AND starred_at IS NOT NULL)), 0)
-  + coalesce((SELECT sum((256 + coalesce(s.bytes, 0))) FROM content_sizes s
-    WHERE s.feed_id = f.id AND NOT EXISTS (SELECT 1 FROM articles a WHERE a.id = s.article_id)), 0)
   + coalesce((SELECT sum((256 + coalesce(length(cast(q.url as blob)), 0) + coalesce(length(cast(q.guid as blob)), 0) + coalesce(length(cast(q.title as blob)), 0))) FROM page_article_queue q WHERE q.feed_id = f.id), 0)
   + coalesce((SELECT sum((128 + coalesce(length(cast(n.guid as blob)), 0))) FROM sitemap_seen n WHERE n.feed_id = f.id), 0)
 FROM feeds f WHERE true
@@ -89,10 +87,21 @@ BEGIN
   UPDATE feed_storage_usage SET bytes = bytes + (-coalesce((SELECT attached_bytes FROM article_feed_storage WHERE article_id = OLD.id), 0)) WHERE feed_id = OLD.feed_id;
 END;
 --> statement-breakpoint
--- 本文・PDF の確保：置く前に、記事のフィードの分として確かめる。PDF の合計の上限は、確保する文の中で確かめる
+-- スター付きの記事を消すとき（Discord の購読をやめたときなど）は、本文・PDF の確保の行がスターなしの行として残り、
+-- 消すときに引かれるので、その分をここで足す
+CREATE TRIGGER `articles_feed_storage_delete_starred` BEFORE DELETE ON `articles`
+WHEN EXISTS (SELECT 1 FROM user_articles WHERE article_id = OLD.id AND starred_at IS NOT NULL)
+BEGIN
+  UPDATE feed_storage_usage SET bytes = bytes + (coalesce((SELECT content_bytes FROM article_feed_storage WHERE article_id = OLD.id), 0)) WHERE feed_id = OLD.feed_id;
+END;
+--> statement-breakpoint
+-- 本文・PDF の確保：置く前に、記事のフィードの分として確かめる。一緒に入れる記事の行の見積もり（article_bytes から、
+-- 確保する文が足した受信箱の分を引いたもの）も入るかを確かめ、本文だけが入って記事の行が断られることを防ぐ（数えるのは本文の分
+-- だけで、記事の行は入れたときに数える）。PDF の合計の上限は、確保する文の中で確かめる
 CREATE TRIGGER `content_sizes_feed_storage_admission` BEFORE INSERT ON `content_sizes`
 WHEN NEW.feed_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM user_articles WHERE article_id = NEW.article_id AND starred_at IS NOT NULL)
-  AND (SELECT u.bytes + ((256 + coalesce(NEW.bytes, 0))) > s.feed_limit_bytes FROM feed_storage_usage u, storage_usage s
+  AND (SELECT u.bytes + ((256 + coalesce(NEW.bytes, 0)) + max(NEW.article_bytes - 512 * (SELECT count(*) FROM subscriptions
+      WHERE feed_id = NEW.feed_id AND deleted_at IS NULL), 0)) > s.feed_limit_bytes FROM feed_storage_usage u, storage_usage s
     WHERE u.feed_id = NEW.feed_id AND s.id = 1)
 BEGIN
   SELECT RAISE(IGNORE);

@@ -170,21 +170,31 @@ describe("予算のちょうどまで（docs/decisions/retention.md の 8）", (
     expect(await guidsOf(feed.id)).toEqual([]);
     expect(await used(platform, feed.id)).toBe(0);
 
-    // 本文は確保できるが、記事の行が 1 バイト超える予算。確保した本文は、片付けで消すまで数える
+    // 本文は入るが、本文と記事の行を合わせると 1 バイト超える予算。本文の確保の時点で断り、本文だけを残さない
     setFeedStorageBudgetBytes(platform, whole - 1);
     expect(await runFetchFeed(platform, feed.id)).toEqual({ status: "feed-storage-full" });
     expect(await guidsOf(feed.id)).toEqual([]);
-    expect(await used(platform, feed.id)).toBe(bodyBytes);
-    expect(await used(platform, feed.id)).toBe(await recounted(feed.id));
-    platform.now = () => new Date(Date.now() + 2 * 60 * 60 * 1000);
-    await runCleanUp(platform);
     expect(await used(platform, feed.id)).toBe(0);
+    expect(await used(platform, feed.id)).toBe(await recounted(feed.id));
 
     // ちょうどの予算なら、本文ごと入る
     setFeedStorageBudgetBytes(platform, whole);
     expect(await runFetchFeed(platform, feed.id)).toEqual({ status: "fetched", inserted: 1 });
     expect(await used(platform, feed.id)).toBe(whole);
     expect(await used(platform, feed.id)).toBe(await recounted(feed.id));
+  });
+  it("入らない本文付きの記事があっても、取得を繰り返して確保が積み上がらず、予算に収まるほかの記事は入る", async () => {
+    const { platform, served } = world();
+    const one = await articleBytes(platform, served);
+    const body = `<p>${"本".repeat(300)}</p><ul><li>項目</li></ul>`;
+    const feed = await newFeed(platform, served, [{ guid: "a1", body }, { guid: "a2" }]);
+    // a2 だけなら入るが、a1 の本文と記事の行は入らない予算
+    setFeedStorageBudgetBytes(platform, one + 500);
+    for (let round = 0; round < 3; round++) {
+      expect(await runFetchFeed(platform, feed.id)).toEqual({ status: "feed-storage-full" });
+      expect(await guidsOf(feed.id)).toEqual(["a2"]);
+      expect(await used(platform, feed.id)).toBe(one);
+    }
   });
 });
 
@@ -211,7 +221,7 @@ describe("並んで保存する", () => {
     const { platform, served } = world();
     const one = await articleBytes(platform, served);
     const feed = await newFeed(platform, served, []);
-    setFeedStorageBudgetBytes(platform, 2 * one + one / 2);
+    setFeedStorageBudgetBytes(platform, 2 * one + Math.floor(one / 2));
     await runFetchFeed(platform, feed.id);
     const row = (guid: string) => ({
       id: crypto.randomUUID(),
@@ -358,6 +368,29 @@ describe("スター付きの記事", () => {
     });
     expect(await used(platform, feed.id)).toBe((all ?? 0) + 256 + 5000);
     expect(await used(platform, feed.id)).toBe(await recounted(feed.id));
+  });
+
+  it("スター付きの記事が消えても（Discord の購読をやめたときなど）、残った本文を片付けると使用量は数え直しと合う", async () => {
+    const { platform, served } = world();
+    const feed = await newFeed(platform, served, [
+      { guid: "a1", body: `<p>${"本".repeat(100)}</p><ul><li>項目</li></ul>` },
+    ]);
+    await runFetchFeed(platform, feed.id);
+    await deliverNewArticles(platform.db, { feedId: feed.id }, platform.syncUpdates.notify);
+    const a1 = await articleIdOf(feed.id, "a1");
+    await setArticleState(platform.db, {
+      userId: TEST_USER.id,
+      articleId: a1,
+      starred: true,
+      now: new Date(),
+    });
+    expect(await used(platform, feed.id)).toBe(0);
+    // 本番では、Discord の購読をやめたときのトリガー（discord_feed_detach）が同じ文で消す
+    await testDb.prepare("DELETE FROM articles WHERE feed_id = ?").bind(feed.id).run();
+    expect(await used(platform, feed.id)).toBe(await recounted(feed.id));
+    platform.now = () => new Date(Date.now() + 2 * 60 * 60 * 1000);
+    await runCleanUp(platform);
+    expect(await used(platform, feed.id)).toBe(0);
   });
 
   it("スターのない記事の PDF は、フィードの予算と PDF の合計の上限の両方を、確保する文の中で確かめる", async () => {
