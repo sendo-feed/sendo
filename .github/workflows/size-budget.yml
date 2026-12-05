@@ -1,0 +1,64 @@
+name: Size budget
+
+# src/ の .ts のファイルの行数のラチェット（scripts/check-size-budget.mjs）。一覧（scripts/size-budget.json）を
+# 上げるのは、PR に size-budget-raise のラベルがあるときだけ通す。ラベルを付け外ししたときにも
+# 結果が変わるよう、labeled と unlabeled でも動かす。CI のワークフロー（ci.yml）に混ぜないのは、
+# ラベルの付け外しで、ほかの検査まで取り消して動かし直さないため。
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  check:
+    name: Size budget
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      # pull_request では、マージコミットとその第1親（マージ先）を比べる
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      # Markdown を読む検査ではないので、Markdown だけの PR では動かさない（docs/decisions/container.md
+      # の 12）。ジョブごと飛ばさず、成功として残す
+      - name: Detect docs-only change
+        id: changes
+        if: github.event_name == 'pull_request'
+        run: |
+          files=$(git -c core.quotePath=false diff --name-only HEAD^1 HEAD)
+          if grep -qv '\.md$' <<<"$files"; then
+            echo "docs_only=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "docs_only=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::変わったのは Markdown だけなので、行数の検査を飛ばす"
+          fi
+
+      # 検査の道具が依存を読み込んだらこの PR で落ちるよう、pnpm と依存を入れずに Node だけで動かす
+      # （docs/decisions/container.md の 12）。Node は、ほかの検査と同じ .node-version の版にそろえる
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        if: steps.changes.outputs.docs_only != 'true'
+        with:
+          node-version-file: .node-version
+
+      # 比べる相手は HEAD^1（PR ではマージ先、main への push では 1 つ前のコミット）。main への push では、
+      # マージした PR のラベルを見られないので、上げたことは落とさずに通す（PR の CI で確かめ済み）
+      - name: Check size budget
+        if: steps.changes.outputs.docs_only != 'true'
+        env:
+          ALLOW_RAISE: ${{ github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'size-budget-raise') }}
+        run: |
+          if [[ "$ALLOW_RAISE" == "true" ]]; then
+            node scripts/check-size-budget.mjs --base HEAD^1 --allow-raise
+          else
+            node scripts/check-size-budget.mjs --base HEAD^1
+          fi

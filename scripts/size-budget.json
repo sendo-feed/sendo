@@ -1,0 +1,14 @@
+{
+  "limit": 800,
+  "files": {
+    "src/api/admin.ts": 907,
+    "src/db/schema.ts": 1812,
+    "src/db/sync.ts": 939,
+    "src/db/tag-judging.ts": 923,
+    "src/db/translations.ts": 1109,
+    "src/jobs/translations.ts": 964,
+    "src/mcp/tools.ts": 1345,
+    "src/platform/config-values.ts": 1980,
+    "src/platform/node/job-queue.ts": 919
+  }
+}
