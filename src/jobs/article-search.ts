@@ -1,15 +1,19 @@
 import { recordBacklogProgress } from "../db/backlogs";
+import { feedBudgetReached } from "../db/feed-budget";
 import { configureStorage } from "../db/storage";
 import { htmlToText } from "../fetcher/parse-feed";
 import type { Platform, SearchInput } from "../platform";
 import { FIXED_VALUES } from "../platform/config-values";
 import { storageLimits } from "../platform/resolve-config-values";
+import { reportFeedBudgetIfReached } from "./storage";
 
 /*
  * 検索の索引の仕事（docs/decisions/article-search.md の 3）。索引の待ちの表に行が入る処理（取得の仕事、ページの
  * 本文を抜いた仕事と API）が、終わったあとに積む（連鎖。docs/decisions/jobs.md の 13）。仕事はジョブの表の枠
  * article-search で同時に 1 本だけ動き、未着手の仕事があれば積まない。定期実行（裏の区切り）は、積めなかった・
- * 落ちた待ちを拾う仕事を積み、遡及を進める
+ * 落ちた待ちを拾う仕事を積み、遡及を進める。記事のフィードの予算（docs/decisions/retention.md の 8）で書けない記事は、
+ * その記事の再試行の時刻を後へ回して印を付け（積み残しの遅れに数えない）、続きの仕事は積む（ほかのフィードの記事を
+ * 待たせない）
  */
 
 const encoder = new TextEncoder();
@@ -83,12 +87,19 @@ export async function indexArticleSearch(platform: SearchPlatform): Promise<void
   if (!storageFull && (await articleSearch.hasDue())) await enqueueArticleSearch(platform);
 }
 
-/** 1 件の記事の索引を書く。書けなければ、その記事の再試行の時刻を後へ回す */
+/**
+ * 1 件の記事の索引を書く。書けなければ、その記事の再試行の時刻を後へ回す。本文を読む前に、記事のフィードの使用量が
+ * 予算に届いていれば読まずに後へ回す（スター付きの記事は予算に数えないので除く。docs/decisions/article-search.md の 3）
+ */
 async function indexOne(
   platform: SearchPlatform,
   row: SearchInput,
 ): Promise<"stored" | "deferred" | "storage-full"> {
   const { articleSearch } = platform;
+  if (await feedBudgetReached(platform.db, row.articleId)) {
+    await deferForBudget(platform, row, FIXED_VALUES.searchIndexRowBytes.value);
+    return "deferred";
+  }
   let body = row.pageHtml;
   if (body === null && row.contentKey !== null) {
     try {
@@ -119,6 +130,16 @@ async function indexOne(
     bytes,
   });
   if (result === "stored") return "stored";
+  if (result === "feed-budget") {
+    await deferForBudget(platform, row, bytes);
+    return "deferred";
+  }
   await articleSearch.retry(row);
   return result === "storage-full" ? "storage-full" : "deferred";
+}
+
+/** 記事のフィードの予算で書けない記事を、印を付けて後へ回し、予算に届いていれば構造化ログに出す */
+async function deferForBudget(platform: SearchPlatform, row: SearchInput, bytes: number) {
+  await platform.articleSearch.retry(row, { feedBudget: true });
+  await reportFeedBudgetIfReached(platform, { articleId: row.articleId }, bytes);
 }

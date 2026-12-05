@@ -1,7 +1,8 @@
 /**
  * 記事の解析（docs/decisions/article-analysis.md）。候補と埋め込みで版・状態を分けた解析の行と、世代の番号を持つ
  * 候補の行。候補の行を 1 文でまとめて入れてから、解析の行に世代を書いて済んだ印にする。候補を読む側は、解析の行と
- * 世代が同じ候補の行だけを使う。書いたあとの使用量は、書く文の中で確かめる（新しい記事は 90% の手前まで）。
+ * 世代が同じ候補の行だけを使う。書いたあとの使用量は、書く文の中で確かめる（新しい記事は 90% の手前まで）。記事の
+ * フィードの予算（docs/decisions/retention.md の 8）も同じ文で確かめる（予算ちょうどまで。手前の割合は当てない）。
  *
  * 仕事は jobs/article-analyses.ts で、ページの本文を抜いた・抜けなかったを記録したとき（URL のない記事と Discord の
  * 投稿は取り込んだとき）に積む。遡及と拾い直しは article-analysis-backfill.ts、フィードのカテゴリは
@@ -12,6 +13,7 @@ import type { AnalysisCandidate } from "../platform";
 import { FIXED_VALUES } from "../platform/config-values";
 import { type Database, getRow } from ".";
 import { DB_NOW_MS } from "./clock";
+import { fitsFeedBudget } from "./feed-budget";
 import type { ANALYSIS_STATUSES } from "./schema";
 
 /** 解析の状態。済み ／ 入力が空 ／ 失敗（docs/decisions/article-analysis.md の 5） */
@@ -66,6 +68,14 @@ export function candidateRowBytes(candidate: AnalysisCandidate): number {
 /** 候補の行をまとめた容量の見積もり */
 export function candidatesBytes(candidates: readonly AnalysisCandidate[]): number {
   return candidates.reduce((sum, candidate) => sum + candidateRowBytes(candidate), 0);
+}
+
+/** 解析の行を書いたときに増える量の式（行がなければ行の全部。トリガーと同じ見積もり） */
+export function analysisRowGrowth(articleId: string, embedding: Uint8Array | null) {
+  return sql`(${analysisRowBytes(embedding)} - coalesce((
+    select ${FIXED_VALUES.analysisRowBytes.value} + coalesce(length(embedding), 0)
+    from article_analyses where article_id = ${articleId}
+  ), 0))`;
 }
 
 /** 書く文の中で、書いたあとの使用量が上限の割合に収まるかを確かめる */
@@ -156,7 +166,7 @@ export async function hasSameSummary(
 /**
  * 候補の行を、新しい世代で 1 つの文でまとめて入れる（docs/decisions/article-analysis.md の 5）。
  * 記事があることと、書いたあとの使用量（このあとに書く解析の行の分 reservedBytes を含める）が
- * 上限の割合に収まることを、同じ文で確かめる。入れた行の数を返す
+ * 上限の割合と記事のフィードの予算に収まることを、同じ文で確かめる。入れた行の数を返す
  */
 export async function insertCandidates(
   db: Database,
@@ -176,6 +186,7 @@ export async function insertCandidates(
       json_extract(value, '$.surface'), json_extract(value, '$.source'), ${DB_NOW_MS}
     from json_each(${JSON.stringify(input.candidates)})
     where exists (select 1 from articles where id = ${input.articleId}) and ${fits(bytes, input.share)}
+      and ${fitsFeedBudget(input.articleId, bytes)}
     on conflict do nothing
     returning key
   `);
@@ -194,8 +205,8 @@ export interface AnalysisRecord {
 
 /**
  * 解析の行を書く（docs/decisions/article-analysis.md の 5）。候補と埋め込みの版を別々に比べ、今の行より
- * 新しい版の側の列だけを書く。同じ版は上書きしない。記事があることと、書いたあとの使用量を同じ文で
- * 確かめる。書いたら true
+ * 新しい版の側の列だけを書く。同じ版は上書きしない。記事があることと、書いたあとの使用量（記事のフィードの予算では、
+ * 書き直しで増える分だけ）を同じ文で確かめる。書いたら true
  */
 export async function recordAnalysis(db: Database, input: AnalysisRecord): Promise<boolean> {
   const c = input.candidates;
@@ -217,6 +228,7 @@ export async function recordAnalysis(db: Database, input: AnalysisRecord): Promi
       ${c?.generation ?? null}, ${e?.revision ?? null}, ${e?.status ?? null}, ${vector}, ${DB_NOW_MS}
     from articles a
     where a.id = ${input.articleId} and ${fits(analysisRowBytes(vector), input.share)}
+      and ${fitsFeedBudget(input.articleId, analysisRowGrowth(input.articleId, vector))}
     on conflict (article_id) do update set
       summary_hash = excluded.summary_hash,
       candidate_revision = case when ${newerCandidates} then excluded.candidate_revision

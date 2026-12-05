@@ -3,6 +3,7 @@ import { getRow } from "../db";
 import { recordBacklogProgress } from "../db/backlogs";
 import { DB_NOW_MS } from "../db/clock";
 import { usedKey } from "../db/content";
+import { type FeedBudgetDeferralKind, markFeedBudgetDeferral } from "../db/feed-budget";
 import { recordFetchDeferred } from "../db/feeds";
 import type { Feed } from "../db/schema";
 import {
@@ -126,6 +127,19 @@ export async function reportFeedBudgetIfReached(
       usedBytes: feed.bytes,
     });
   }
+}
+
+/**
+ * あとから付く行（言語判定、索引、解析）を記事のフィードの予算で断ったとき、その記事だけを後回しにし（印を付けて
+ * 次に拾う時刻を後へ回す）、予算に届いていれば構造化ログに出す（docs/decisions/retention.md の 8）。bytes は書こうとした
+ * 行の見積もり
+ */
+export async function deferForFeedBudget(
+  platform: Pick<Platform, "db">,
+  input: { articleId: string; kind: FeedBudgetDeferralKind; bytes: number },
+): Promise<void> {
+  await markFeedBudgetDeferral(platform.db, input);
+  await reportFeedBudgetIfReached(platform, { articleId: input.articleId }, input.bytes);
 }
 
 /**

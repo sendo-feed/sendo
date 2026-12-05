@@ -1,6 +1,7 @@
 import {
   type AnalysisStatus,
   analysisRowBytes,
+  analysisRowGrowth,
   BACKGROUND_STORAGE_SHARE,
   CHAIN_STORAGE_SHARE,
   candidatesBytes,
@@ -22,22 +23,28 @@ import {
 } from "../db/article-analysis-backfill";
 import { readArticleCategories } from "../db/article-categories";
 import { dbNow } from "../db/clock";
+import { clearFeedBudgetDeferrals, feedBudgetFits, feedBudgetReached } from "../db/feed-budget";
 import { configureStorage, readStorageUsage } from "../db/storage";
 import { escapeHtml } from "../lib/html";
 import type { ArticleAnalysisResult, Platform } from "../platform";
 import { FIXED_VALUES } from "../platform/config-values";
 import { storageLimits } from "../platform/resolve-config-values";
+import { deferForFeedBudget } from "./storage";
 import { enqueueQueuedJudges } from "./tag-judging";
 
 type AnalysisPlatform = Pick<Platform, "db" | "content" | "articleAnalysis" | "configValues">;
 
-/** 1 件の解析の結末。capacity なら、その仕事の残りの記事を解析しない */
-export type AnalysisOutcome = "analyzed" | "skipped" | "missing" | "capacity";
+/**
+ * 1 件の解析の結末。capacity なら、その仕事の残りの記事を解析しない。budget なら、記事のフィードの予算
+ * （docs/decisions/retention.md の 8）で書けないので、その記事だけを後回しにして、ほかの記事を進める
+ */
+export type AnalysisOutcome = "analyzed" | "skipped" | "missing" | "capacity" | "budget";
 
 /**
  * 指定した記事を解析して保存する（docs/decisions/article-analysis.md の 1〜5）。新しい記事の連鎖の解析は、
  * 書いたあとの使用量が 90% 以上になるなら書かない。拾い直し（background）は 80% を超えるなら書かない。
- * 容量で止まったら、残りの記事は解析せず、続きも積まない（拾い直しと遡及が拾う）。1 件の失敗では止まらない
+ * 容量で止まったら、残りの記事は解析せず、続きも積まない（拾い直しと遡及が拾う）。記事のフィードの予算で書けない
+ * 記事は、その記事だけを後回しにして、残りの記事を進める（決定の 4）。1 件の失敗では止まらない
  */
 export async function analyzeArticles(
   platform: AnalysisPlatform & Pick<Platform, "jobs">,
@@ -55,6 +62,7 @@ export async function analyzeArticles(
       console.warn("could not analyze article", { articleId, error });
       continue;
     }
+    if (await settleBudgetDeferral(platform, articleId, outcome)) continue;
     if (outcome === "capacity") {
       console.warn("article analysis deferred: storage is nearly full or still being measured", {
         articleId,
@@ -64,6 +72,28 @@ export async function analyzeArticles(
   }
   // 埋め込みか候補を今の版で保存した記事は、受信箱に持つ人の判定待ちに積まれている（docs/decisions/auto-tagging.md の 5）
   await enqueueQueuedJudges(platform, { articleIds });
+}
+
+/**
+ * 解析の結末に合わせて、記事のフィードの予算で後回しにした印を付けるか消す。予算で書けなかった記事は印を付けて
+ * 次に拾う時刻を後へ回し（true を返す）、それ以外は印を消す（全体の上限で書けない記事は、遅れに数える。
+ * docs/decisions/system-status.md の 2）
+ */
+async function settleBudgetDeferral(
+  platform: Pick<Platform, "db">,
+  articleId: string,
+  outcome: AnalysisOutcome,
+): Promise<boolean> {
+  if (outcome === "budget") {
+    await deferForFeedBudget(platform, {
+      articleId,
+      kind: "analysis",
+      bytes: analysisRowBytes(null),
+    });
+    return true;
+  }
+  await clearFeedBudgetDeferrals(platform.db, [articleId], "analysis");
+  return false;
 }
 
 /** 1 件の記事を解析して保存する */
@@ -82,6 +112,8 @@ export async function analyzeArticle(
 
   // 推論の前に使用量を読み、上限の割合を超えていれば計算しない（決定の 4）
   if (!(await hasRoom(platform, analysisRowBytes(null), share))) return "capacity";
+  // 記事のフィードの使用量が予算に届いていれば計算しない（スター付きの記事は除く。決定の 4）
+  if (await feedBudgetReached(db, articleId)) return "budget";
 
   const source = await readAnalysisSource(db, articleId);
   if (!source) return "missing";
@@ -154,9 +186,10 @@ export async function analyzeArticle(
         share,
       });
       if (inserted === 0) {
-        // 入らなかった：記事が消えたか、容量が足りない（候補の行と解析の行を合わせて確かめた）
+        // 入らなかった：記事が消えたか、容量かフィードの予算が足りない（候補の行と解析の行を合わせて確かめた）
         const bytes = reservedBytes + candidatesBytes(list);
-        return (await hasRoom(platform, bytes, share)) ? "missing" : "capacity";
+        if (!(await hasRoom(platform, bytes, share))) return "capacity";
+        return (await feedBudgetFits(db, articleId, bytes)) ? "missing" : "budget";
       }
       candidates = { revision: analyzer.candidateRevision, status: "done", generation };
     }
@@ -186,8 +219,11 @@ export async function analyzeArticle(
     }
     return "analyzed";
   }
-  // 書けなかった：記事が消えたか、重なった解析が先に同じ版を書いたか、容量が足りない
-  return (await hasRoom(platform, reservedBytes, share)) ? "skipped" : "capacity";
+  // 書けなかった：記事が消えたか、重なった解析が先に同じ版を書いたか、容量かフィードの予算が足りない
+  if (!(await hasRoom(platform, reservedBytes, share))) return "capacity";
+  return (await feedBudgetFits(db, articleId, analysisRowGrowth(articleId, vector)))
+    ? "skipped"
+    : "budget";
 }
 
 /** 書いたあとの使用量が上限の割合に収まるか */
@@ -252,7 +288,8 @@ export const REPICK_WINDOW_MS = FIXED_VALUES.analysisRepickWindowDays.value * 24
  * 記事の解析の遡及を進める（docs/decisions/article-analysis.md の 2、4）。位置のあとの記事を、取り込みの
  * 時刻と ID の新しい順に既定で 1,000 件までたどり、解析を待つ記事を既定で 100 件まで解析する（解析済みの記事は飛ばし、
  * 数えない）。書いたあとの使用量が 80% を超える記事があれば、その記事の手前で位置を止め、続きを積まない
- * （次の定期実行でその記事から続ける）。位置を書く文で、位置が読んだときのままであることを確かめる。
+ * （次の定期実行でその記事から続ける）。記事のフィードの予算で書けない記事は、後回しにして越えて進み、遡及が
+ * 終わったかの判定から外す。位置を書く文で、位置が読んだときのままであることを確かめる。
  * 最後までたどれば終わりにし、そうでなければ区切りを待たずに続きの仕事を積む
  */
 export async function runAnalysisBackfill(
@@ -295,6 +332,9 @@ export async function runAnalysisBackfill(
         console.warn("could not analyze article in backfill", { articleId: article.id, error });
         outcome = "skipped";
       }
+      // 予算で書けなかった記事は、後回しにして越えて進む。1 日 1 回先頭に戻したときに拾い直し、この記事が残っていても
+      // 遡及は終わったと記録する（決定の 4）
+      await settleBudgetDeferral(platform, article.id, outcome);
       if (outcome === "capacity") {
         // 後回しにした記事があれば、位置を進めずに止まる（決定の 4）
         console.warn("article analysis backfill deferred: storage is nearly full", {

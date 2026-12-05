@@ -1,6 +1,7 @@
 import { and, eq, sql } from "drizzle-orm";
 import { FIXED_VALUES } from "../platform/config-values";
 import { type Database, getRow } from ".";
+import { deferredUntilLater } from "./feed-budget";
 import { type ArticleLanguage, articleLanguages } from "./schema";
 
 export type LanguageSource = ArticleLanguage["source"];
@@ -41,7 +42,10 @@ export async function recordArticleLanguage(
   return stored != null;
 }
 
-/** 本文を読む前に、未処理の入力元だけを小分けに選ぶ。記事の ID は外へ出さない */
+/**
+ * 本文を読む前に、未処理の入力元だけを小分けに選ぶ。記事の ID は外へ出さない。フィードの予算で後回しにした入力元は、
+ * 次に拾う時刻まで選ばない（docs/decisions/article-language.md の 5）
+ */
 export function findPendingArticleLanguages(
   db: Database,
   revision: number,
@@ -70,6 +74,7 @@ export function findPendingArticleLanguages(
       where p.status = 'extracted' and p.html is not null
         and (l.pipeline_revision is null or l.pipeline_revision < ${revision}) ${only("a.id")}
     ) where ${after ? sql`(articleId, source) > (${after.articleId}, ${after.source})` : sql`1`}
+      and not ${deferredUntilLater(sql`articleId`, sql`'language:' || source`)}
     order by articleId, source limit ${limit}
   `);
 }
