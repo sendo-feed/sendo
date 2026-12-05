@@ -836,6 +836,7 @@ export interface FixedValueDefinition {
   readonly decision: { readonly file: string; readonly item: string };
 }
 
+const CONTENT_20 = { file: "content.md", item: "20" } as const;
 const LONG_RESPONSES = { file: "long-responses.md", item: "2" } as const;
 const LONG_RESPONSES_JOBS = { file: "long-responses.md", item: "4" } as const;
 /** 決定に書いた固定の値（「変えられない」）。使う側は名前で読む */
@@ -1515,11 +1516,7 @@ export const FIXED_VALUES = {
   },
   pageTextLowestChars: { value: 100, unit: "chars", decision: { file: "content.md", item: "19" } },
   pageImageLinksCount: { value: 12, unit: "count", decision: { file: "content.md", item: "20" } },
-  pageImageRequestsCount: {
-    value: 36,
-    unit: "times",
-    decision: { file: "content.md", item: "20" },
-  },
+  pageImageRequestsCount: { value: 36, unit: "times", decision: CONTENT_20 },
   pageImageBytes: { value: 26214400, unit: "bytes", decision: { file: "content.md", item: "20" } },
   pageImageSeconds: { value: 45, unit: "seconds", decision: { file: "content.md", item: "20" } },
   imgurPostsCount: { value: 12, unit: "count", decision: { file: "content.md", item: "22" } },
@@ -1702,48 +1699,16 @@ export const FIXED_VALUES = {
   srcsetHighestDensity: { value: 3, unit: "ratio", decision: { file: "content.md", item: "19" } },
   /** 前半を足した本文がこの倍を超えるなら残さない */
   teaserGrowthFactor: { value: 2, unit: "ratio", decision: { file: "content.md", item: "19" } },
-  pageLinkHtmlBytes: {
-    value: 3145728,
-    unit: "bytes",
-    decision: { file: "content.md", item: "20" },
-  },
-  pageLinkImageBytes: {
-    value: 5242880,
-    unit: "bytes",
-    decision: { file: "content.md", item: "20" },
-  },
+  pageLinkHtmlBytes: { value: 3145728, unit: "bytes", decision: CONTENT_20 },
+  pageLinkImageBytes: { value: 5242880, unit: "bytes", decision: CONTENT_20 },
   pageLinkRedirectsCount: { value: 5, unit: "times", decision: { file: "content.md", item: "20" } },
-  pageLinkHtmlCandidatesCount: {
-    value: 3,
-    unit: "count",
-    decision: { file: "content.md", item: "20" },
-  },
-  pageImageLowestWidthPixels: {
-    value: 80,
-    unit: "pixels",
-    decision: { file: "content.md", item: "20" },
-  },
-  pageImageLowestHeightPixels: {
-    value: 60,
-    unit: "pixels",
-    decision: { file: "content.md", item: "20" },
-  },
+  pageLinkHtmlCandidatesCount: { value: 3, unit: "count", decision: CONTENT_20 },
+  pageImageLowestWidthPixels: { value: 80, unit: "pixels", decision: CONTENT_20 },
+  pageImageLowestHeightPixels: { value: 60, unit: "pixels", decision: CONTENT_20 },
   pageImageAreaFactor: { value: 1.1, unit: "ratio", decision: { file: "content.md", item: "20" } },
-  imageDecodeSidePixels: {
-    value: 10000,
-    unit: "pixels",
-    decision: { file: "content.md", item: "20" },
-  },
-  imageDecodePixelsCount: {
-    value: 40000000,
-    unit: "count",
-    decision: { file: "content.md", item: "20" },
-  },
-  imageDecodeBytes: {
-    value: 209715200,
-    unit: "bytes",
-    decision: { file: "content.md", item: "20" },
-  },
+  imageDecodeSidePixels: { value: 10000, unit: "pixels", decision: CONTENT_20 },
+  imageDecodePixelsCount: { value: 40000000, unit: "count", decision: CONTENT_20 },
+  imageDecodeBytes: { value: 209715200, unit: "bytes", decision: CONTENT_20 },
   leadParagraphLowestChars: {
     value: 20,
     unit: "chars",
