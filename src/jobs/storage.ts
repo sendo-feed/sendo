@@ -7,11 +7,12 @@ import {
   configureStorage,
   evictArticles,
   readEvictionCandidates,
+  readFeedStorageUsage,
   readStorageUsage,
 } from "../db/storage";
 import type { Platform } from "../platform";
 import { FIXED_VALUES } from "../platform/config-values";
-import { storageLimitBytes } from "../platform/resolve-config-values";
+import { storageLimitBytes, storageLimits } from "../platform/resolve-config-values";
 
 /** 既存本文を少しずつ測る。集計の途中では新規取り込み・容量による削除を始めない */
 export async function measureExistingContents(
@@ -41,10 +42,9 @@ export async function measureExistingContents(
 export async function canStoreArticles(
   platform: Pick<Platform, "db" | "configValues">,
 ): Promise<boolean> {
+  // フィードの予算（docs/decisions/retention.md の 8）も同じ文で書き直す。変わっていなければ何も書かない
+  await configureStorage(platform.db, storageLimits(platform.configValues));
   const usage = await readStorageUsage(platform.db);
-  if (usage.limitBytes !== storageLimitBytes(platform.configValues)) {
-    await configureStorage(platform.db, storageLimitBytes(platform.configValues));
-  }
   if (usage.unmeasured > 0 || usage.bytes >= storageLimitBytes(platform.configValues)) {
     reportStorageFull(platform, usage);
     return false;
@@ -62,6 +62,76 @@ export function reportStorageFull(
   });
 }
 
+/**
+ * 取り込みの書き込みが保存容量で断られたときに、デプロイする人向けの構造化ログに出す（docs/decisions/retention.md の
+ * 4、8）。トリガーは断った理由を返さないので、残りの少ないほう（全体の上限か、そのフィードの予算か）で断られたと
+ * みなす。全体の上限なら storage_limit_reached、フィードの予算なら feed_storage_budget_reached をフィードごとに出す。
+ *
+ * @returns フィードの予算で断られたか（全体の上限ではないので、全体の片付けを起こす必要はない）
+ */
+export async function reportStorageRefusal(
+  platform: Pick<Platform, "db" | "configValues">,
+  feedId: string,
+): Promise<"feed" | "storage"> {
+  const usage = await readStorageUsage(platform.db);
+  const feed = await readFeedStorageUsage(platform.db, feedId);
+  const left = usage.limitBytes - usage.bytes;
+  if (usage.unmeasured === 0 && feed && feed.limitBytes - feed.bytes < left) {
+    console.warn("feed_storage_budget_reached", {
+      feedId,
+      budgetBytes: feed.limitBytes,
+      usedBytes: feed.bytes,
+    });
+    return "feed";
+  }
+  reportStorageFull(platform, usage);
+  return "storage";
+}
+
+/**
+ * 書けなかった行があった回に、フィードの予算（docs/decisions/retention.md の 8）に届いていれば、構造化ログに出す。
+ * 書けなかった理由がほかにもありうる（1 回に入れる数の上限など）ときに使う。minBytes は、書こうとした行の最小の
+ * 見積もり（既定は、記事の一覧のページで見つけた URL の待ちの行の 1 行）
+ */
+export async function reportFeedBudgetIfReached(
+  platform: Pick<Platform, "db">,
+  feedId: string,
+  minBytes: number = FIXED_VALUES.pageArticleCandidateRowBytes.value,
+): Promise<void> {
+  const feed = await readFeedStorageUsage(platform.db, feedId);
+  if (feed && feed.bytes + minBytes > feed.limitBytes) {
+    console.warn("feed_storage_budget_reached", {
+      feedId,
+      budgetBytes: feed.limitBytes,
+      usedBytes: feed.bytes,
+    });
+  }
+}
+
+/**
+ * 取得の仕事で、取り込みの書き込みが保存容量で断られた回の結果。構造化ログに出し、全体の上限で断られたなら片付けを
+ * 積む（docs/decisions/retention.md の 4、8）。フィードの予算で断られたなら、ほかのフィードは取り込めるので積まない
+ */
+export async function storageRefused(
+  platform: Pick<Platform, "db" | "configValues" | "jobs">,
+  feedId: string,
+): Promise<{ status: "storage-full" | "feed-storage-full" }> {
+  if ((await reportStorageRefusal(platform, feedId)) === "feed") {
+    return { status: "feed-storage-full" };
+  }
+  await platform.jobs.enqueue([{ type: "clean-up" }]);
+  return { status: "storage-full" };
+}
+
+/** 取得の仕事で、全体の上限に届いた回の結果。構造化ログに出し、片付けを積む（docs/decisions/retention.md の 4） */
+export async function storageFull(
+  platform: Pick<Platform, "configValues" | "jobs">,
+): Promise<{ status: "storage-full" }> {
+  reportStorageFull(platform);
+  await platform.jobs.enqueue([{ type: "clean-up" }]);
+  return { status: "storage-full" };
+}
+
 /** 片付けを始める使用量の割合と、目指す割合（docs/decisions/retention.md の 3） */
 const START_RATIO = FIXED_VALUES.storageReclaimStartRatio.value;
 const TARGET_RATIO = FIXED_VALUES.storageReclaimTargetRatio.value;
@@ -70,7 +140,7 @@ const TARGET_RATIO = FIXED_VALUES.storageReclaimTargetRatio.value;
 export async function reclaimStorage(
   platform: Pick<Platform, "db" | "configValues">,
 ): Promise<{ inbox: number; articles: number }> {
-  await configureStorage(platform.db, storageLimitBytes(platform.configValues));
+  await configureStorage(platform.db, storageLimits(platform.configValues));
   const token = crypto.randomUUID();
   // 不足量を読む前に所有権を取る。先行する回収が終わった後なら、最新の使用量から計画し直す。
   const claimed = await getRow<{ id: number }>(

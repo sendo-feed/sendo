@@ -189,7 +189,9 @@ beforeEach(async () => {
   await testDb.exec("DELETE FROM job_queue");
   await testDb.exec("DELETE FROM job_runs");
   await testDb.exec("DELETE FROM feeds");
-  await testDb.exec("UPDATE storage_usage SET limit_bytes = 268435456 WHERE id = 1");
+  await testDb.exec(
+    "UPDATE storage_usage SET limit_bytes = 268435456, feed_limit_bytes = 268435456 WHERE id = 1",
+  );
 });
 
 /** 記事ごとにホストを分けた記事の URL（同じホストの順番に並ばないように） */

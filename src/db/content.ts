@@ -114,20 +114,31 @@ export async function deleteContentNotes(db: Database, keys: readonly string[]):
   `);
 }
 
-/** 本文を置く前に容量を確保する。上限の確認は INSERT のトリガーと同じ文の中 */
+/**
+ * 本文を置く前に容量を確保する。上限の確認は INSERT のトリガーと同じ文の中。feedId と articleId は、置く記事の
+ * フィードと記事（記事の行はまだないこともある）。フィードの予算（docs/decisions/retention.md の 8）に、確保した
+ * 時点からそのフィードの分として数え、予算を超えるなら確保しない
+ */
 export async function reserveContents(
   db: Database,
-  rows: readonly { key: string; bytes: number; articleBytes?: number; feedId?: string }[],
+  rows: readonly {
+    key: string;
+    bytes: number;
+    articleBytes?: number;
+    feedId?: string;
+    articleId?: string;
+  }[],
 ): Promise<Set<string>> {
   if (rows.length === 0) return new Set();
   const reserved = await db.all<{
     key: string;
-  }>(sql`insert into content_sizes (key, bytes, article_bytes)
+  }>(sql`insert into content_sizes (key, bytes, article_bytes, feed_id, article_id)
     select json_extract(value, '$.key'), json_extract(value, '$.bytes'),
       coalesce(json_extract(value, '$.articleBytes'), 0) + case
         when json_extract(value, '$.feedId') is null then 0
         else ${FIXED_VALUES.inboxRowBytes.value} * (select count(*) from subscriptions s
-          where s.feed_id = json_extract(value, '$.feedId') and s.deleted_at is null) end
+          where s.feed_id = json_extract(value, '$.feedId') and s.deleted_at is null) end,
+      json_extract(value, '$.feedId'), json_extract(value, '$.articleId')
     from json_each(${JSON.stringify(rows)}) where true
     on conflict do nothing returning key`);
   return new Set(reserved.map(({ key }) => key));

@@ -41,7 +41,7 @@ import { enqueueArticleAnalyses } from "./article-analyses";
 import { enqueueArticleLanguages } from "./article-languages";
 import { enqueueArticleSearch } from "./article-search";
 import { notifyBells } from "./bell-notifications";
-import { canStoreArticles, reportStorageFull } from "./storage";
+import { canStoreArticles, reportStorageRefusal } from "./storage";
 import { enqueueQueuedJudges } from "./tag-judging";
 import { enqueueDecideTranslations } from "./translations";
 
@@ -430,7 +430,8 @@ async function insertArticle(
     const existing = await findArticleByGuid(db, { feedId: row.feedId, guid: row.guid });
     // 同じ組の記事がすでにあった。その記事で続きを進める
     if (existing) return afterInsert(platform, row, existing.id, null);
-    // 保存容量で断られた。容量の空きを待つのは取得先の失敗ではないので、やり直しの間隔を当てない
+    // 保存容量か、フィードの予算（docs/decisions/retention.md の 8）で断られた。容量の空きを待つのは取得先の失敗では
+    // ないので、やり直しの間隔を当てない（docs/decisions/page-feeds.md の 7 の 1）
     if (attempt) {
       await undoPageArticleAttempt(db, {
         id: row.id,
@@ -438,8 +439,10 @@ async function insertArticle(
         nextAttemptAt: attempt.previousNextAttemptAt,
       });
     }
-    reportStorageFull(platform);
-    await platform.jobs.enqueue([{ type: "clean-up" }]);
+    // 全体の上限で断られたときだけ、全体の片付けを積む
+    if ((await reportStorageRefusal(platform, row.feedId)) === "storage") {
+      await platform.jobs.enqueue([{ type: "clean-up" }]);
+    }
     return "storage";
   }
   let html = fields.html;

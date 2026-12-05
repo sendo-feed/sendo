@@ -506,7 +506,9 @@ describe("今の状態（docs/decisions/system-status.md の 3、6）", () => {
 
   it("保存容量（見積もりの使用量と上限、DB ファイルの大きさ）とプロセスのメモリを返す", async () => {
     const { platform } = setup();
-    await testDb.exec("UPDATE storage_usage SET limit_bytes = 268435456 WHERE id = 1");
+    await testDb.exec(
+      "UPDATE storage_usage SET limit_bytes = 268435456, feed_limit_bytes = 268435456 WHERE id = 1",
+    );
     const usage = await testDb
       .prepare("SELECT bytes FROM storage_usage WHERE id = 1")
       .first<{ bytes: number }>();

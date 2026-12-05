@@ -115,7 +115,9 @@ beforeEach(async () => {
   await testDb.exec("DELETE FROM article_search_pending");
   await testDb.exec("DELETE FROM backlog_progress");
   await testDb.exec("UPDATE article_search_state SET backfill_done = 1 WHERE id = 1");
-  await testDb.exec("UPDATE storage_usage SET limit_bytes = 268435456 WHERE id = 1");
+  await testDb.exec(
+    "UPDATE storage_usage SET limit_bytes = 268435456, feed_limit_bytes = 268435456 WHERE id = 1",
+  );
 });
 
 describe("積み残しを報告する口（docs/decisions/system-status.md の 2）", () => {

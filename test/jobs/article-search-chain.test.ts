@@ -185,7 +185,9 @@ beforeEach(async () => {
   await testDb.exec("DELETE FROM article_search_pending");
   // 遡及は終えた状態から始める（遡及を確かめるテストで戻す）
   await testDb.exec("UPDATE article_search_state SET backfill_done = 1 WHERE id = 1");
-  await testDb.exec("UPDATE storage_usage SET limit_bytes = 268435456 WHERE id = 1");
+  await testDb.exec(
+    "UPDATE storage_usage SET limit_bytes = 268435456, feed_limit_bytes = 268435456 WHERE id = 1",
+  );
 });
 
 describe("待ちを積んだ処理が、索引の仕事を積む", () => {

@@ -63,7 +63,11 @@ beforeEach(async () => {
   // 仕事の表はテストファイルの中で共有される。前のテストの仕事を動かさない
   await testDb.prepare("DELETE FROM job_queue").run();
   // 保存容量を差し替えたテストのあとも、上限を既定に戻しておく
-  await testDb.prepare("UPDATE storage_usage SET limit_bytes = 10737418240 WHERE id = 1").run();
+  await testDb
+    .prepare(
+      "UPDATE storage_usage SET limit_bytes = 10737418240, feed_limit_bytes = 10737418240 WHERE id = 1",
+    )
+    .run();
   let ms = Date.now();
   vi.spyOn(Date, "now").mockImplementation(() => {
     ms += 2 * SECOND;

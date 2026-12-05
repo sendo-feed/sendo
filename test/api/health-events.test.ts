@@ -139,7 +139,9 @@ beforeEach(async () => {
   await testDb.exec("DELETE FROM tag_judge_queue");
   await testDb.exec("DELETE FROM tag_judging");
   await testDb.exec("UPDATE article_search_state SET backfill_done = 1 WHERE id = 1");
-  await testDb.exec("UPDATE storage_usage SET limit_bytes = 268435456 WHERE id = 1");
+  await testDb.exec(
+    "UPDATE storage_usage SET limit_bytes = 268435456, feed_limit_bytes = 268435456 WHERE id = 1",
+  );
 });
 
 afterEach(() => {

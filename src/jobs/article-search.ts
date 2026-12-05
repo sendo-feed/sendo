@@ -3,7 +3,7 @@ import { configureStorage } from "../db/storage";
 import { htmlToText } from "../fetcher/parse-feed";
 import type { Platform, SearchInput } from "../platform";
 import { FIXED_VALUES } from "../platform/config-values";
-import { storageLimitBytes } from "../platform/resolve-config-values";
+import { storageLimits } from "../platform/resolve-config-values";
 
 /*
  * 検索の索引の仕事（docs/decisions/article-search.md の 3）。索引の待ちの表に行が入る処理（取得の仕事、ページの
@@ -51,7 +51,7 @@ export async function enqueueArticleSearchBackground(
 
 export async function indexArticleSearch(platform: SearchPlatform): Promise<void> {
   const { articleSearch, db } = platform;
-  await configureStorage(db, storageLimitBytes(platform.configValues));
+  await configureStorage(db, storageLimits(platform.configValues));
   let stored = 0;
   let storageFull = false;
   try {

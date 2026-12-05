@@ -2,7 +2,7 @@
   "limit": 800,
   "files": {
     "src/api/admin.ts": 907,
-    "src/db/schema.ts": 1812,
+    "src/db/schema.ts": 1779,
     "src/db/sync.ts": 939,
     "src/db/tag-judging.ts": 923,
     "src/db/translations.ts": 1109,

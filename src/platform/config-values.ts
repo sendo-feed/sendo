@@ -193,6 +193,20 @@ export const CONFIG_VALUES = {
     whenToChange:
       "ディスクに余裕があり、古い記事を長く残したいときは増やす。ディスクが小さいときは減らし、WAL とバックアップの分の空きを残す。誤った値では起動しない",
   },
+  feedStoragePercent: {
+    env: "FEED_STORAGE_PERCENT",
+    default: 5,
+    min: 1,
+    max: 100,
+    unit: "percent",
+    decision: { file: "retention.md", item: "8" },
+    summary:
+      "1 つのフィードが使ってよい保存容量の予算。保存容量の上限（STORAGE_LIMIT_MIB）に対する割合。フィードの使用量が予算の 90% 以上になったら、80% を目指してそのフィードの古い記事から片付ける",
+    reason:
+      "フィードを出す側が記事を大量に出しても、1 つのフィードが使えるのは保存容量の 20 分の 1 まで。既定の 10 GiB で 512 MiB になる",
+    whenToChange:
+      "購読するフィードが少なく、1 つのフィードの古い記事を長く残したいときは増やす。1 つのフィードに容量を寄せさせたくないときは減らす。減らすと、予算を超えたフィードごとに 1 日 STORAGE_EVICTION_PER_JOB_COUNT × 10 件まで消える。減らしすぎると、フィードに載っている記事だけで予算が埋まり（スター付きの記事は予算に数えない）、そのフィードの新しい記事を保存できなくなる。予算が本文（256KB）や PDF（PDF_MAX_MIB）1 つより小さいと、それらはそのフィードには保存できない",
+  },
   storageEvictionPerJobCount: {
     env: "STORAGE_EVICTION_PER_JOB_COUNT",
     default: 100,

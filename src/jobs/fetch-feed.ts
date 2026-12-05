@@ -54,7 +54,7 @@ import {
 import { PageFeedFetchError, readPageFeed } from "./fetch-page-feed";
 import { readSitemapFeed } from "./fetch-sitemap-feed";
 import { nextFetchInterval } from "./fetch-slots";
-import { canStoreArticles, measureExistingContents, reportStorageFull } from "./storage";
+import { canStoreArticles, measureExistingContents, storageFull, storageRefused } from "./storage";
 import { enqueueQueuedJudges } from "./tag-judging";
 
 /*
@@ -74,7 +74,9 @@ export type FetchFeedOutcome =
   | { status: "failed"; error: string }
   | { status: "deferred" }
   | { status: "missing" }
-  | { status: "storage-full" };
+  | { status: "storage-full" }
+  /** そのフィードの予算（docs/decisions/retention.md の 8）で一部を取り込めなかった。ほかのフィードは取り込める */
+  | { status: "feed-storage-full" };
 
 /**
  * フィードを1つ取得して、新しい記事を保存する。あわせて、古い記事を片付ける
@@ -267,12 +269,12 @@ export async function runFetchFeed(
             feedId: feed.id,
             guids: rows.map((row) => row.guid),
           });
-    const usage = await readStorageUsage(db);
     if (existing !== null && existing.size < new Set(rows.map((row) => row.guid)).size) {
-      reportStorageFull(platform, usage);
-      await platform.jobs.enqueue([{ type: "clean-up" }]);
-      return { status: "storage-full" };
+      // 全体の上限か、このフィードの予算で断られた。ETag と配信元の更新時刻を進めず、次の取得で残りを試す
+      // （docs/decisions/retention.md の 4、8）。予算で断られたなら、全体の片付けは起こさない
+      return storageRefused(platform, feed.id);
     }
+    const usage = await readStorageUsage(db);
     if (
       usage.bytes >=
       storageLimitBytes(platform.configValues) * FIXED_VALUES.storageReclaimStartRatio.value
@@ -309,11 +311,7 @@ export async function runFetchFeed(
     }
     return { status: "fetched", inserted: insertedArticles.length };
   } catch (error) {
-    if (isStorageLimitError(error)) {
-      reportStorageFull(platform);
-      await platform.jobs.enqueue([{ type: "clean-up" }]);
-      return { status: "storage-full" };
-    }
+    if (isStorageLimitError(error)) return storageFull(platform);
     if (
       !(
         error instanceof FetchFeedError ||
@@ -451,11 +449,8 @@ async function runFetchSitemapFeed(
   const { db } = platform;
   const minIntervalMs = pageFeedFetchIntervalMs(platform.configValues);
   const result = await readSitemapFeed(platform, feed, startedAt);
-  if (result.status === "storage-full") {
-    reportStorageFull(platform);
-    await platform.jobs.enqueue([{ type: "clean-up" }]);
-    return { status: "storage-full" };
-  }
+  // 全体の上限か、このフィードの予算で書けなかった（docs/decisions/retention.md の 4、8）
+  if (result.status === "storage-full") return storageRefused(platform, feed.id);
   const nextIntervalMs =
     result.status === "fetched" && result.leftover
       ? minIntervalMs
@@ -653,6 +648,7 @@ async function storeContents(
       bytes: encoder.encode(html).length,
       articleBytes: estimateArticleBytes({ ...row, contentKey: key }),
       feedId: row.feedId,
+      articleId: row.id,
     })),
   );
   const stored = contents.filter(({ key }) => reserved.has(key));

@@ -15,6 +15,7 @@ import { FIXED_VALUES } from "../platform/config-values";
 import { normalizeSourceUrl } from "../translation/source-url";
 import { enqueuePageArticles } from "./page-articles";
 import { decidePageLayout, decodeUrlSet, encodeUrlSet, hashPageUrl } from "./page-layout";
+import { reportFeedBudgetIfReached } from "./storage";
 
 /*
  * 記事の一覧のページから作るフィードの取得（docs/decisions/page-feed-discovery.md の 5、7、8、10、11）。
@@ -172,6 +173,8 @@ export async function readPageFeed(
     feedId: feed.id,
     guids: articles.map((article) => article.guid),
   });
+  // 入れられなかった URL があれば、このフィードの予算に届いたかを構造化ログに出す（docs/decisions/retention.md の 8）
+  if (unqueued.size > 0) await reportFeedBudgetIfReached(platform, feed.id);
   // 印の付け替え（決定の 6）。見えている URL は、行を入れられなかったものも含めて全部を渡す
   await recordCurrentFeed(
     platform.db,
