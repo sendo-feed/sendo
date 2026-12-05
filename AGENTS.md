@@ -26,7 +26,7 @@ Sendo のサーバー本体。REST API、MCP、フィードの取得ジョブを
 - `pnpm build`：バンドルを作る
 - `pnpm config:docs`：`src/platform/config-values.ts` を変えたら、`.env.example` と手引きの表を作り直して一緒にコミットする
 - `pnpm openapi:generate`：API（`src/api/`）を変えたら `spec/openapi.json` を書き出して一緒にコミットする
-- `pnpm db:generate`：`src/db/schema.ts` を変えたらマイグレーションを作って一緒にコミットする。作ったものは手で直さない
+- `pnpm db:generate`：`src/db/schema.ts` を変えたらマイグレーションを作って一緒にコミットする。作ったものは手で直さない。マージ済みのマイグレーションは書き換えず、直すときは新しいマイグレーションを足す（`scripts/check-migrations.mjs` が CI で止める）
 - `pnpm dev`：手元で動かす。準備は `scripts/dev.mjs` の先頭のコメント
 
 ## ディレクトリ
