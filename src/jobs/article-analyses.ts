@@ -26,7 +26,7 @@ import { configureStorage, readStorageUsage } from "../db/storage";
 import { escapeHtml } from "../lib/html";
 import type { ArticleAnalysisResult, Platform } from "../platform";
 import { FIXED_VALUES } from "../platform/config-values";
-import { storageLimitBytes } from "../platform/resolve-config-values";
+import { storageLimits } from "../platform/resolve-config-values";
 import { enqueueQueuedJudges } from "./tag-judging";
 
 type AnalysisPlatform = Pick<Platform, "db" | "content" | "articleAnalysis" | "configValues">;
@@ -44,7 +44,7 @@ export async function analyzeArticles(
   articleIds: readonly string[],
   options: { background?: boolean } = {},
 ): Promise<void> {
-  await configureStorage(platform.db, storageLimitBytes(platform.configValues));
+  await configureStorage(platform.db, storageLimits(platform.configValues));
   const share = options.background ? BACKGROUND_STORAGE_SHARE : CHAIN_STORAGE_SHARE;
   // 前に積んだ仕事は、今の値で切らずに中身の全部を扱う（検証は範囲の最大。container.md の 11）
   for (const articleId of articleIds) {
@@ -258,7 +258,7 @@ export const REPICK_WINDOW_MS = FIXED_VALUES.analysisRepickWindowDays.value * 24
 export async function runAnalysisBackfill(
   platform: AnalysisPlatform & Pick<Platform, "jobs">,
 ): Promise<void> {
-  await configureStorage(platform.db, storageLimitBytes(platform.configValues));
+  await configureStorage(platform.db, storageLimits(platform.configValues));
   const { db, articleAnalysis: analyzer } = platform;
   const revisions = {
     candidateRevision: analyzer.candidateRevision,

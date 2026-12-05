@@ -1,9 +1,11 @@
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { insertFeed, insertPageFeed } from "../../src/db/feeds";
+import { readFeedStorageUsage } from "../../src/db/storage";
 import { GateTicket } from "../../src/fetcher/host-gate";
 import { hostGate } from "../../src/fetcher/polite-fetch";
 import { runJob } from "../../src/jobs";
+import { runFetchFeed } from "../../src/jobs/fetch-feed";
 import type { Job } from "../../src/jobs/job";
 import { runScheduled } from "../../src/jobs/schedule";
 import type { PageFeedReader, PdfTextExtractor } from "../../src/platform";
@@ -25,6 +27,7 @@ import {
   createUser,
   fakeFetch,
   requestApp,
+  setFeedStorageBudgetBytes,
   setStorageLimitBytes,
 } from "../helpers";
 import { createDevice, createPushService } from "../push-service";
@@ -63,7 +66,11 @@ beforeEach(async () => {
   // 仕事の表はテストファイルの中で共有される。前のテストの仕事を動かさない
   await testDb.prepare("DELETE FROM job_queue").run();
   // 保存容量を差し替えたテストのあとも、上限を既定に戻しておく
-  await testDb.prepare("UPDATE storage_usage SET limit_bytes = 10737418240 WHERE id = 1").run();
+  await testDb
+    .prepare(
+      "UPDATE storage_usage SET limit_bytes = 10737418240, feed_limit_bytes = 10737418240 WHERE id = 1",
+    )
+    .run();
   let ms = Date.now();
   vi.spyOn(Date, "now").mockImplementation(() => {
     ms += 2 * SECOND;
@@ -1065,6 +1072,35 @@ describe("基準を作る回に lastmod の新しい記事を取り込む（docs
     world.platform.configValues = {
       ...world.platform.configValues,
       storageLimitMib: defaultConfigValues().storageLimitMib,
+    };
+    await fetchOnce(world, feedId);
+
+    expect(await queueRows(feedId)).toHaveLength(20);
+    expect(await seenCount(feedId)).toBe(30);
+    expect((await feedRow(feedId)).sitemap_baseline_at).not.toBeNull();
+  });
+
+  it("フィードの予算で入らない基準の回は、待ちの行も見た記録も入れず、印を付けずに予算で断ったと返す。予算が空けば入れる", async () => {
+    const world = createWorld();
+    const inside = urls(world.origin, "/inside/", 30);
+    world.urlset("/sitemap.xml", datedEntries(inside));
+    const user = await createUser();
+    const feedId = await subscribed(world, user.token);
+    // 全体の上限には十分な空きがあり、このフィードの予算だけが 1 行も入らない
+    const used = (await readFeedStorageUsage(world.platform.db, feedId))?.bytes ?? 0;
+    setFeedStorageBudgetBytes(world.platform, used + 100);
+
+    world.advance(HOUR);
+    expect(await runFetchFeed(world.platform, feedId)).toEqual({ status: "feed-storage-full" });
+
+    expect(await queueRows(feedId)).toEqual([]);
+    expect(await seenCount(feedId)).toBe(0);
+    expect((await readFeedStorageUsage(world.platform.db, feedId))?.bytes).toBe(used);
+    expect((await feedRow(feedId)).sitemap_baseline_at).toBeNull();
+
+    world.platform.configValues = {
+      ...world.platform.configValues,
+      feedStoragePercent: defaultConfigValues().feedStoragePercent,
     };
     await fetchOnce(world, feedId);
 
@@ -3130,6 +3166,32 @@ describe("条件付き GET（docs/decisions/page-feed-sitemaps.md の 8）", () 
       ...conditional("/a.xml", "/b.xml"),
       ...unconditional("/a.xml", "/b.xml", "/c.xml"),
     ]);
+    expect((await queueRows(feedId)).map((row) => row.url)).toEqual([fresh]);
+    expect(await validatorsOf(feedId)).not.toEqual(before);
+  });
+
+  it("フィードの予算で新しい URL を待ちの行に入れられなかった回は記録を書かず、予算が空いた次の回に入れる", async () => {
+    const world = createWorld();
+    const { feedId, lists } = await threeFileFeed(world);
+    const before = await validatorsOf(feedId);
+    const [fresh] = urls(world.origin, "/inside/", 1, 50_000);
+    if (fresh === undefined) throw new Error("no url");
+    world.cachedUrlset("/b.xml", entries([fresh, ...lists.b]));
+    const used = (await readFeedStorageUsage(world.platform.db, feedId))?.bytes ?? 0;
+    setFeedStorageBudgetBytes(world.platform, used + 100);
+
+    await fetchOnce(world, feedId);
+
+    expect(await queueRows(feedId)).toEqual([]);
+    expect(await validatorsOf(feedId)).toEqual(before);
+
+    world.platform.configValues = {
+      ...world.platform.configValues,
+      feedStoragePercent: defaultConfigValues().feedStoragePercent,
+    };
+    takeRequests(world);
+    await fetchOnce(world, feedId);
+
     expect((await queueRows(feedId)).map((row) => row.url)).toEqual([fresh]);
     expect(await validatorsOf(feedId)).not.toEqual(before);
   });

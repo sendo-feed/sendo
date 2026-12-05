@@ -41,7 +41,8 @@ export async function recordArticlePdf(
 
 /**
  * PDF を読み終えたあと、置く前に、容量を確保する（docs/decisions/content.md の 28、retention.md の 2、4）。保存容量の上限は、
- * 確保の行を入れるときのトリガーが確かめる。PDF の合計の上限は、入れる文の中で、確保したがまだ消していない PDF も含めて
+ * 確保の行を入れるときのトリガーが確かめる。記事のフィードの予算（retention.md の 8。スター付きの記事は除く）も、同じ文の
+ * トリガーが確かめる。PDF の合計の上限は、入れる文の中で、確保したがまだ消していない PDF も含めて
  * 確かめる。この PDF を足すと、確保した PDF の合計が maxTotalBytes を超えるなら確保しない（負けた側の PDF も、片付けが
  * 消すまで数える）。フィードごとの上限は、本文を読む前の試みの数で見る（reservePdfFetch）。
  *
@@ -54,8 +55,8 @@ export async function reserveArticlePdf(
   input: { key: string; bytes: number; articleId: string; maxTotalBytes: number },
 ): Promise<boolean> {
   const reserved = await db.all<{ key: string }>(sql`
-    insert into content_sizes (key, bytes, article_bytes)
-    select ${input.key}, ${input.bytes}, 0
+    insert into content_sizes (key, bytes, article_bytes, feed_id, article_id)
+    select ${input.key}, ${input.bytes}, 0, a.feed_id, a.id
     from articles a
     where a.id = ${input.articleId}
       -- PDF の名前は pdf/ で始まる（主キーの範囲で引く）

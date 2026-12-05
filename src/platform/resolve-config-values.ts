@@ -120,6 +120,23 @@ export function storageLimitBytes(values: Pick<ConfigValues, "storageLimitMib">)
   return values.storageLimitMib * 1024 * 1024;
 }
 
+/**
+ * 1 つのフィードが使ってよい保存容量（バイト。docs/decisions/retention.md の 8）。保存容量の上限の FEED_STORAGE_PERCENT で、
+ * 端数は切り捨てる
+ */
+export function feedStorageLimitBytes(
+  values: Pick<ConfigValues, "storageLimitMib" | "feedStoragePercent">,
+): number {
+  return Math.floor((storageLimitBytes(values) * values.feedStoragePercent) / 100);
+}
+
+/** 保存のトリガーが見る上限（全体とフィードごと） */
+export function storageLimits(
+  values: Pick<ConfigValues, "storageLimitMib" | "feedStoragePercent">,
+): { limitBytes: number; feedLimitBytes: number } {
+  return { limitBytes: storageLimitBytes(values), feedLimitBytes: feedStorageLimitBytes(values) };
+}
+
 /** 取得の間隔の下限（ミリ秒。docs/decisions/jobs.md の 6） */
 export function fetchIntervalMs(values: Pick<ConfigValues, "fetchIntervalMinutes">): number {
   return values.fetchIntervalMinutes * 60 * 1000;

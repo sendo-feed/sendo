@@ -49,7 +49,7 @@ import {
 } from "../platform";
 import type { TranslationEffort } from "../platform/config";
 import { FIXED_VALUES } from "../platform/config-values";
-import { storageLimitBytes } from "../platform/resolve-config-values";
+import { storageLimits } from "../platform/resolve-config-values";
 import { type BodySegmentCounts, type BodySegments, splitBody } from "../translation/segments";
 
 /** 本文から送る文の合計の上限（Unicode の文字。docs/decisions/translation.md の 3） */
@@ -324,7 +324,7 @@ async function sendBatch(platform: MaintainPlatform, translator: Translator): Pr
 async function checkBatches(platform: MaintainPlatform, translator: Translator): Promise<number> {
   const { db } = platform;
   // 書く文の容量のトリガーが、今の上限で確かめるようにする（docs/decisions/translation.md の 12）
-  await configureStorage(db, storageLimitBytes(platform.configValues));
+  await configureStorage(db, storageLimits(platform.configValues));
   let count = 0;
   const repairBudget = { translator, remaining: MAX_BATCH_REPAIRS };
   const batchIds = await listBatchesToCheck(
@@ -676,7 +676,7 @@ export async function hasRoomForTranslation(
   segments: readonly TranslationSegment[],
   bodyHtmlBytes = 0,
 ): Promise<boolean> {
-  await configureStorage(platform.db, storageLimitBytes(platform.configValues));
+  await configureStorage(platform.db, storageLimits(platform.configValues));
   const usage = await readStorageUsage(platform.db);
   return usage.bytes + estimateTranslationBytes(segments, bodyHtmlBytes) <= usage.limitBytes;
 }

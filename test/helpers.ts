@@ -33,7 +33,11 @@ import type {
   SyncUpdates,
 } from "../src/platform";
 import { createFileObjectStore } from "../src/platform/node/file-store";
-import { defaultConfigValues } from "../src/platform/resolve-config-values";
+import {
+  defaultConfigValues,
+  feedStorageLimitBytes,
+  storageLimitBytes,
+} from "../src/platform/resolve-config-values";
 import { createSqliteArticleSearch } from "../src/platform/sqlite/article-search";
 import { createHealthRegistry } from "../src/system-status/current-health";
 import { createExternalCallCounter } from "../src/system-status/external-calls";
@@ -439,16 +443,49 @@ export function statementHook(
 export function withStorageLimitBytes<P extends Pick<Platform, "configValues">>(
   platform: P,
   bytes: number,
+  // 全体の上限を確かめるテストでは、フィードの予算（docs/decisions/retention.md の 8）を全体と同じにして、先に効かせない
+  feedStoragePercent = 100,
 ): P {
-  return { ...platform, configValues: { ...platform.configValues, storageLimitMib: mibOf(bytes) } };
+  return {
+    ...platform,
+    configValues: { ...platform.configValues, storageLimitMib: mibOf(bytes), feedStoragePercent },
+  };
+}
+
+/**
+ * フィードの予算（docs/decisions/retention.md の 8）をバイトで差し替える。全体の上限はそのままにし、割合
+ * （FEED_STORAGE_PERCENT）を、上限に掛けて切り捨てるとちょうど bytes になる小数にする。本番では整数の割合しか
+ * 持てないが、本番のコードは予算を feedStorageLimitBytes でだけ使う
+ */
+export function setFeedStorageBudgetBytes(
+  platform: Pick<Platform, "configValues">,
+  bytes: number,
+): void {
+  const limit = storageLimitBytes(platform.configValues);
+  let percent = (bytes * 100) / limit;
+  for (let step = 0; step < 8; step++) {
+    const got = feedStorageLimitBytes({ ...platform.configValues, feedStoragePercent: percent });
+    if (got === bytes) break;
+    percent = ((bytes + (got < bytes ? 0.5 : -0.5)) * 100) / limit;
+  }
+  platform.configValues = { ...platform.configValues, feedStoragePercent: percent };
+  if (feedStorageLimitBytes(platform.configValues) !== bytes) {
+    throw new RangeError(`feed storage budget cannot be ${bytes} bytes`);
+  }
 }
 
 /** 保存容量をバイトで差し替える（同じ Platform を使い続けるテスト向け） */
 export function setStorageLimitBytes(
   platform: Pick<Platform, "configValues">,
   bytes: number,
+  // 全体の上限を確かめるテストでは、フィードの予算（docs/decisions/retention.md の 8）を全体と同じにして、先に効かせない
+  feedStoragePercent = 100,
 ): void {
-  platform.configValues = { ...platform.configValues, storageLimitMib: mibOf(bytes) };
+  platform.configValues = {
+    ...platform.configValues,
+    storageLimitMib: mibOf(bytes),
+    feedStoragePercent,
+  };
 }
 
 function mibOf(bytes: number): number {

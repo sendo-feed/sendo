@@ -69,7 +69,7 @@ beforeEach(async () => {
   await testDb.exec("DELETE FROM content_notes");
   await testDb.exec("DELETE FROM content_sizes");
   await testDb.exec(
-    "UPDATE storage_usage SET limit_bytes = 268435456, reclaiming = 0, eviction_batches = 0, eviction_day = -1, reclaim_token = null, reclaim_until = 0 WHERE id = 1",
+    "UPDATE storage_usage SET limit_bytes = 268435456, feed_limit_bytes = 268435456, reclaiming = 0, eviction_batches = 0, eviction_day = -1, reclaim_token = null, reclaim_until = 0 WHERE id = 1",
   );
 });
 

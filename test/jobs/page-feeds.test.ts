@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { insertArticles } from "../../src/db/articles";
 import { insertPageArticleCandidates } from "../../src/db/page-article-queue";
-import { readStorageUsage } from "../../src/db/storage";
+import { readFeedStorageUsage, readStorageUsage } from "../../src/db/storage";
 import { runJob } from "../../src/jobs";
 import type { Job } from "../../src/jobs/job";
 import { runScheduled } from "../../src/jobs/schedule";
@@ -27,6 +27,7 @@ import {
   createUser,
   fakeFetch,
   requestApp,
+  setFeedStorageBudgetBytes,
   setStorageLimitBytes,
   subscribeFeed,
 } from "../helpers";
@@ -138,7 +139,11 @@ beforeEach(async () => {
   await testDb.prepare("DELETE FROM job_queue").run();
   await testDb.prepare("DELETE FROM page_article_queue").run();
   // 保存容量を差し替えたテストのあとも、上限を既定に戻しておく
-  await testDb.prepare("UPDATE storage_usage SET limit_bytes = 10737418240 WHERE id = 1").run();
+  await testDb
+    .prepare(
+      "UPDATE storage_usage SET limit_bytes = 10737418240, feed_limit_bytes = 10737418240 WHERE id = 1",
+    )
+    .run();
   vi.useFakeTimers({ toFake: ["Date"] });
 });
 
@@ -712,6 +717,52 @@ describe("一覧のページの取得（docs/decisions/page-feed-discovery.md �
     expect(await etag()).toBe('"v1"');
   });
 
+  it("フィードの予算で行を入れられない回は、行を入れず、ETag を進めず、予算に届いたことをログに出す。ちょうどの予算なら入れる", async () => {
+    const world = createWorld();
+    world.list.cards = [{ url: world.article(), title: "記事" }];
+    world.list.etag = '"v1"';
+    const user = await createUser();
+    const feedId = await subscribed(world, user.token);
+    await dropJobs();
+    passHostInterval();
+    await runJob(world.platform, { type: "fetch-feed", feedId });
+    await dropJobs();
+    const rows = await queueRows(feedId);
+    const added = { url: world.article(), title: "新しい記事" };
+    world.list.cards = [added, ...world.list.cards];
+    world.list.etag = '"v2"';
+    const etag = () =>
+      testDb.prepare("SELECT etag FROM feeds WHERE id = ?").bind(feedId).first("etag");
+    const used = (await readFeedStorageUsage(world.platform.db, feedId))?.bytes ?? 0;
+    const guid = normalizeSourceUrl(added.url) ?? added.url;
+    const row = rowBytes({ url: added.url, guid, title: added.title });
+    // 1 バイト足りない予算。全体の上限には十分な空きがある
+    setFeedStorageBudgetBytes(world.platform, used + row - 1);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      world.advance(HOUR);
+      passHostInterval();
+      await runJob(world.platform, { type: "fetch-feed", feedId });
+      expect(warn).toHaveBeenCalledWith("feed_storage_budget_reached", {
+        feedId,
+        budgetBytes: used + row - 1,
+        usedBytes: used,
+      });
+    } finally {
+      warn.mockRestore();
+    }
+    expect(await queueRows(feedId)).toEqual(rows);
+    expect(await etag()).toBe('"v1"');
+
+    setFeedStorageBudgetBytes(world.platform, used + row);
+    world.advance(HOUR);
+    passHostInterval();
+    await runJob(world.platform, { type: "fetch-feed", feedId });
+    expect(await queueRows(feedId)).toHaveLength(2);
+    expect((await readFeedStorageUsage(world.platform.db, feedId))?.bytes).toBe(used + row);
+    expect(await etag()).toBe('"v2"');
+  });
+
   it("待ちの行を入れると使用量が増え、記事にして消す・片付けで消す・フィードと一緒に消えると、増えた分だけ戻る", async () => {
     const world = createWorld();
     const done = world.article({});
@@ -1199,6 +1250,36 @@ describe("保存容量（docs/decisions/page-feeds.md の 1、5）", () => {
     expect(await queueRows(feedId)).toEqual(before);
     expect(world.ran.filter((type) => type === "fetch-page-articles")).toHaveLength(1);
     expect(await queuedJobs("fetch-page-articles", feedId)).toEqual([]);
+  });
+});
+
+describe("フィードの予算（docs/decisions/retention.md の 8）", () => {
+  it("記事の行がフィードの予算で断られたら、保存容量のときと同じく回数と次に試す時刻を戻し、全体の片付けは積まない", async () => {
+    const world = createWorld();
+    const first = world.article({});
+    const second = world.article({});
+    world.list.cards = [
+      { url: first, title: "一つめ" },
+      { url: second, title: "二つめ" },
+    ];
+    const user = await createUser();
+    const feedId = await subscribed(world, user.token);
+    await dropJobs();
+    passHostInterval();
+    await runJob(world.platform, { type: "fetch-feed", feedId });
+    const before = await queueRows(feedId);
+    // 待ちの行は入っているが、記事の行（2KiB の見積もりを含む）は入らない予算。全体の上限には十分な空きがある
+    const usage = await readFeedStorageUsage(world.platform.db, feedId);
+    setFeedStorageBudgetBytes(world.platform, (usage?.bytes ?? 0) + 1024);
+
+    await world.drain();
+
+    expect(world.fetchCount(first)).toBe(1);
+    expect(world.fetchCount(second)).toBe(0);
+    expect(await articleRows(feedId)).toEqual([]);
+    expect(await queueRows(feedId)).toEqual(before);
+    expect(await queuedJobs("fetch-page-articles", feedId)).toEqual([]);
+    expect(world.ran.filter((type) => type === "clean-up")).toEqual([]);
   });
 });
 

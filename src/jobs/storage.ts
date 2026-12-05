@@ -3,15 +3,19 @@ import { getRow } from "../db";
 import { recordBacklogProgress } from "../db/backlogs";
 import { DB_NOW_MS } from "../db/clock";
 import { usedKey } from "../db/content";
+import { recordFetchDeferred } from "../db/feeds";
+import type { Feed } from "../db/schema";
 import {
   configureStorage,
   evictArticles,
   readEvictionCandidates,
+  readFeedStorageUsage,
   readStorageUsage,
 } from "../db/storage";
 import type { Platform } from "../platform";
 import { FIXED_VALUES } from "../platform/config-values";
-import { storageLimitBytes } from "../platform/resolve-config-values";
+import { storageLimitBytes, storageLimits } from "../platform/resolve-config-values";
+import { nextFetchInterval } from "./fetch-slots";
 
 /** 既存本文を少しずつ測る。集計の途中では新規取り込み・容量による削除を始めない */
 export async function measureExistingContents(
@@ -41,10 +45,9 @@ export async function measureExistingContents(
 export async function canStoreArticles(
   platform: Pick<Platform, "db" | "configValues">,
 ): Promise<boolean> {
+  // フィードの予算（docs/decisions/retention.md の 8）も同じ文で書き直す。変わっていなければ何も書かない
+  await configureStorage(platform.db, storageLimits(platform.configValues));
   const usage = await readStorageUsage(platform.db);
-  if (usage.limitBytes !== storageLimitBytes(platform.configValues)) {
-    await configureStorage(platform.db, storageLimitBytes(platform.configValues));
-  }
   if (usage.unmeasured > 0 || usage.bytes >= storageLimitBytes(platform.configValues)) {
     reportStorageFull(platform, usage);
     return false;
@@ -62,6 +65,133 @@ export function reportStorageFull(
   });
 }
 
+/**
+ * 取り込みの書き込みが保存容量で断られたときに、デプロイする人向けの構造化ログに出す（docs/decisions/retention.md の
+ * 4、8）。トリガーは断った理由を返さないので、残りの少ないほう（全体の上限か、そのフィードの予算か）で断られたと
+ * みなす。全体の上限なら storage_limit_reached、フィードの予算なら feed_storage_budget_reached をフィードごとに出す。
+ *
+ * @returns フィードの予算で断られたか（全体の上限ではないので、全体の片付けを起こす必要はない）
+ */
+export async function reportStorageRefusal(
+  platform: Pick<Platform, "db" | "configValues">,
+  feedId: string,
+): Promise<"feed" | "storage"> {
+  const usage = await readStorageUsage(platform.db);
+  const feed = await readFeedStorageUsage(platform.db, feedId);
+  // 全体の上限には、記事の行と一緒に受信箱の確保（購読する人ごとに 1 行）も数えるので、その分を全体の残りから引いて比べる
+  const subscribers = await getRow<{ count: number }>(
+    platform.db,
+    sql`select count(*) as count from subscriptions where feed_id = ${feedId} and deleted_at is null`,
+  );
+  const left =
+    usage.limitBytes - usage.bytes - FIXED_VALUES.inboxRowBytes.value * (subscribers?.count ?? 0);
+  if (usage.unmeasured === 0 && feed && feed.limitBytes - feed.bytes < left) {
+    console.warn("feed_storage_budget_reached", {
+      feedId,
+      budgetBytes: feed.limitBytes,
+      usedBytes: feed.bytes,
+    });
+    return "feed";
+  }
+  reportStorageFull(platform, usage);
+  return "storage";
+}
+
+/**
+ * 書けなかった行があった回に、フィードの予算（docs/decisions/retention.md の 8）に届いていれば、構造化ログに出す。
+ * 書けなかった理由がほかにもありうる（1 回に入れる数の上限など）ときに使う。minBytes は、書こうとした行の最小の
+ * 見積もり（既定は、記事の一覧のページで見つけた URL の待ちの行の 1 行）。フィードは、記事から求めてもよい
+ */
+export async function reportFeedBudgetIfReached(
+  platform: Pick<Platform, "db">,
+  target: { feedId: string } | { articleId: string },
+  minBytes: number = FIXED_VALUES.pageArticleCandidateRowBytes.value,
+): Promise<void> {
+  const feedId =
+    "feedId" in target
+      ? target.feedId
+      : (
+          await getRow<{ feedId: string }>(
+            platform.db,
+            sql`select feed_id as feedId from articles where id = ${target.articleId}`,
+          )
+        )?.feedId;
+  if (feedId === undefined) return;
+  const feed = await readFeedStorageUsage(platform.db, feedId);
+  if (feed && feed.bytes + minBytes > feed.limitBytes) {
+    console.warn("feed_storage_budget_reached", {
+      feedId,
+      budgetBytes: feed.limitBytes,
+      usedBytes: feed.bytes,
+    });
+  }
+}
+
+/**
+ * 取得の仕事で、取り込みの書き込みが保存容量で断られた回の結果。構造化ログに出し、全体の上限で断られたなら片付けを
+ * 積む（docs/decisions/retention.md の 4、8）。フィードの予算で断られたなら、ほかのフィードは取り込めるので積まず、
+ * 次の取得の時刻を記録して、その時刻まで取り直さない
+ */
+export async function storageRefused(
+  platform: Pick<Platform, "db" | "configValues" | "jobs">,
+  feed: Pick<Feed, "id" | "createdAt" | "discordConnectionId" | "discordCursor" | "lastFetchedAt">,
+  fetch: { startedAt: Date; minIntervalMs: number; pageFeed?: boolean },
+): Promise<{ status: "storage-full" | "feed-storage-full" }> {
+  if ((await reportStorageRefusal(platform, feed.id)) === "feed") {
+    // 取得の時刻と次の取得の時刻は、ふつうの間隔の決め方のまま記録する。ETag・配信元の更新時刻・Discord の取得位置・
+    // 最後に成功した時刻は進めない（docs/decisions/retention.md の 4、8）
+    const intervalMs = await nextFetchInterval(platform.db, {
+      feedId: feed.id,
+      now: fetch.startedAt,
+      minMs: fetch.minIntervalMs,
+      feedCreatedAt: feed.createdAt,
+      ...(fetch.pageFeed && { pageFeed: true }),
+    });
+    await recordFetchDeferred(platform.db, feed.id, {
+      now: fetch.startedAt,
+      nextFetchAt: new Date(fetch.startedAt.getTime() + intervalMs),
+      fetchIntervalMs: intervalMs,
+      ...(feed.discordConnectionId !== null &&
+        feed.discordCursor !== null && {
+          discord: {
+            connectionId: feed.discordConnectionId,
+            previousCursor: feed.discordCursor,
+            previousFetchedAt: feed.lastFetchedAt,
+          },
+        }),
+    });
+    return { status: "feed-storage-full" };
+  }
+  await platform.jobs.enqueue([{ type: "clean-up" }]);
+  return { status: "storage-full" };
+}
+
+/** 取得の仕事で、全体の上限に届いた回の結果。構造化ログに出し、片付けを積む（docs/decisions/retention.md の 4） */
+export async function storageFull(
+  platform: Pick<Platform, "configValues" | "jobs">,
+): Promise<{ status: "storage-full" }> {
+  reportStorageFull(platform);
+  await platform.jobs.enqueue([{ type: "clean-up" }]);
+  return { status: "storage-full" };
+}
+
+/** 待ちの行のうちいちばん小さい 1 行の見積もり（トリガーと同じ。docs/decisions/page-feeds.md の 1） */
+export function smallestQueueRowBytes(
+  rows: readonly { url: string; guid: string; title: string | null }[],
+): number {
+  const encoder = new TextEncoder();
+  const size = (text: string | null) => (text === null ? 0 : encoder.encode(text).length);
+  return Math.min(
+    ...rows.map(
+      (row) =>
+        FIXED_VALUES.pageArticleCandidateRowBytes.value +
+        size(row.url) +
+        size(row.guid) +
+        size(row.title),
+    ),
+  );
+}
+
 /** 片付けを始める使用量の割合と、目指す割合（docs/decisions/retention.md の 3） */
 const START_RATIO = FIXED_VALUES.storageReclaimStartRatio.value;
 const TARGET_RATIO = FIXED_VALUES.storageReclaimTargetRatio.value;
@@ -70,7 +200,7 @@ const TARGET_RATIO = FIXED_VALUES.storageReclaimTargetRatio.value;
 export async function reclaimStorage(
   platform: Pick<Platform, "db" | "configValues">,
 ): Promise<{ inbox: number; articles: number }> {
-  await configureStorage(platform.db, storageLimitBytes(platform.configValues));
+  await configureStorage(platform.db, storageLimits(platform.configValues));
   const token = crypto.randomUUID();
   // 不足量を読む前に所有権を取る。先行する回収が終わった後なら、最新の使用量から計画し直す。
   const claimed = await getRow<{ id: number }>(

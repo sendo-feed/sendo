@@ -12,7 +12,7 @@ import { articles } from "../db/schema";
 import { configureStorage, readStorageUsage } from "../db/storage";
 import { escapeHtml } from "../lib/html";
 import type { Platform } from "../platform";
-import { storageLimitBytes } from "../platform/resolve-config-values";
+import { storageLimits } from "../platform/resolve-config-values";
 import { enqueueDecideTranslations } from "./translations";
 
 /**
@@ -30,7 +30,7 @@ export async function detectArticleLanguages(
   const detector = platform.languageDetection;
   // 1 つの仕事で判定する数（docs/decisions/jobs.md の 4）。残りは次の仕事に引き継ぐ
   const batchSize = platform.configValues.languageDetectionPerJobCount;
-  await configureStorage(platform.db, storageLimitBytes(platform.configValues));
+  await configureStorage(platform.db, storageLimits(platform.configValues));
   const pending = await findPendingArticleLanguages(
     platform.db,
     detector.pipelineRevision,

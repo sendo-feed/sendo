@@ -52,7 +52,9 @@ beforeEach(async () => {
   await testDb.exec("DELETE FROM feeds");
   await testDb.exec("DELETE FROM content_notes");
   await testDb.exec("DELETE FROM content_sizes");
-  await testDb.exec("UPDATE storage_usage SET limit_bytes = 268435456 WHERE id = 1");
+  await testDb.exec(
+    "UPDATE storage_usage SET limit_bytes = 268435456, feed_limit_bytes = 268435456 WHERE id = 1",
+  );
 });
 
 describe("主言語の背景判定と保存", () => {

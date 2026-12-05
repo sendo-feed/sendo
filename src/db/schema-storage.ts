@@ -1,0 +1,75 @@
+/**
+ * 保存容量の表（docs/decisions/retention.md の 1〜4、8）。src/db/schema.ts が読み出し直すので、ほかからは schema.ts を
+ * 読む。フィードごとの使用量（feed_storage_usage）は、フィードの表を参照するので schema.ts に置く
+ */
+import { sql } from "drizzle-orm";
+import { index, integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
+
+/** 本文を置く前の容量の確保。実際に消し終えるまで残す。null は既存本文の未集計 */
+export const contentSizes = sqliteTable(
+  "content_sizes",
+  {
+    key: text("key").primaryKey(),
+    bytes: integer("bytes"),
+    /** 本文と一緒に確保する記事情報と受信箱の分。記事を入れる同じ文で引き渡す */
+    articleBytes: integer("article_bytes").notNull().default(0),
+    /**
+     * 本文と一緒に確保する記事情報だけの分（受信箱は含まない）。フィードの予算（retention.md の 8）の確かめで、記事の行を
+     * まだ入れていない確保の分として使う。記事の行を入れたら 0 にする
+     */
+    feedArticleBytes: integer("feed_article_bytes").notNull().default(0),
+    /**
+     * 本文・PDF を置く記事のフィード。フィードの予算（docs/decisions/retention.md の 8）に、確保した時点から数える。
+     * 書き留めだけが残った古い名前などは null（フィードの予算に数えない）
+     */
+    feedId: text("feed_id"),
+    /** 本文・PDF を置く記事（まだ行がないこともある）。スター付きの記事の分をフィードの予算から外すのに使う */
+    articleId: text("article_id"),
+  },
+  (t) => [
+    index("content_sizes_unmeasured_idx").on(t.bytes).where(sql`bytes is null`),
+    index("content_sizes_article_id_idx").on(t.articleId),
+    // 記事の行をまだ入れていない確保（フィードの予算の確かめで、記事の行の見積もりを足す。retention.md の 8）
+    index("content_sizes_pending_idx").on(t.feedId).where(sql`feed_article_bytes > 0`),
+  ],
+);
+
+/**
+ * フィードごとに PDF を読みにいった試みの記録（docs/decisions/content.md の 27）。応答が PDF と分かった時点で、本文を
+ * 読む前に 1 行足し、同じ文の中で直前 24 時間の数が上限に満たないことを確かめる。結果によらず数え、取り消さない。
+ * 記事の行とは結ばない（記事が消えても 24 時間は数える）。保存容量には数えない。24 時間より古い行は、1 日 1 回の片付けが
+ * 消す
+ */
+export const pdfFetchAttempts = sqliteTable(
+  "pdf_fetch_attempts",
+  {
+    id: text("id").primaryKey(),
+    feedId: text("feed_id").notNull(),
+    /** 試みを確保した時刻（DB の時計） */
+    attemptedAt: integer("attempted_at", { mode: "timestamp_ms" }).notNull(),
+  },
+  (t) => [
+    index("pdf_fetch_attempts_feed_idx").on(t.feedId, t.attemptedAt),
+    index("pdf_fetch_attempts_time_idx").on(t.attemptedAt),
+  ],
+);
+
+/** トリガーが書き込みと同時に更新する、記事の保管量。id = 1 の 1 行だけ */
+export const storageUsage = sqliteTable("storage_usage", {
+  id: integer("id").primaryKey(),
+  bytes: integer("bytes").notNull().default(0),
+  limitBytes: integer("limit_bytes")
+    .notNull()
+    .default(256 * 1024 * 1024),
+  reclaiming: integer("reclaiming", { mode: "boolean" }).notNull().default(false),
+  evictionDay: integer("eviction_day").notNull().default(-1),
+  evictionBatches: integer("eviction_batches").notNull().default(0),
+  /** 回収の所有権。期限切れの実行は、削除する文でもトークンを確かめて止める */
+  reclaimToken: text("reclaim_token"),
+  reclaimUntil: integer("reclaim_until").notNull().default(0),
+  /**
+   * 1 つのフィードが使ってよい保存容量（docs/decisions/retention.md の 8。limit_bytes の FEED_STORAGE_PERCENT）。
+   * 保存のトリガーが、フィードごとの使用量（feed_storage_usage）と比べる。既定は 256MiB の 5%
+   */
+  feedLimitBytes: integer("feed_limit_bytes").notNull().default(13421772),
+});

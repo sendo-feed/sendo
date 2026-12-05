@@ -40,7 +40,7 @@ import { enqueueArticleSearch } from "./article-search";
 import { notifyBells } from "./bell-notifications";
 import type { FetchFeedOutcome } from "./fetch-feed";
 import { nextFetchInterval } from "./fetch-slots";
-import { reportStorageFull } from "./storage";
+import { storageRefused } from "./storage";
 import { enqueueQueuedJudges } from "./tag-judging";
 
 export async function runFetchDiscord(
@@ -172,7 +172,12 @@ export async function runFetchDiscord(
     const existing = await findExistingGuids(db, { feedId: feed.id, guids });
     if (existing.size < guids.length) {
       if (!(await getDiscordSubscriber(db, feed))) return { status: "missing" };
-      if (canStore) reportStorageFull(platform, usage);
+      // 全体の上限か、このフィードの予算で断られた（docs/decisions/retention.md の 4、8）。前もって全体の上限に届いて
+      // いた回は、取得の初めに出したので、片付けだけを積む
+      if (canStore) {
+        const minIntervalMs = fetchIntervalMs(platform.configValues);
+        return storageRefused(platform, feed, { startedAt, minIntervalMs });
+      }
       await platform.jobs.enqueue([{ type: "clean-up" }]);
       return { status: "storage-full" };
     }
@@ -333,6 +338,7 @@ async function storeDiscordContents(
         contentKey: key,
       }),
       feedId,
+      articleId: article.id,
     })),
   );
   const stored = contents.filter(({ key }) => reserved.has(key));

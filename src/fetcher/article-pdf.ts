@@ -7,6 +7,7 @@
  */
 import { getArticlePdfKey, recordArticlePdf, reserveArticlePdf } from "../db/article-pdfs";
 import { clearUsedContentNotes, noteContentKeys } from "../db/content";
+import { reportFeedBudgetIfReached } from "../jobs/storage";
 import type { Platform } from "../platform";
 import { FIXED_VALUES } from "../platform/config-values";
 import { storageLimitBytes } from "../platform/resolve-config-values";
@@ -71,7 +72,12 @@ export async function storeArticlePdf(
     articleId: input.articleId,
     maxTotalBytes: pdfTotalLimitBytes(platform),
   });
-  if (!reserved) return { status: "over_limit" };
+  if (!reserved) {
+    // 記事のフィードの予算で置けなかったなら、構造化ログに出す（docs/decisions/retention.md の 8）
+    const bytes = FIXED_VALUES.contentRowBytes.value + input.bytes.byteLength;
+    await reportFeedBudgetIfReached(platform, { articleId: input.articleId }, bytes);
+    return { status: "over_limit" };
+  }
   await platform.content.put(key, input.bytes);
   const stored = await recordArticlePdf(db, { articleId: input.articleId, key });
   // 行に入った名前の書き留めを消す。入らなかった名前（先に入った行があった、記事が消えた）は残り、片付けが消す

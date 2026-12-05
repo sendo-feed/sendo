@@ -193,6 +193,20 @@ export const CONFIG_VALUES = {
     whenToChange:
       "ディスクに余裕があり、古い記事を長く残したいときは増やす。ディスクが小さいときは減らし、WAL とバックアップの分の空きを残す。誤った値では起動しない",
   },
+  feedStoragePercent: {
+    env: "FEED_STORAGE_PERCENT",
+    default: 5,
+    min: 1,
+    max: 100,
+    unit: "percent",
+    decision: { file: "retention.md", item: "8" },
+    summary:
+      "1 つのフィードが使ってよい保存容量の予算。保存容量の上限（STORAGE_LIMIT_MIB）に対する割合。フィードの使用量が予算の 90% 以上になったら、80% を目指してそのフィードの古い記事から片付ける",
+    reason:
+      "フィードを出す側が記事を大量に出しても、1 つのフィードが使えるのは保存容量の 20 分の 1 まで。既定の 10 GiB で 512 MiB になる",
+    whenToChange:
+      "購読するフィードが少なく、1 つのフィードの古い記事を長く残したいときは増やす。1 つのフィードに容量を寄せさせたくないときは減らす。減らすと、予算を超えたフィードごとに 1 日 STORAGE_EVICTION_PER_JOB_COUNT × 10 件まで消える。減らしすぎると、フィードに載っている記事だけで予算が埋まり（スター付きの記事は予算に数えない）、そのフィードの新しい記事を保存できなくなる。予算が本文（256KB）や PDF（PDF_MAX_MIB）1 つより小さいと、それらはそのフィードには保存できない",
+  },
   storageEvictionPerJobCount: {
     env: "STORAGE_EVICTION_PER_JOB_COUNT",
     default: 100,
@@ -822,6 +836,7 @@ export interface FixedValueDefinition {
   readonly decision: { readonly file: string; readonly item: string };
 }
 
+const CONTENT_20 = { file: "content.md", item: "20" } as const;
 const LONG_RESPONSES = { file: "long-responses.md", item: "2" } as const;
 const LONG_RESPONSES_JOBS = { file: "long-responses.md", item: "4" } as const;
 /** 決定に書いた固定の値（「変えられない」）。使う側は名前で読む */
@@ -1501,11 +1516,7 @@ export const FIXED_VALUES = {
   },
   pageTextLowestChars: { value: 100, unit: "chars", decision: { file: "content.md", item: "19" } },
   pageImageLinksCount: { value: 12, unit: "count", decision: { file: "content.md", item: "20" } },
-  pageImageRequestsCount: {
-    value: 36,
-    unit: "times",
-    decision: { file: "content.md", item: "20" },
-  },
+  pageImageRequestsCount: { value: 36, unit: "times", decision: CONTENT_20 },
   pageImageBytes: { value: 26214400, unit: "bytes", decision: { file: "content.md", item: "20" } },
   pageImageSeconds: { value: 45, unit: "seconds", decision: { file: "content.md", item: "20" } },
   imgurPostsCount: { value: 12, unit: "count", decision: { file: "content.md", item: "22" } },
@@ -1688,48 +1699,16 @@ export const FIXED_VALUES = {
   srcsetHighestDensity: { value: 3, unit: "ratio", decision: { file: "content.md", item: "19" } },
   /** 前半を足した本文がこの倍を超えるなら残さない */
   teaserGrowthFactor: { value: 2, unit: "ratio", decision: { file: "content.md", item: "19" } },
-  pageLinkHtmlBytes: {
-    value: 3145728,
-    unit: "bytes",
-    decision: { file: "content.md", item: "20" },
-  },
-  pageLinkImageBytes: {
-    value: 5242880,
-    unit: "bytes",
-    decision: { file: "content.md", item: "20" },
-  },
+  pageLinkHtmlBytes: { value: 3145728, unit: "bytes", decision: CONTENT_20 },
+  pageLinkImageBytes: { value: 5242880, unit: "bytes", decision: CONTENT_20 },
   pageLinkRedirectsCount: { value: 5, unit: "times", decision: { file: "content.md", item: "20" } },
-  pageLinkHtmlCandidatesCount: {
-    value: 3,
-    unit: "count",
-    decision: { file: "content.md", item: "20" },
-  },
-  pageImageLowestWidthPixels: {
-    value: 80,
-    unit: "pixels",
-    decision: { file: "content.md", item: "20" },
-  },
-  pageImageLowestHeightPixels: {
-    value: 60,
-    unit: "pixels",
-    decision: { file: "content.md", item: "20" },
-  },
+  pageLinkHtmlCandidatesCount: { value: 3, unit: "count", decision: CONTENT_20 },
+  pageImageLowestWidthPixels: { value: 80, unit: "pixels", decision: CONTENT_20 },
+  pageImageLowestHeightPixels: { value: 60, unit: "pixels", decision: CONTENT_20 },
   pageImageAreaFactor: { value: 1.1, unit: "ratio", decision: { file: "content.md", item: "20" } },
-  imageDecodeSidePixels: {
-    value: 10000,
-    unit: "pixels",
-    decision: { file: "content.md", item: "20" },
-  },
-  imageDecodePixelsCount: {
-    value: 40000000,
-    unit: "count",
-    decision: { file: "content.md", item: "20" },
-  },
-  imageDecodeBytes: {
-    value: 209715200,
-    unit: "bytes",
-    decision: { file: "content.md", item: "20" },
-  },
+  imageDecodeSidePixels: { value: 10000, unit: "pixels", decision: CONTENT_20 },
+  imageDecodePixelsCount: { value: 40000000, unit: "count", decision: CONTENT_20 },
+  imageDecodeBytes: { value: 209715200, unit: "bytes", decision: CONTENT_20 },
   leadParagraphLowestChars: {
     value: 20,
     unit: "chars",

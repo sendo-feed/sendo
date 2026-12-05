@@ -1,6 +1,8 @@
 /**
  * 保存容量の使用量と、古い記事の片付け（docs/decisions/retention.md）。使用量は DB のトリガーで集計し、保存の前にも
- * 上限を確かめる。古いスターなしの記事を片付けるのは、保存容量が圧迫したときだけ。受信箱の行を消してから、どの
+ * 上限を確かめる。フィードごとの使用量もトリガーで数え、取り込みの書き込みはフィードの予算（決定の 8）でも同じ文で
+ * 断る（数えるもの・断るものと、スター付きの記事の扱いは migrations/0126_feed-storage-triggers.sql の先頭）。
+ * 古いスターなしの記事を片付けるのは、保存容量が圧迫したときだけ。受信箱の行を消してから、どの
  * 受信箱にも残っていない記事を消す。スター付きとフィード掲載中の記事は保護する。一度に消す量と 1 日の回数を抑える。
  * 同期の消した記録の回収は retention.ts
  */
@@ -29,10 +31,33 @@ export async function readStorageUsage(
   return row;
 }
 
-/** 保存のトリガーも同じ上限を見る。設定を読み違えたときは既定に戻さず呼ぶ側で例外にする */
-export async function configureStorage(db: Database, maxBytes: number): Promise<void> {
-  await db.run(sql`update storage_usage set limit_bytes = ${maxBytes}
-    where id = 1 and limit_bytes != ${maxBytes}`);
+/**
+ * 保存のトリガーも同じ上限を見る。設定を読み違えたときは既定に戻さず呼ぶ側で例外にする。
+ * 数だけを渡したときは、フィードの予算（docs/decisions/retention.md の 8）も同じ値にする（全体の上限だけを見るテスト用）
+ */
+export async function configureStorage(
+  db: Database,
+  limits: number | { limitBytes: number; feedLimitBytes: number },
+): Promise<void> {
+  const { limitBytes, feedLimitBytes } =
+    typeof limits === "number" ? { limitBytes: limits, feedLimitBytes: limits } : limits;
+  await db.run(sql`update storage_usage set limit_bytes = ${limitBytes}, feed_limit_bytes = ${feedLimitBytes}
+    where id = 1 and (limit_bytes != ${limitBytes} or feed_limit_bytes != ${feedLimitBytes})`);
+}
+
+/**
+ * フィードの使用量と予算（docs/decisions/retention.md の 8）。使用量は、書き込みと同時にトリガーが数えたもので、
+ * スター付きの記事の分は含まない。フィードがなければ undefined
+ */
+export async function readFeedStorageUsage(
+  db: Database,
+  feedId: string,
+): Promise<{ bytes: number; limitBytes: number } | undefined> {
+  return getRow<{ bytes: number; limitBytes: number }>(
+    db,
+    sql`select u.bytes, s.feed_limit_bytes as limitBytes from feed_storage_usage u, storage_usage s
+      where u.feed_id = ${feedId} and s.id = 1`,
+  );
 }
 
 // フィードに載っている記事と、誰かがスターを付けた記事は候補にしない。

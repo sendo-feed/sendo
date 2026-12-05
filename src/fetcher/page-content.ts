@@ -26,7 +26,7 @@ import { enqueueArticleAnalyses } from "../jobs/article-analyses";
 import { enqueueArticleLanguages } from "../jobs/article-languages";
 import { enqueueArticleSearch } from "../jobs/article-search";
 import { extractPageSlot } from "../jobs/job";
-import { canStoreArticles } from "../jobs/storage";
+import { canStoreArticles, reportFeedBudgetIfReached } from "../jobs/storage";
 import { enqueueDecideTranslations } from "../jobs/translations";
 import { longResponseSlots } from "../lib/response-slots";
 import {
@@ -301,7 +301,15 @@ async function extractAndRecord(
     html,
     now: platform.now(),
   });
-  if (stored === null) return { status: "unavailable" };
+  if (stored === null) {
+    // 保存容量か、記事のフィードの予算で書けなかったことがある。予算なら構造化ログに出す（docs/decisions/retention.md の 8）
+    await reportFeedBudgetIfReached(
+      platform,
+      { articleId: article.id },
+      FIXED_VALUES.extractionRowBytes.value + new TextEncoder().encode(html).length,
+    );
+    return { status: "unavailable" };
+  }
   // 抜いた本文の言語の判定を積む（docs/decisions/jobs.md の 13）。積めなければ定期実行が拾う
   await enqueueArticleLanguages(platform, [article.id]);
   // 抜いた本文で解析する（docs/decisions/article-analysis.md の 1）。積めなければ拾い直しが拾う

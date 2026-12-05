@@ -15,6 +15,9 @@ import type { FeedRelocationCandidate } from "../fetcher/discover";
 import type { FetchFeedErrorCode } from "../fetcher/fetch-feed";
 import type { SitemapFileValidator } from "../fetcher/sitemap";
 
+// 保存容量の表（content_sizes、pdf_fetch_attempts、storage_usage）は分けて置く
+export * from "./schema-storage";
+
 /**
  * ユーザー。パスワードは持たない（docs/decisions/accounts.md）。
  * 外部の提供元でのログインは identities に置き、1 人が複数の提供元を持てる。
@@ -1764,49 +1767,13 @@ export type Article = typeof articles.$inferSelect;
 export type NewArticle = typeof articles.$inferInsert;
 export type UserArticle = typeof userArticles.$inferSelect;
 
-/** 本文を置く前の容量の確保。実際に消し終えるまで残す。null は既存本文の未集計 */
-export const contentSizes = sqliteTable(
-  "content_sizes",
-  {
-    key: text("key").primaryKey(),
-    bytes: integer("bytes"),
-    /** 本文と一緒に確保する記事情報と受信箱の分。記事を入れる同じ文で引き渡す */
-    articleBytes: integer("article_bytes").notNull().default(0),
-  },
-  (t) => [index("content_sizes_unmeasured_idx").on(t.bytes).where(sql`bytes is null`)],
-);
-
 /**
- * フィードごとに PDF を読みにいった試みの記録（docs/decisions/content.md の 27）。応答が PDF と分かった時点で、本文を
- * 読む前に 1 行足し、同じ文の中で直前 24 時間の数が上限に満たないことを確かめる。結果によらず数え、取り消さない。
- * 記事の行とは結ばない（記事が消えても 24 時間は数える）。保存容量には数えない。24 時間より古い行は、1 日 1 回の片付けが
- * 消す
+ * フィードごとの保存容量の使用量（docs/decisions/retention.md の 8）。フィードの記事に付くものを、DB のトリガーが
+ * 書き込みと同時に数える。スター付きの記事の分は数えない。行はフィードを作るトリガーが作る
  */
-export const pdfFetchAttempts = sqliteTable(
-  "pdf_fetch_attempts",
-  {
-    id: text("id").primaryKey(),
-    feedId: text("feed_id").notNull(),
-    /** 試みを確保した時刻（DB の時計） */
-    attemptedAt: integer("attempted_at", { mode: "timestamp_ms" }).notNull(),
-  },
-  (t) => [
-    index("pdf_fetch_attempts_feed_idx").on(t.feedId, t.attemptedAt),
-    index("pdf_fetch_attempts_time_idx").on(t.attemptedAt),
-  ],
-);
-
-/** トリガーが書き込みと同時に更新する、記事の保管量。id = 1 の 1 行だけ */
-export const storageUsage = sqliteTable("storage_usage", {
-  id: integer("id").primaryKey(),
+export const feedStorageUsage = sqliteTable("feed_storage_usage", {
+  feedId: text("feed_id")
+    .primaryKey()
+    .references(() => feeds.id, { onDelete: "cascade" }),
   bytes: integer("bytes").notNull().default(0),
-  limitBytes: integer("limit_bytes")
-    .notNull()
-    .default(256 * 1024 * 1024),
-  reclaiming: integer("reclaiming", { mode: "boolean" }).notNull().default(false),
-  evictionDay: integer("eviction_day").notNull().default(-1),
-  evictionBatches: integer("eviction_batches").notNull().default(0),
-  /** 回収の所有権。期限切れの実行は、削除する文でもトークンを確かめて止める */
-  reclaimToken: text("reclaim_token"),
-  reclaimUntil: integer("reclaim_until").notNull().default(0),
 });
