@@ -28,6 +28,7 @@ import { enqueueArticleSearch } from "../jobs/article-search";
 import { extractPageSlot } from "../jobs/job";
 import { canStoreArticles } from "../jobs/storage";
 import { enqueueDecideTranslations } from "../jobs/translations";
+import { longResponseSlots } from "../lib/response-slots";
 import {
   findEmbedMarkers,
   findImgurPosts,
@@ -106,11 +107,17 @@ const MIN_PAGE_TEXT_LENGTH = FIXED_VALUES.pageTextLowestChars.value;
  * 印を付けた抜く仕事を積む。PDF の行があって抜き直すときも、仕事を積むだけにする。その記事の開いたときの抜く仕事が
  * まだ終わっていなければ、取りにいかず、仕事も積まない。どちらも抜けなかったと記録せず、全文をまだ抜いていないときと
  * 同じに返す
+ *
+ * そのリクエストの中で抜くのは、全体で同時に 1 つまで（docs/decisions/long-responses.md の 4）。取りにいく前に枠を取り、
+ * 抜き終えるか失敗したら返す。埋まっていれば取りにいかず、抜く仕事を積んで、全文をまだ抜いていないときと同じに返す。
+ * 同じ記事をほかの読者が抜いている最中なら、枠を取らずにその結果を待つ。開いたときに積む仕事は、積んだ利用者
+ * （userId）ごとに、まだ終わっていないものを 8 件までにする（enqueueInteractiveExtract）
  */
 export async function loadPageContent(
   platform: PageContentPlatform,
   extractor: PageContentExtractor,
   articleId: string,
+  userId: string,
 ): Promise<PageContentResult> {
   const row = await getPageContent(platform.db, articleId);
   const pdf = (await getArticlePdfKey(platform.db, articleId)) !== undefined;
@@ -123,7 +130,7 @@ export async function loadPageContent(
   if (pdf) {
     // 保管した PDF から抜き直すのは、仕事だけ（決定の 14、31）。抜けていなければ、空の本文で PDF があることを伝える
     // （決定の 30）
-    if (retrying) await enqueueInteractiveExtract(platform, articleId);
+    if (retrying) await enqueueInteractiveExtract(platform, articleId, userId);
     return { status: "ok", html: "", pdf };
   }
   if (!retrying) return { status: "unavailable" };
@@ -143,8 +150,27 @@ export async function loadPageContent(
   }
   const article = await getArticlePageUrl(platform.db, articleId);
   if (!article?.url) return { status: "unavailable" };
+  // ほかの読者が同じ記事を抜いている最中なら、枠を取らずにその結果を待つ
+  const reading = inflight.get(inflightKey("request", articleId));
+  if (reading) return reading.task;
+  // 抜く前に、開いたときの抜き取りの枠（全体で 1 つ）を取る。埋まっていれば、抜く仕事に回す（決定の 4）
+  const release = longResponseSlots(platform, "pageContentOnOpen").acquire(userId);
+  if (release === null) {
+    await enqueueInteractiveExtract(platform, articleId, userId);
+    return { status: "unavailable" };
+  }
   // 読者が待っているので、抜く仕事より前に並べる
-  return extractOnce(platform, extractor, { id: articleId, url: article.url }, "request");
+  try {
+    return await extractOnce(
+      platform,
+      extractor,
+      { id: articleId, url: article.url },
+      "request",
+      userId,
+    );
+  } finally {
+    release();
+  }
 }
 
 /**
@@ -174,13 +200,18 @@ export async function extractPageContentOnce(
   await extractOnce(platform, extractor, { id: articleId, url: article.url }, "job");
 }
 
-/** 開いたときの印を付けた抜く仕事を、記事ごとの枠にまだ仕事がないときだけ積む（決定の 14） */
+/**
+ * 開いたときの印を付けた抜く仕事を、記事ごとの枠にまだ仕事がなく、積んだ利用者のまだ終わっていない開いたときの抜く仕事が
+ * 8 件未満のときだけ積む（決定の 14、docs/decisions/long-responses.md の 4）。確かめるのと積むのは同じ文で行う
+ */
 async function enqueueInteractiveExtract(
   platform: Pick<Platform, "jobs">,
   articleId: string,
+  userId: string,
 ): Promise<void> {
-  await platform.jobs.enqueue([{ type: "extract-page", articleId, interactive: true }], {
+  await platform.jobs.enqueue([{ type: "extract-page", articleId, interactive: true, userId }], {
     onlyIfIdle: true,
+    perUserLimit: FIXED_VALUES.pageContentOnOpenJobsPerUserCount.value,
   });
 }
 
@@ -190,6 +221,8 @@ function extractOnce(
   extractor: PageContentExtractor,
   article: { id: string; url: string },
   mode: ExtractMode,
+  /** 開いたときの抜き取りで、開いた利用者（PDF と分かって仕事を積むときに、中身に持たせる） */
+  userId?: string,
 ): Promise<PageContentResult> {
   const key = inflightKey(mode, article.id);
   const running = inflight.get(key);
@@ -198,9 +231,15 @@ function extractOnce(
   // 抜く仕事（外の仕事）だけが Rust の作業の領域を使う（docs/decisions/jobs.md の 2）。抜く仕事が動いている記事を読者が
   // 開くと、読者はその仕事に合流する（loadPageContent）ので、照合は外の仕事として作業の領域の順を待つ
   const workArea = mode === "job" ? rustWorkArea : undefined;
-  const task = extractAndRecord(platform, extractor, article, ticket, mode, workArea).finally(() =>
-    inflight.delete(key),
-  );
+  const task = extractAndRecord(
+    platform,
+    extractor,
+    article,
+    ticket,
+    mode,
+    workArea,
+    userId,
+  ).finally(() => inflight.delete(key));
   inflight.set(key, { task, ticket });
   return task;
 }
@@ -212,6 +251,7 @@ async function extractAndRecord(
   ticket: GateTicket,
   mode: ExtractMode,
   workArea: RustWorkArea | undefined,
+  userId: string | undefined,
 ): Promise<PageContentResult> {
   // PDF の行がある記事は、取りにいき直さず、保管した PDF から抜く（決定の 14、31）。抜く仕事だけがここに来る
   const storedPdfKey = await getArticlePdfKey(platform.db, article.id);
@@ -224,8 +264,9 @@ async function extractAndRecord(
       : await extract(platform, extractor, article, ticket, mode, workArea);
   const { pdf, pdfDetected } = outcome;
   if (pdfDetected) {
-    // 開いたときに PDF が返った。抜けなかったと記録せず、抜く仕事に任せる（決定の 14）
-    await enqueueInteractiveExtract(platform, article.id);
+    // 開いたときに PDF が返った。抜けなかったと記録せず、抜く仕事に任せる（決定の 14）。pdfDetected は開いたときの
+    // 抜き取りでだけ立つので、開いた利用者がいる
+    if (userId !== undefined) await enqueueInteractiveExtract(platform, article.id, userId);
     return { status: "unavailable" };
   }
   let html = outcome.html;

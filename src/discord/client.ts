@@ -114,6 +114,8 @@ export async function identifyDiscordUser(
   fetch: typeof globalThis.fetch,
   config: DiscordConfig,
   code: string,
+  /** 接続の手続きの期限か相手の切断（docs/decisions/long-responses.md の 3）。中断されたら取得をやめる */
+  signal?: AbortSignal,
 ): Promise<string> {
   const { access_token } = await request(
     fetch,
@@ -131,10 +133,17 @@ export async function identifyDiscordUser(
         redirect_uri: config.redirectUri,
       }),
     },
+    true,
+    signal,
   );
-  const user = await request(fetch, "/users/@me", z.object({ id: Snowflake }), {
-    headers: { authorization: `Bearer ${access_token}` },
-  });
+  const user = await request(
+    fetch,
+    "/users/@me",
+    z.object({ id: Snowflake }),
+    { headers: { authorization: `Bearer ${access_token}` } },
+    true,
+    signal,
+  );
   return user.id;
 }
 
@@ -159,23 +168,34 @@ export async function getDiscordGatewayInfo(fetch: typeof globalThis.fetch, conf
   };
 }
 
-/** 本人と Bot の両方が読める、通常のテキストチャンネルかアナウンスチャンネルだけを扱う */
+/**
+ * 本人と Bot の両方が読める、通常のテキストチャンネルかアナウンスチャンネルだけを扱う。signal（購読の手続きの期限か
+ * 相手の切断。docs/decisions/long-responses.md の 3）が中断されたら、応答を待たずに取れなかったときと同じ失敗にし、
+ * ほかの確認と共有していない読み取りはやめる（permissionReader）
+ */
 export async function getReadableChannel(
   fetch: typeof globalThis.fetch,
   config: DiscordConfig,
   address: ChannelAddress,
   userId: string,
+  signal?: AbortSignal,
 ): Promise<{ name: string; iconUrl: string | null | undefined } | null> {
   const { guildId, channelId } = address;
+  // 1 本が先に失敗しても、残りの読み取りを待つのをやめて共有から外れる（中断を渡した確認だけなら読み取りもやめる）。
+  // 購読の手続きの枠を返したあとに、読み取りが残らないようにする（docs/decisions/long-responses.md の 3）
+  const settled = new AbortController();
+  const waiting = signal === undefined ? undefined : AbortSignal.any([signal, settled.signal]);
   const [channel, guild, user, botMember] = await Promise.all([
-    readChannel(fetch, config, `/channels/${channelId}`),
-    readGuild(fetch, config, `/guilds/${guildId}`),
-    readMember(fetch, config, `/guilds/${guildId}/members/${userId}`),
-    readMember(fetch, config, `/guilds/${guildId}/members/${config.clientId}`),
-  ]).catch((error: unknown) => {
-    if (isDiscordAccessDenied(error)) return [null, null, null, null] as const;
-    throw error;
-  });
+    readChannel(fetch, config, `/channels/${channelId}`, waiting),
+    readGuild(fetch, config, `/guilds/${guildId}`, waiting),
+    readMember(fetch, config, `/guilds/${guildId}/members/${userId}`, waiting),
+    readMember(fetch, config, `/guilds/${guildId}/members/${config.clientId}`, waiting),
+  ])
+    .catch((error: unknown) => {
+      if (isDiscordAccessDenied(error)) return [null, null, null, null] as const;
+      throw error;
+    })
+    .finally(() => settled.abort());
   if (
     !channel ||
     !guild ||
@@ -192,10 +212,42 @@ export async function getReadableChannel(
   return { name: channel.name, iconUrl: discordGuildIconUrl(guildId, guild.icon) };
 }
 
-/** 応答が確定したあとに始まる権限確認は、改めて Discord に問い合わせる。 */
+/** signal が中断されたら、task を待たずに取れなかったときの失敗にし、onAbort を呼ぶ（task の失敗は捨てる） */
+function untilAborted<T>(task: Promise<T>, signal: AbortSignal, onAbort: () => void): Promise<T> {
+  task.catch(() => {});
+  return new Promise<T>((resolve, reject) => {
+    const abort = () => {
+      onAbort();
+      reject(new FetchFeedError("network", "Discord API request was cancelled"));
+    };
+    if (signal.aborted) return abort();
+    signal.addEventListener("abort", abort, { once: true });
+    task.then(resolve, reject).finally(() => signal.removeEventListener("abort", abort));
+  });
+}
+
+/**
+ * 応答が確定したあとに始まる権限確認は、改めて Discord に問い合わせる。
+ *
+ * 同時に行う確認は 1 つの読み取りを共有する（docs/decisions/discord.md の 5）。signal を渡した確認（購読の手続き。
+ * docs/decisions/long-responses.md の 3）は、中断されたら待つのをやめ、共有している確認がすべて中断を渡した確認で、
+ * どれも中断されたら、読み取りそのものも中断する（Bot の順番を待っている間なら送らない）。中断した読み取りは、それ
+ * 以降の確認と共有しない
+ */
 function permissionReader<T>(schema: z.ZodType<T>) {
-  const pendingByFetch = new WeakMap<typeof globalThis.fetch, Map<string, Promise<T>>>();
-  return (fetch: typeof globalThis.fetch, config: DiscordConfig, path: string): Promise<T> => {
+  type Shared = {
+    reading: Promise<T>;
+    controller: AbortController;
+    waiters: number;
+    pinned: boolean;
+  };
+  const pendingByFetch = new WeakMap<typeof globalThis.fetch, Map<string, Shared>>();
+  return (
+    fetch: typeof globalThis.fetch,
+    config: DiscordConfig,
+    path: string,
+    signal?: AbortSignal,
+  ): Promise<T> => {
     // 仕事ごとに取得のもとの印を付けた fetch は別のものなので、印を付ける前の fetch で共有する。共有した取得は、送った
     // 側の取得として数える（docs/decisions/fetch.md の 3）
     const transport = config.botFetch ?? untaggedFetch(fetch);
@@ -204,13 +256,34 @@ function permissionReader<T>(schema: z.ZodType<T>) {
       pending = new Map();
       pendingByFetch.set(transport, pending);
     }
-    const key = JSON.stringify([config.botToken, path]);
-    const existing = pending.get(key);
-    if (existing) return existing;
     const requests = pending;
-    const reading = requestBot(fetch, config, path, schema).finally(() => requests.delete(key));
-    requests.set(key, reading);
-    return reading;
+    const key = JSON.stringify([config.botToken, path]);
+    let shared = requests.get(key);
+    if (!shared) {
+      const controller = new AbortController();
+      const entry: Shared = {
+        reading: requestBot(fetch, config, path, schema, controller.signal).finally(() => {
+          if (requests.get(key) === entry) requests.delete(key);
+        }),
+        controller,
+        waiters: 0,
+        pinned: false,
+      };
+      shared = entry;
+      requests.set(key, entry);
+    }
+    const entry = shared;
+    if (signal === undefined) {
+      entry.pinned = true;
+      return entry.reading;
+    }
+    entry.waiters++;
+    return untilAborted(entry.reading, signal, () => {
+      entry.waiters--;
+      if (entry.waiters > 0 || entry.pinned) return;
+      if (requests.get(key) === entry) requests.delete(key);
+      entry.controller.abort();
+    });
   };
 }
 
@@ -327,6 +400,7 @@ function requestBot<T>(
   config: DiscordConfig,
   path: string,
   schema: z.ZodType<T>,
+  signal?: AbortSignal,
 ) {
   // Bot の取得の順番を待つ fetch にも、取得のもとの印を写す（docs/decisions/fetch.md の 3）
   return request(
@@ -335,6 +409,7 @@ function requestBot<T>(
     schema,
     { headers: { authorization: `Bot ${config.botToken}` } },
     config.botFetch === undefined,
+    signal,
   );
 }
 
@@ -349,8 +424,12 @@ async function request<T>(
   schema: z.ZodType<T>,
   init: RequestInit,
   applyTimeout = true,
+  signal?: AbortSignal,
 ): Promise<T> {
-  const external = new ExternalFetch("discord-rest", fetch, { transportDeadline: !applyTimeout });
+  const external = new ExternalFetch("discord-rest", fetch, {
+    transportDeadline: !applyTimeout,
+    signal,
+  });
   try {
     const url = toFetchableUrl(DISCORD_API + path);
     const headers = new Headers(init.headers);

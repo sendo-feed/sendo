@@ -4055,7 +4055,7 @@
     "/integrations/discord/callback": {
       "get": {
         "summary": "Discord の許可画面から戻る先",
-        "description": "接続開始時の returnTo に戻る。discord=connected、access_denied、invalid_state、already_connected、provider_error のいずれかを返す。",
+        "description": "接続開始時の returnTo に戻る。discord=connected、access_denied、invalid_state、already_connected、provider_error、busy（Discord の接続と購読の手続きを同時に進めている数が上限。少し待って接続し直す）のいずれかを返す。",
         "security": [
           {
             "sessionCookie": []
@@ -4235,6 +4235,26 @@
               }
             }
           },
+          "429": {
+            "description": "Discord の接続と購読の手続きを同時に進めている数が上限（同じ利用者で 2 本、全体で 8 本）に達した（too_many_discord_requests）。Retry-After の秒数のあとで試す",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "string",
+                  "description": "試し直すまで待つ秒数"
+                },
+                "required": true,
+                "description": "試し直すまで待つ秒数"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
           "501": {
             "description": "Discord 連携の設定がない",
             "content": {
@@ -4246,7 +4266,7 @@
             }
           },
           "502": {
-            "description": "Discord API が応答しないか、応答が正しくない",
+            "description": "Discord API が応答しないか、応答が正しくない。リクエスト全体で 2 分たって打ち切ったときも同じ",
             "content": {
               "application/json": {
                 "schema": {
@@ -4261,7 +4281,7 @@
     "/feeds": {
       "post": {
         "summary": "フィードを購読する",
-        "description": "フィードの URL か、サイトの URL を受け取る。サイトの URL なら、ページの\n<link rel=\"alternate\"> からフィードを見つける。見つけたフィードを実際に取得して、\n読めることを確かめてから登録し、記事の取得をキューに積む。\nフィードが見つからなければ、プレビューと同じくそのページを記事の一覧のページとして読み、記事が見つかれば\n一覧のページから作るフィードとして購読する。記事が見つからなければ 422（no_articles）、robots.txt で\n許されていなければ 422（robots_disallowed）、同時に進めるプレビューが多いときは 503（preview_busy）を返す。\nsitemapPrefixes を渡すと、プレビューがサイトマップの区切りの候補を返すときだけ、サイトマップの方式のフィードとして購読する。\nふつうのフィードがあるか、同じホストの記事のカードがあるか、別のホストのカードだけでサイトマップがないか、まとめられる URL がなければ 422（sitemap_not_available）、\n記事のカードもサイトマップもなければ 422（no_articles）、\nサイトマップが大きすぎれば 422（sitemap_too_large）、一部しか読めなければ 422（sitemap_unreadable）を返す。\n同じフィードをすでに購読していれば、それを返す（200）。",
+        "description": "フィードの URL か、サイトの URL を受け取る。サイトの URL なら、ページの\n<link rel=\"alternate\"> からフィードを見つける。見つけたフィードを実際に取得して、\n読めることを確かめてから登録し、記事の取得をキューに積む。\nフィードが見つからなければ、プレビューと同じくそのページを記事の一覧のページとして読み、記事が見つかれば\n一覧のページから作るフィードとして購読する。記事が見つからなければ 422（no_articles）、robots.txt で\n許されていなければ 422（robots_disallowed）、ほかの購読の手続きがサイトマップを読んでいて読めないときは 503（preview_busy）を返す。\n購読の手続きを同時に進めている数が上限（同じ利用者で 2 本、全体で 8 本）なら、取りにいかずに 429（too_many_subscribe_requests）を返す。リクエスト全体で 2 分たったら打ち切り、取れなかったときと同じ 422（fetch_failed）にする。\nsitemapPrefixes を渡すと、プレビューがサイトマップの区切りの候補を返すときだけ、サイトマップの方式のフィードとして購読する。\nふつうのフィードがあるか、同じホストの記事のカードがあるか、別のホストのカードだけでサイトマップがないか、まとめられる URL がなければ 422（sitemap_not_available）、\n記事のカードもサイトマップもなければ 422（no_articles）、\nサイトマップが大きすぎれば 422（sitemap_too_large）、一部しか読めなければ 422（sitemap_unreadable）を返す。\n同じフィードをすでに購読していれば、それを返す（200）。",
         "requestBody": {
           "required": true,
           "content": {
@@ -4329,8 +4349,28 @@
               }
             }
           },
+          "429": {
+            "description": "購読の手続き（購読、フィードの候補、プレビュー。MCP の subscribe と preview_subscription も合わせて数える）を同時に進めている数が上限（同じ利用者で 2 本、全体で 8 本）に達した（too_many_subscribe_requests）。Retry-After の秒数のあとで試す",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "string",
+                  "description": "試し直すまで待つ秒数"
+                },
+                "required": true,
+                "description": "試し直すまで待つ秒数"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
           "503": {
-            "description": "同時に進めるプレビューが多いか、ほかのプレビューがサイトマップを読んでいる（preview_busy）。あとで試す",
+            "description": "ほかの購読の手続きがサイトマップを読んでいる（preview_busy）。あとで試す",
             "content": {
               "application/json": {
                 "schema": {
@@ -4372,7 +4412,7 @@
     "/feeds/discover": {
       "get": {
         "summary": "URL にあるフィードの候補を調べる",
-        "description": "購読はしない。サイトに複数のフィード（記事、コメントなど）があるときに選ぶのに使う。",
+        "description": "購読はしない。サイトに複数のフィード（記事、コメントなど）があるときに選ぶのに使う。\n購読の手続きを同時に進めている数が上限（同じ利用者で 2 本、全体で 8 本）なら、取りにいかずに 429（too_many_subscribe_requests）を返す。リクエスト全体で 2 分たったら打ち切り、取れなかったときと同じ 422（fetch_failed）にする。",
         "parameters": [
           {
             "schema": {
@@ -4432,7 +4472,27 @@
             }
           },
           "422": {
-            "description": "取得できなかった",
+            "description": "取得できなかった（fetch_failed）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "購読の手続き（購読、フィードの候補、プレビュー。MCP の subscribe と preview_subscription も合わせて数える）を同時に進めている数が上限（同じ利用者で 2 本、全体で 8 本）に達した（too_many_subscribe_requests）。Retry-After の秒数のあとで試す",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "string",
+                  "description": "試し直すまで待つ秒数"
+                },
+                "required": true,
+                "description": "試し直すまで待つ秒数"
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -4447,7 +4507,7 @@
     "/feeds/preview": {
       "get": {
         "summary": "購読する前に、URL を購読したときに入るものを調べる",
-        "description": "購読はしない。URL からふつうのフィードが見つかればそれを返す（kind: feed）。\n見つからなければ、そのページを記事の一覧のページとして読み、見つけた記事を返す（kind: page）。\n一覧のページの取得は、robots.txt と同じホストへの順番を守る。\n同じホストの記事のカードが 0 件なら、同じホストのサイトマップを 3 ファイル・30 秒まで読み、URL をパスの先頭の区切りでまとめた候補を返す（page.sitemap）。\nサイトマップのファイル（最初に読むファイルのうち目次でないものと、目次の子。重なりを除く）が 20 個を超えると分かったか、目次の子がまた目次か、ファイルが大きすぎれば 422（sitemap_too_large）、一部のファイルしか読めなければ 422（sitemap_unreadable）、一時的に取れなければ（5xx、429、時間切れなど）422（fetch_failed）を返す。\n記事のカードもサイトマップの候補もなければ 422（no_articles）、robots.txt で許されていなければ 422（robots_disallowed）、\n取れなければ 422（fetch_failed）を返す。同時に進めるプレビューが多いときは、取りにいかずに 503（preview_busy）を返す。\nサイトマップを読むのはプロセスの中で同時に 1 本だけで、ほかのプレビューがサイトマップを読んでいるときに、サイトマップを読む必要が出たら 503（preview_busy）を返す。",
+        "description": "購読はしない。URL からふつうのフィードが見つかればそれを返す（kind: feed）。\n見つからなければ、そのページを記事の一覧のページとして読み、見つけた記事を返す（kind: page）。\n一覧のページの取得は、robots.txt と同じホストへの順番を守る。\n同じホストの記事のカードが 0 件なら、同じホストのサイトマップを 3 ファイル・30 秒まで読み、URL をパスの先頭の区切りでまとめた候補を返す（page.sitemap）。\nサイトマップのファイル（最初に読むファイルのうち目次でないものと、目次の子。重なりを除く）が 20 個を超えると分かったか、目次の子がまた目次か、ファイルが大きすぎれば 422（sitemap_too_large）、一部のファイルしか読めなければ 422（sitemap_unreadable）、一時的に取れなければ（5xx、429、時間切れなど）422（fetch_failed）を返す。\n記事のカードもサイトマップの候補もなければ 422（no_articles）、robots.txt で許されていなければ 422（robots_disallowed）、\n取れなければ 422（fetch_failed）を返す。\n購読の手続きを同時に進めている数が上限（同じ利用者で 2 本、全体で 8 本）なら、取りにいかずに 429（too_many_subscribe_requests）を返す。リクエスト全体で 2 分たったら打ち切り、取れなかったときと同じ 422（fetch_failed）にする。\nサイトマップを読むのはプロセスの中で同時に 1 本だけで、ほかのプレビューがサイトマップを読んでいるときに、サイトマップを読む必要が出たら 503（preview_busy）を返す。",
         "parameters": [
           {
             "schema": {
@@ -4490,8 +4550,28 @@
               }
             }
           },
+          "429": {
+            "description": "購読の手続き（購読、フィードの候補、プレビュー。MCP の subscribe と preview_subscription も合わせて数える）を同時に進めている数が上限（同じ利用者で 2 本、全体で 8 本）に達した（too_many_subscribe_requests）。Retry-After の秒数のあとで試す",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "string",
+                  "description": "試し直すまで待つ秒数"
+                },
+                "required": true,
+                "description": "試し直すまで待つ秒数"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
           "503": {
-            "description": "同時に進めるプレビューが多いか、ほかのプレビューがサイトマップを読んでいる（preview_busy）。あとで試せる",
+            "description": "ほかのプレビューがサイトマップを読んでいる（preview_busy）。あとで試せる",
             "content": {
               "application/json": {
                 "schema": {
@@ -5788,7 +5868,7 @@
     "/images": {
       "get": {
         "summary": "画像を中継する",
-        "description": "記事の thumbnailUrl や、フィードの iconUrl として配った URL を、そのまま開くための入口。\n中継するのは、sendo が署名した URL だけ。クライアントは、url と sig を自分で組み立てない。\n応答は Cache-Control で 30 日のキャッシュを許す。URL が同じなら中身も同じとみなしてよい。\n通す形式は JPEG、PNG、GIF、WebP、AVIF、ICO。SVG は通さない。",
+        "description": "記事の thumbnailUrl や、フィードの iconUrl として配った URL を、そのまま開くための入口。\n中継するのは、sendo が署名した URL だけ。クライアントは、url と sig を自分で組み立てない。\n応答は Cache-Control で 30 日のキャッシュを許す。URL が同じなら中身も同じとみなしてよい。\n通す形式は JPEG、PNG、GIF、WebP、AVIF、ICO。SVG は通さない。\n同時に中継している応答が上限（同じ利用者で 16 本、全体で 64 本）に達していれば、配信元へ取りにいかずに 429 を返す。送り始めてから 1 分で送り終わらない応答は打ち切る。",
         "parameters": [
           {
             "schema": {
@@ -5827,6 +5907,26 @@
           },
           "403": {
             "description": "署名が合わない（sendo が配った URL ではない）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "同時に中継している応答の数が上限（同じ利用者で 16 本、全体で 64 本）に達した（too_many_image_responses）。Retry-After の秒数のあとで取り直す",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "string",
+                  "description": "取り直すまで待つ秒数"
+                },
+                "required": true,
+                "description": "取り直すまで待つ秒数"
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {

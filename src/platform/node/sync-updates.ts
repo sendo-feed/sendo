@@ -7,8 +7,9 @@ import { FIXED_VALUES } from "../config-values";
 import { createNodeWebSocketServer } from "./server";
 
 const SYNC_REQUIRED = JSON.stringify({ type: "sync_required" });
-const MAX_CONNECTIONS = 512;
-const MAX_CONNECTIONS_PER_USER = 8;
+/** 接続の数の上限（docs/decisions/long-responses.md の 2、sync.md の 9） */
+const MAX_CONNECTIONS = FIXED_VALUES.syncNotifyConnectionsCount.value;
+const MAX_CONNECTIONS_PER_USER = FIXED_VALUES.syncNotifyConnectionsPerUserCount.value;
 const HEARTBEAT_INTERVAL_MS = 30_000;
 /** 止めるときに、1001 の閉じる手続きが終わるのを待つ上限。過ぎたら切る */
 const CLOSE_TIMEOUT_MS = 1_000;

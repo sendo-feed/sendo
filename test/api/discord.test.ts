@@ -14,6 +14,7 @@ import type { Job } from "../../src/jobs/job";
 import { enqueueDueFeeds } from "../../src/jobs/schedule";
 import { readOpml } from "../../src/opml";
 import type { Platform } from "../../src/platform";
+import { FIXED_VALUES } from "../../src/platform/config-values";
 import { startDiscordIngestion } from "../../src/platform/node/discord-ingestion";
 import { createDiscordBotFetch } from "../../src/platform/node/discord-rest";
 import { createSqliteJobQueue, LEASE_MS } from "../../src/platform/node/job-queue";
@@ -778,6 +779,179 @@ function withoutAnalysis<T extends [readonly Job[], ...unknown[]]>(calls: T[]) {
       !list.every((job) => job.type === "analyze-articles" || job.type === "index-article-search"),
   );
 }
+
+/*
+ * 長く続く応答の共通の守り（docs/decisions/long-responses.md の 2、3。Discord の接続と購読の手続きは、同じ利用者で
+ * 2 本、全体で 8 本、リクエスト全体で 2 分）
+ */
+describe("Discord の接続と購読の手続きの同時の数と期限", () => {
+  /** チャンネルを読むところで止めておく。戻した関数で止めを解く */
+  function holdChannelRead(remote: ReturnType<typeof discordFetch>) {
+    let release!: () => void;
+    const holding = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let reads = 0;
+    remote.beforeChannelRead(async () => {
+      reads++;
+      await holding;
+    });
+    return { release, reads: () => reads };
+  }
+
+  /** 接続した利用者のブラウザ */
+  async function connectedUser(platform: Platform, discordUser = DISCORD_USER) {
+    const user = await createUser();
+    await connectDiscord(platform.db, user.id, discordUser);
+    return { user, request: await browser(platform, user.id) };
+  }
+
+  const subscribing = (request: Awaited<ReturnType<typeof browser>>) =>
+    request(`${BASE}/subscriptions`, { method: "POST", json: { url: CHANNEL } });
+
+  const settle = async () => {
+    for (let i = 0; i < 50; i++) await new Promise((resolve) => setImmediate(resolve));
+  };
+
+  it("同じ利用者は 2 本ちょうどまで進め、3 本目は Discord を呼ばずに 429 と Retry-After を返す。認可の戻りは discord=busy で画面に戻す", async () => {
+    const { platform, remote } = await setup();
+    const held = holdChannelRead(remote);
+    const { request } = await connectedUser(platform);
+    const running = [subscribing(request), subscribing(request)];
+    // 2 本とも、チャンネルを読むところ（止めてある）まで進むのを待つ。チャンネルの読み取りは 2 本で共有する
+    await vi.waitFor(() => expect(held.reads()).toBe(1));
+    let seen = -1;
+    while (seen !== remote.calls.length) {
+      seen = remote.calls.length;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    const calls = remote.calls.length;
+
+    const over = await subscribing(request);
+    expect(over.status).toBe(429);
+    expect(over.headers.get("retry-after")).toMatch(/^\d+$/);
+    expect(await over.json()).toMatchObject({ error: { code: "too_many_discord_requests" } });
+
+    // 認可の戻りも同じ数に入る。上限なら、トークンを取りにいかずに画面に戻す
+    const start = await request(`${BASE}/connect`, { method: "POST", json: {} });
+    const state = new URL(
+      ((await start.json()) as { authorizationUrl: string }).authorizationUrl,
+    ).searchParams.get("state");
+    const cookie = start.headers
+      .getSetCookie()
+      .find((header) => header.startsWith("__Host-sendo_discord="))
+      ?.split(";")[0];
+    const callback = await request(`${BASE}/callback?code=test-code&state=${state}`, {
+      ...(cookie && { cookie }),
+    });
+    expect(callback.status).toBe(302);
+    expect(callback.headers.get("location")).toBe("/?discord=busy");
+    expect(remote.calls.length).toBe(calls);
+
+    held.release();
+    expect((await Promise.all(running)).map((res) => res.status).sort()).toEqual([200, 201]);
+    // 終わったあとは、また受ける
+    expect((await subscribing(request)).status).toBe(200);
+  });
+
+  it("相手が切断したら、Bot の順番を待っている読み取りは送らずにやめ、枠を返す", async () => {
+    const { platform, remote } = await setup();
+    platform.discord = {
+      ...CONFIG,
+      botFetch: createDiscordBotFetch(remote.fetch, CONFIG.botToken),
+    };
+    const held = holdChannelRead(remote);
+    const first = await connectedUser(platform);
+    const second = await connectedUser(platform);
+    // 1 本目がチャンネルを読むところで止まり、Bot の順番をふさいでいる
+    const running = subscribing(first.request);
+    await vi.waitFor(() => expect(held.reads()).toBe(1));
+    // 2 本目は別のチャンネルを読むので共有せず、Bot の順番を待つ。その間に相手が切断する
+    const controller = new AbortController();
+    const cut = second.request(`${BASE}/subscriptions`, {
+      method: "POST",
+      json: { url: "https://discord.com/channels/201/399" },
+      signal: controller.signal,
+    });
+    await settle();
+    controller.abort();
+    const res = await cut;
+    expect(res.status).toBe(502);
+    // 枠が戻っている（同じ利用者で 2 本まで進められる）
+    const again = [subscribing(second.request), subscribing(second.request)];
+    await settle();
+
+    held.release();
+    expect((await running).status).toBe(201);
+    for (const r of await Promise.all(again)) expect([200, 201]).toContain(r.status);
+    // 切断した手続きの読み取りは、Discord に送っていない
+    expect(remote.calls.map((call) => new URL(call.url).pathname)).not.toContain(
+      "/api/v10/channels/399",
+    );
+  });
+
+  it("権限の読み取りの 1 本が先に失敗したら、残りの読み取りからも外れてから枠を返す", async () => {
+    const { platform, remote } = await setup();
+    const held = holdChannelRead(remote);
+    const { request } = await connectedUser(platform);
+    // サーバーを読むと、先に失敗する（Discord の障害）
+    remote.beforeGuildRead(async () => new Response("unavailable", { status: 503 }));
+    const failed = await subscribing(request);
+    expect(failed.status).toBe(502);
+    expect(held.reads()).toBe(1);
+    // 残っていたチャンネルの読み取りには、あとの手続きが相乗りしない（中断して共有から外した）
+    remote.beforeGuildRead(async () => undefined);
+    const next = subscribing(request);
+    await vi.waitFor(() => expect(held.reads()).toBe(2));
+    held.release();
+    expect((await next).status).toBe(201);
+  });
+
+  it("全体では 8 本ちょうどまで進め、9 本目はほかの利用者でも 429 にする", async () => {
+    const { platform, remote } = await setup();
+    const held = holdChannelRead(remote);
+    const users = await Promise.all([0, 1, 2, 3, 4].map(() => connectedUser(platform)));
+    const running = users
+      .slice(0, 4)
+      .flatMap(({ request }) => [subscribing(request), subscribing(request)]);
+    await settle();
+
+    const over = await subscribing(users[4]?.request as Awaited<ReturnType<typeof browser>>);
+    expect(over.status).toBe(429);
+
+    held.release();
+    for (const res of await Promise.all(running)) expect([200, 201]).toContain(res.status);
+    expect(
+      (await subscribing(users[4]?.request as Awaited<ReturnType<typeof browser>>)).status,
+    ).toBe(201);
+  });
+
+  it("リクエスト全体で 2 分たったら打ち切り、購読せずに Discord から取れなかったときと同じ 502 にして枠を返す", async () => {
+    const { platform, remote } = await setup();
+    const held = holdChannelRead(remote);
+    const { request } = await connectedUser(platform);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const running = [subscribing(request), subscribing(request)];
+      await settle();
+      expect((await subscribing(request)).status).toBe(429);
+      vi.advanceTimersByTime(FIXED_VALUES.discordRequestMinutes.value * 60_000 - 1);
+      await settle();
+      expect((await subscribing(request)).status).toBe(429);
+      vi.advanceTimersByTime(1);
+      for (const res of await Promise.all(running)) {
+        expect(res.status).toBe(502);
+        expect(await res.json()).toMatchObject({ error: { code: "discord_unavailable" } });
+      }
+      expect(await (await request(BASE)).json()).toMatchObject({ subscriptions: [] });
+    } finally {
+      vi.useRealTimers();
+      held.release();
+    }
+    // 枠が戻っている
+    expect((await subscribing(request)).status).toBe(201);
+  });
+});
 
 describe("Discord の取得ジョブ", () => {
   async function subscribeWithQueue() {

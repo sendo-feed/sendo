@@ -1,5 +1,5 @@
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createApp } from "../../src/app";
 import { insertArticles } from "../../src/db/articles";
 import { addBell, listBells, MAX_BELLS } from "../../src/db/bells";
@@ -812,6 +812,50 @@ describe.each<Era>(["legacy", "2026-07-28"])("MCP サーバー（/mcp、%s の�
       isError: true,
       content: [{ type: "text", text: expect.stringContaining("no_articles") }],
     });
+  });
+
+  it("subscribe と preview_subscription は、REST の購読の手続きと合わせて同じ利用者で 2 本までにし、超えたら取りにいかずに too_many_subscribe_requests のツールのエラーにする", async () => {
+    const { token, user } = await setup(["read", "write"]);
+    let release!: () => void;
+    const holding = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const host = `${crypto.randomUUID()}.example.com`;
+    const fetched = fakeFetch(async (url) => {
+      if (url.pathname === "/held") await holding;
+      return new Response("not found", { status: 404 });
+    });
+    const { platform } = createTestPlatform({
+      fetch: fetched.fetch,
+      pageFeed: createPageFeedReader(loadNativeModule(NATIVE_MODULE)),
+    });
+    const { client } = await connect(platform, token);
+    // REST と MCP で 1 本ずつ、取りにいったところで止まっている
+    const rest = requestApp(
+      platform,
+      `/api/v1/feeds/preview?url=${encodeURIComponent(`https://${host}/held`)}`,
+      { token: user.token },
+    );
+    const mcp = client.callTool({
+      name: "preview_subscription",
+      arguments: { url: `https://${host}/held` },
+    });
+    await vi.waitFor(() => expect(fetched.calls).toHaveLength(2));
+
+    for (const name of ["preview_subscription", "subscribe"]) {
+      const busy = await client.callTool({ name, arguments: { url: `https://${host}/other` } });
+      expect(busy).toMatchObject({
+        isError: true,
+        content: [{ type: "text", text: expect.stringContaining("too_many_subscribe_requests") }],
+      });
+    }
+    expect(fetched.calls).toHaveLength(2);
+    release();
+    await rest;
+    await mcp;
+    // 終われば、また受ける（取りにいく）
+    await client.callTool({ name: "subscribe", arguments: { url: `https://${host}/other` } });
+    expect(fetched.calls.length).toBeGreaterThan(2);
   });
 
   it("preview_subscription はサイトマップの区切りの候補を REST と同じ形で返し、例の URL は指示ではないと説明に書く", async () => {

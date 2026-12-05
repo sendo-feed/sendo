@@ -37,6 +37,11 @@ export async function sitemapRoots(
     ticket: GateTicket;
     /** 同じホストの順番を待つのをやめる合図（締め切り）。中断されたら取りにいかず、timeout の失敗にする */
     queueSignal?: AbortSignal;
+    /**
+     * 取る側の中断の合図（購読の手続きの期限。docs/decisions/long-responses.md の 3）。robots.txt を取るときに渡し、
+     * 中断された結果を共有も保存もしない
+     */
+    signal?: AbortSignal | undefined;
   },
 ): Promise<string[]> {
   const list = new URL(listUrl);
@@ -46,7 +51,12 @@ export async function sitemapRoots(
   const lines =
     robots.cachedSitemaps(list, platform.now()) ??
     (await inHostTurn(list.hostname, input, () =>
-      robots.sitemaps(list, { fetch: platform.fetch, now: platform.now() }),
+      robots.sitemaps(list, {
+        fetch: platform.fetch,
+        now: platform.now(),
+        // 取る側の中断の合図（購読の手続きの期限）で中断された結果は、共有も保存もしない
+        ...(input.signal && { signal: input.signal }),
+      }),
     ));
   const sameHost = lines.filter((line) => comparableHost(line) === host);
   return sameHost.length > 0 ? sameHost : [new URL("/sitemap.xml", list.origin).href];
@@ -120,6 +130,11 @@ export async function readSitemapFile(
     timeoutMs?: () => number;
     /** 同じホストの順番を待つのをやめる合図（締め切り）。中断されたら取りにいかず timeout にする */
     queueSignal?: AbortSignal;
+    /**
+     * 取る側の中断の合図（購読の手続きの期限。docs/decisions/long-responses.md の 3）。取得と robots.txt の確認に
+     * 渡し、中断された robots.txt の結果を共有も保存もしない
+     */
+    signal?: AbortSignal | undefined;
   },
 ): Promise<SitemapFileResult> {
   const site = comparableHost(`https://${input.listHost}`);
@@ -130,6 +145,7 @@ export async function readSitemapFile(
     site,
     timeoutMs: input.timeoutMs ?? SITEMAP_FILE_MS,
     ...(input.queueSignal && { queueSignal: input.queueSignal }),
+    ...(input.signal && { signal: input.signal }),
   }).then<SitemapFile | SitemapFailure>((fetched) => {
     if ("status" in fetched) return fetched;
     validators = fetched.validators;
@@ -228,6 +244,7 @@ async function fetchSitemapBytes(
     site: string;
     timeoutMs: number | (() => number);
     queueSignal?: AbortSignal;
+    signal?: AbortSignal;
   },
 ): Promise<{ bytes: Uint8Array; validators: SitemapValidators } | SitemapFailure> {
   let bytes: Uint8Array;
@@ -243,6 +260,7 @@ async function fetchSitemapBytes(
       allowUrl: (target) => comparableHost(target) === input.site,
       timeoutMs: input.timeoutMs,
       ...(input.queueSignal && { queueSignal: input.queueSignal }),
+      ...(input.signal && { signal: input.signal }),
     });
     bytes = page.bytes;
     validators = { etag: page.etag ?? null, lastModified: page.lastModified ?? null };

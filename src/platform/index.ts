@@ -40,6 +40,11 @@ export interface JobQueue {
        * 自分の続きを積むときや、自動のタグ付けの判定し直し）。枠のない仕事には使えない
        */
       unlessWaiting?: boolean;
+      /**
+       * onlyIfIdle か unlessWaiting と一緒に使う。仕事の中身の userId ごとに、同じ種類の枠のある仕事でまだ終わっていない
+       * ものがこの数未満のときだけ積む（読者が開いたときに積む抜く仕事。docs/decisions/long-responses.md の 4）
+       */
+      perUserLimit?: number;
     },
   ): Promise<void>;
   enqueueDueDiscordFetches(now: Date, limit: number): Promise<number>;
