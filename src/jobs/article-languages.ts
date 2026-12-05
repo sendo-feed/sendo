@@ -69,6 +69,7 @@ export async function detectArticleLanguages(
               article.contentKey === null ? null : await platform.content.get(article.contentKey);
           } catch (error) {
             console.warn("could not read article language input", { articleId, source, error });
+            await clearFeedBudgetDeferrals(platform.db, [articleId], `language:${source}`);
             continue;
           }
         } else {
@@ -76,12 +77,17 @@ export async function detectArticleLanguages(
         }
       }
       // 本文の置き場が一時的に読めない場合、空の入力として判定済みにしない。
-      if (html === null) continue;
+      // 予算ではない理由で止まった入力元は、印を外して遅れに数える
+      if (html === null) {
+        await clearFeedBudgetDeferrals(platform.db, [articleId], `language:${source}`);
+        continue;
+      }
       let result: Awaited<ReturnType<typeof detector.detect>>;
       try {
         result = await detector.detect(html);
       } catch (error) {
         console.warn("could not detect article language", { articleId, source, error });
+        await clearFeedBudgetDeferrals(platform.db, [articleId], `language:${source}`);
         continue;
       }
       const saved = await recordArticleLanguage(platform.db, {
@@ -106,7 +112,7 @@ export async function detectArticleLanguages(
           break;
         }
         if (!(await feedBudgetFits(platform.db, articleId, ARTICLE_LANGUAGE_BYTES))) {
-          await deferForFeedBudget(platform, { articleId, kind, bytes: ARTICLE_LANGUAGE_BYTES });
+          await deferForFeedBudget(platform, { articleId, kind });
         }
       }
     }

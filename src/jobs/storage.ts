@@ -131,15 +131,36 @@ export async function reportFeedBudgetIfReached(
 
 /**
  * あとから付く行（言語判定、索引、解析）を記事のフィードの予算で断ったとき、その記事だけを後回しにし（印を付けて
- * 次に拾う時刻を後へ回す）、予算に届いていれば構造化ログに出す（docs/decisions/retention.md の 8）。bytes は書こうとした
- * 行の見積もり
+ * 次に拾う時刻を後へ回す）、構造化ログに出す（docs/decisions/retention.md の 8）
  */
 export async function deferForFeedBudget(
   platform: Pick<Platform, "db">,
-  input: { articleId: string; kind: FeedBudgetDeferralKind; bytes: number },
+  input: { articleId: string; kind: FeedBudgetDeferralKind },
 ): Promise<void> {
   await markFeedBudgetDeferral(platform.db, input);
-  await reportFeedBudgetIfReached(platform, { articleId: input.articleId }, input.bytes);
+  await reportFeedBudgetRefusal(platform, input.articleId);
+}
+
+/**
+ * あとから付く行を記事のフィードの予算で断ったことを、構造化ログ（feed_storage_budget_reached）に出す。断ったことは
+ * 書く文で分かっているので、使用量によらず出す（確保の分のせいで断ったときも出す）
+ */
+export async function reportFeedBudgetRefusal(
+  platform: Pick<Platform, "db">,
+  articleId: string,
+): Promise<void> {
+  const feed = await getRow<{ feedId: string; bytes: number; limitBytes: number }>(
+    platform.db,
+    sql`select a.feed_id as feedId, u.bytes, s.feed_limit_bytes as limitBytes
+      from articles a join feed_storage_usage u on u.feed_id = a.feed_id, storage_usage s
+      where a.id = ${articleId} and s.id = 1`,
+  );
+  if (!feed) return;
+  console.warn("feed_storage_budget_reached", {
+    feedId: feed.feedId,
+    budgetBytes: feed.limitBytes,
+    usedBytes: feed.bytes,
+  });
 }
 
 /**

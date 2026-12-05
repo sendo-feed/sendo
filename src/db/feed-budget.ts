@@ -61,17 +61,17 @@ export function feedBudgetReached(db: Database, articleId: string): Promise<bool
 }
 
 /**
- * 予算で断った記事に印を付け、次に拾う時刻を後へ回す。記事がなければ何もしない。構造化ログは呼ぶ側
+ * 予算で断った記事に印を付け、次に拾う時刻を後へ回す。記事がなければ何もしない。only は、印を付ける条件（同じ文で確かめる）。構造化ログは呼ぶ側
  * （jobs/storage.ts の deferForFeedBudget）が出す
  */
 export async function markFeedBudgetDeferral(
   db: Database,
-  input: { articleId: string; kind: FeedBudgetDeferralKind },
+  input: { articleId: string; kind: FeedBudgetDeferralKind; only?: SQL },
 ): Promise<void> {
   await db.run(sql`
     insert into feed_budget_deferrals (article_id, kind, retry_at)
     select id, ${input.kind}, ${DB_NOW_MS} + ${FEED_BUDGET_RETRY_SECONDS * 1000}
-    from articles where id = ${input.articleId}
+    from articles where id = ${input.articleId} and ${input.only ?? sql`1`}
     on conflict (article_id, kind) do update set retry_at = excluded.retry_at
   `);
 }

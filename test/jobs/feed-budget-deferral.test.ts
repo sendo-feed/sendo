@@ -5,6 +5,7 @@
  * 直接入れる（取り込みの連鎖の仕事は積めなかったことにし、定期実行が両方のフィードの記事を同じ仕事で拾う）
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { analysisRowBytes, recordAnalysis } from "../../src/db/article-analyses";
 import { readBackfill } from "../../src/db/article-analysis-backfill";
 import { recordArticleLanguage } from "../../src/db/article-languages";
 import { insertArticles } from "../../src/db/articles";
@@ -63,7 +64,13 @@ function world() {
  * 購読したフィードに、古い順の記事を入れて受信箱に配る（フィードにはもう載っていない記事。URL がないので、すぐ解析を
  * 待つ記事になる）。ageMs だけ前に取り込んだことにする
  */
-async function seed(platform: Platform, count: number, ageMs = HOUR_MS) {
+async function seed(
+  platform: Platform,
+  count: number,
+  ageMs = HOUR_MS,
+  /** 記事の行だけを大きくする（あとから付く行の大きさは変わらない） */
+  thumbnailBytes = 0,
+) {
   // 予算は、本番と同じく設定から DB に書いてから取り込む
   await configureStorage(platform.db, storageLimits(platform.configValues));
   const feed = await subscribeFeed(platform, {});
@@ -79,6 +86,9 @@ async function seed(platform: Platform, count: number, ageMs = HOUR_MS) {
       title: `タイトル ${i}`,
       summary: `要約 ${i}`,
       author: null,
+      ...(thumbnailBytes > 0 && {
+        thumbnailUrl: `https://example.com/${"t".repeat(thumbnailBytes)}`,
+      }),
       publishedAt: new Date(0),
       createdAt: new Date(now - ageMs + i),
       inCurrentFeed: false,
@@ -238,9 +248,10 @@ describe("予算を使い切ったフィードの記事だけを後回しにす�
 });
 
 describe("片付けで予算が空くと、後回しにした記事が進む", () => {
-  it("フィードの片付けのあと、次に拾う時刻が来たら書く。まだ入らない記事は、また後回しにする", async () => {
+  it("フィードの片付けのあと、次に拾う時刻が来たら、言語判定・索引・解析を書き、印を消す", async () => {
     const { platform, enqueued } = world();
-    const full = await seed(platform, 10);
+    // 記事の行を大きくして、片付けで空いた分（予算の 20%）に、残った記事のあとから付く行が収まるようにする
+    const full = await seed(platform, 10, HOUR_MS, 20 * 1024);
     await fillBudget(platform, full.feed.id);
     await schedule(platform, enqueued);
     expect(await attached(full.ids)).toEqual(full.ids.map(() => none));
@@ -263,15 +274,8 @@ describe("片付けで予算が空くと、後回しにした記事が進む", (
     await passRetryTime();
     await schedule(platform, enqueued);
 
-    // 空いた分だけ書く（言語判定の仕事が先に動くので、少なくとも言語判定は進む）
-    const after = await attached(kept);
-    expect(after.some((row) => row.language)).toBe(true);
-    // 入らなかった記事は、また後回しの印が付く
-    const marked = new Set((await deferrals(kept)).map(({ articleId }) => articleId));
-    for (const [i, row] of after.entries()) {
-      const id = kept[i] ?? "";
-      if (!row.language || !row.search || !row.analysis) expect(marked.has(id)).toBe(true);
-    }
+    expect(await attached(kept)).toEqual(kept.map(() => all));
+    expect(await deferrals(kept)).toEqual([]);
     expect(await used(platform, full.feed.id)).toBeLessThanOrEqual(
       (await readFeedStorageUsage(platform.db, full.feed.id))?.limitBytes ?? 0,
     );
@@ -350,6 +354,8 @@ describe("全体の上限でも書けない待ちは、遅れに数える（docs
       .prepare("SELECT bytes FROM storage_usage WHERE id = 1")
       .first<number>("bytes");
     setStorageLimitBytes(platform, Math.ceil(((usage ?? 0) + 1) / 1024 / 1024) * 1024 * 1024, 5);
+    // フィードの予算も使い切ったまま（両方で書けない）
+    setFeedStorageBudgetBytes(platform, await used(platform, full.feed.id));
     await testDb
       .prepare("UPDATE storage_usage SET bytes = ? WHERE id = 1")
       .bind(Math.ceil(((usage ?? 0) + 1) / 1024 / 1024) * 1024 * 1024)
@@ -405,5 +411,102 @@ describe("書く文の中の確かめ", () => {
         pipelineRevision: 2,
       }),
     ).toBe(true);
+  });
+});
+
+describe("索引の待ちが積み直されたら、印を消す", () => {
+  it("待ちの再試行の時刻を 0 にした（本文が変わった）ら印を消して数え、待ちが消えたら印も消える", async () => {
+    const { platform, enqueued } = world();
+    const full = await seed(platform, 2);
+    await fillBudget(platform, full.feed.id);
+    await schedule(platform, enqueued);
+    const [first, second] = full.ids;
+    const searchMarks = async () =>
+      (await deferrals(full.ids)).filter(({ kind }) => kind === "search").map((d) => d.articleId);
+    expect(await searchMarks()).toEqual([first, second]);
+    expect((await backlogs(platform))["article-search"]).toMatchObject({ pending: 0 });
+
+    // 本文が変わったときのトリガー（0034）と同じく、再試行の時刻を 0 にする（積み直し）
+    await testDb
+      .prepare("UPDATE article_search_pending SET retry_at = 0 WHERE article_id = ?")
+      .bind(first ?? "")
+      .run();
+    expect(await searchMarks()).toEqual([second]);
+    expect((await backlogs(platform))["article-search"]).toMatchObject({ pending: 1 });
+
+    await testDb
+      .prepare("DELETE FROM article_search_pending WHERE article_id = ?")
+      .bind(second ?? "")
+      .run();
+    expect(await searchMarks()).toEqual([]);
+  });
+});
+
+describe("索引と解析の、書く文とトリガーの予算ちょうど", () => {
+  /** 予算を、今の使用量に bytes を足した値にする */
+  async function budgetFor(platform: Platform, feedId: string, bytes: number) {
+    setFeedStorageBudgetBytes(platform, (await used(platform, feedId)) + bytes);
+    await configureStorage(platform.db, storageLimits(platform.configValues));
+  }
+
+  it("索引：予算ちょうどまでは書け、1 バイト超えは断る。トリガーは書き直しで増える分だけを断る", async () => {
+    const { platform } = world();
+    const { feed, ids } = await seed(platform, 2);
+    const [a, b] = ids as [string, string];
+    const store = (articleId: string, bytes: number) =>
+      platform.articleSearch.store({ articleId, revision: "metadata", content: "本文", bytes });
+
+    await budgetFor(platform, feed.id, 1000);
+    expect(await store(a, 1001)).toBe("feed-budget");
+    expect(await store(a, 1000)).toBe("stored");
+    expect(await store(b, 1)).toBe("feed-budget");
+
+    // 書き直し：増えるなら断り（行は変わらない）、増えなければ書ける
+    await testDb.exec(
+      `UPDATE article_search_documents SET bytes = bytes + 1 WHERE article_id = '${a}'`,
+    );
+    const bytesOf = () =>
+      testDb
+        .prepare("SELECT bytes FROM article_search_documents WHERE article_id = ?")
+        .bind(a)
+        .first<number>("bytes");
+    expect(await bytesOf()).toBe(1000);
+    await testDb.exec(
+      `UPDATE article_search_documents SET bytes = bytes - 10 WHERE article_id = '${a}'`,
+    );
+    expect(await bytesOf()).toBe(990);
+  });
+
+  it("解析：予算ちょうどまでは書け、1 バイト超えは断る。埋め込みの書き直しは増える分だけを断る", async () => {
+    const { platform } = world();
+    const { feed, ids } = await seed(platform, 2);
+    const [a, b] = ids as [string, string];
+    const record = (articleId: string, vector: Uint8Array | null, revision = 1) =>
+      recordAnalysis(platform.db, {
+        articleId,
+        summaryHash: null,
+        embedding: { revision, status: vector ? "done" : "empty", vector },
+        share: { share: 1, inclusive: true },
+      });
+    const vector = new Uint8Array(1024);
+    const row = analysisRowBytes(vector);
+
+    await budgetFor(platform, feed.id, row);
+    expect(await record(b, new Uint8Array(1025))).toBe(false);
+    expect(await record(a, vector)).toBe(true);
+    expect(await used(platform, feed.id)).toBe(
+      (await readFeedStorageUsage(platform.db, feed.id))?.limitBytes,
+    );
+    // 版を上げて同じ大きさで書き直すのは書け、大きくなる書き直しは断る
+    expect(await record(a, vector, 2)).toBe(true);
+    expect(await record(a, new Uint8Array(1028), 3)).toBe(false);
+    await testDb.exec(
+      `UPDATE article_analyses SET embedding = zeroblob(2048) WHERE article_id = '${a}'`,
+    );
+    const size = await testDb
+      .prepare("SELECT length(embedding) AS n FROM article_analyses WHERE article_id = ?")
+      .bind(a)
+      .first<number>("n");
+    expect(size).toBe(1024);
   });
 });

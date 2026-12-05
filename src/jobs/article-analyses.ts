@@ -60,6 +60,8 @@ export async function analyzeArticles(
       outcome = await analyzeArticle(platform, articleId, share);
     } catch (error) {
       console.warn("could not analyze article", { articleId, error });
+      // 予算ではない理由で止まった記事は、印を外して遅れに数える
+      await clearFeedBudgetDeferrals(platform.db, [articleId], "analysis");
       continue;
     }
     if (await settleBudgetDeferral(platform, articleId, outcome)) continue;
@@ -85,11 +87,7 @@ async function settleBudgetDeferral(
   outcome: AnalysisOutcome,
 ): Promise<boolean> {
   if (outcome === "budget") {
-    await deferForFeedBudget(platform, {
-      articleId,
-      kind: "analysis",
-      bytes: analysisRowBytes(null),
-    });
+    await deferForFeedBudget(platform, { articleId, kind: "analysis" });
     return true;
   }
   await clearFeedBudgetDeferrals(platform.db, [articleId], "analysis");

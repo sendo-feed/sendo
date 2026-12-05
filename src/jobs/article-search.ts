@@ -1,11 +1,11 @@
 import { recordBacklogProgress } from "../db/backlogs";
 import { feedBudgetReached } from "../db/feed-budget";
-import { configureStorage } from "../db/storage";
+import { configureStorage, readStorageUsage } from "../db/storage";
 import { htmlToText } from "../fetcher/parse-feed";
 import type { Platform, SearchInput } from "../platform";
 import { FIXED_VALUES } from "../platform/config-values";
 import { storageLimits } from "../platform/resolve-config-values";
-import { reportFeedBudgetIfReached } from "./storage";
+import { reportFeedBudgetRefusal } from "./storage";
 
 /*
  * 検索の索引の仕事（docs/decisions/article-search.md の 3）。索引の待ちの表に行が入る処理（取得の仕事、ページの
@@ -97,7 +97,14 @@ async function indexOne(
 ): Promise<"stored" | "deferred" | "storage-full"> {
   const { articleSearch } = platform;
   if (await feedBudgetReached(platform.db, row.articleId)) {
-    await deferForBudget(platform, row, FIXED_VALUES.searchIndexRowBytes.value);
+    // 全体の 80% でも書けないなら、全体の容量で書けない待ちとして扱う（遅れに数える。system-status.md の 2）
+    const usage = await readStorageUsage(platform.db);
+    const least = FIXED_VALUES.searchIndexRowBytes.value;
+    if (usage.bytes + least > usage.limitBytes * FIXED_VALUES.searchIndexStorageRatio.value) {
+      await articleSearch.retry(row);
+      return "storage-full";
+    }
+    await deferForBudget(platform, row);
     return "deferred";
   }
   let body = row.pageHtml;
@@ -131,15 +138,15 @@ async function indexOne(
   });
   if (result === "stored") return "stored";
   if (result === "feed-budget") {
-    await deferForBudget(platform, row, bytes);
+    await deferForBudget(platform, row);
     return "deferred";
   }
   await articleSearch.retry(row);
   return result === "storage-full" ? "storage-full" : "deferred";
 }
 
-/** 記事のフィードの予算で書けない記事を、印を付けて後へ回し、予算に届いていれば構造化ログに出す */
-async function deferForBudget(platform: SearchPlatform, row: SearchInput, bytes: number) {
+/** 記事のフィードの予算で書けない記事を、印を付けて後へ回し、構造化ログに出す */
+async function deferForBudget(platform: SearchPlatform, row: SearchInput) {
   await platform.articleSearch.retry(row, { feedBudget: true });
-  await reportFeedBudgetIfReached(platform, { articleId: row.articleId }, bytes);
+  await reportFeedBudgetRefusal(platform, row.articleId);
 }

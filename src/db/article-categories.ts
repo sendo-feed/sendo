@@ -7,8 +7,8 @@ import type { Database } from ".";
 
 /**
  * 取り込んだ記事のフィードのカテゴリを、1 つの文でまとめて入れる（docs/decisions/article-analysis.md の 8）。
- * 記事があることを同じ文で確かめる。もう入っている位置は変えない（やり直しても同じ結果）。上限を超える
- * 行は、容量のトリガーが入れない
+ * 記事があることを同じ文で確かめる。もう入っている位置は変えない（やり直しても同じ結果）。上限か、記事のフィードの
+ * 予算（docs/decisions/retention.md の 8）を超える行は、容量のトリガーが入れない（入れ直さず、カテゴリなしで解析する）
  */
 export async function insertArticleCategories(
   db: Database,

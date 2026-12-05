@@ -119,14 +119,16 @@ export function createSqliteArticleSearch(db: Database): ArticleSearch {
         update article_search_pending set retry_at = unixepoch() + ${FEED_BUDGET_RETRY_SECONDS}
         where article_id = ${input.articleId} and ${unchanged}
       `);
-      // 待ちが残っていれば、予算で後回しにした印を付ける（待ちが消えていれば、記事の存在の確かめで付かない）
+      // 待ちが残っていて、積み直されていなければ（再試行の時刻が先にある）、予算で後回しにした印を付ける。同じ文で確かめる
       if (options.feedBudget) {
-        const waiting = await getRow<{ found: number }>(
-          db,
-          sql`select 1 as found from article_search_pending where article_id = ${input.articleId}`,
-        );
-        if (waiting)
-          await markFeedBudgetDeferral(db, { articleId: input.articleId, kind: "search" });
+        await markFeedBudgetDeferral(db, {
+          articleId: input.articleId,
+          kind: "search",
+          only: sql`exists (
+            select 1 from article_search_pending
+            where article_id = ${input.articleId} and retry_at > unixepoch()
+          )`,
+        });
       } else {
         await clearFeedBudgetDeferrals(db, [input.articleId], "search");
       }
