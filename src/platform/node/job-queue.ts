@@ -26,8 +26,12 @@
  *   フィードを出す側が積ませた行の数で、積み直しの書き込みを休みなく続けさせない）。積み直した行の時期が来たら、
  *   見回りを待たずにループを起こす
  * - 取り出しの途中で文が失敗しても、同じ回に取り出した分は動かす（終わったときに予算と予約を返す）。残りは次の回で拾う
- * - 外への取得の時間の予算を使い切ったもとの仕事の後回し（docs/decisions/fetch.md の 4）は、外の仕事を選ぶ順（pickNext）
- *   に足す
+ * - 外への取得の時間の予算を使い切ったもと（docs/decisions/fetch.md の 3、4。fetcher/fetch-time-budget.ts）の仕事
+ *   （ページから抜く仕事（開いたときに積んだ仕事を除く）と、記事の一覧のページから作るフィードの記事のページの仕事）は、
+ *   ほかに今動かせる外の仕事がある間は後回しにする。候補を、使い切ったもとの仕事とそれ以外に分けて読み、それ以外を
+ *   今までどおりに選び終え、取り分の先頭で止まらず、読んでいない候補も残っていないときだけ、使い切ったもとの仕事を
+ *   今までどおりの順で選ぶ。後回しの行も「待ち」に数える。取り出す順を変えるだけで、行は変えない（取り出した回数、
+ *   やり直しの回数、待ちの行の試した回数、PDF の試みには数えない）。フィードの取得の仕事は後回しにしない
  *
  * 取り出した仕事を 1 回動かすごとに、実行の記録を 1 行残す（docs/decisions/system-status.md の 1）。
  * 記録は、仕事の行を消すかやり直しに回す前に入れる。記録に失敗しても、仕事の結果は変えない
@@ -55,6 +59,7 @@ import { alias } from "drizzle-orm/sqlite-core";
 import type { Database } from "../../db";
 import { discordDueAt } from "../../db/discord";
 import {
+  articles,
   discordConnections,
   feeds,
   type JobRunResult,
@@ -177,6 +182,27 @@ const FETCH_JOB_TYPE_LIST = Object.keys(
   FETCH_JOB_CATEGORIES,
 ) as (keyof typeof FETCH_JOB_CATEGORIES)[];
 
+/**
+ * 時間の予算を使い切ったもとなら後回しにする外の仕事（docs/decisions/fetch.md の 4）。フィードの取得の仕事は含めない
+ */
+const DEFERRABLE_FETCH_JOB_TYPES: readonly string[] = ["extract-page", "fetch-page-articles"];
+
+/**
+ * 後回しにできる仕事の取得のもと（docs/decisions/fetch.md の 3）。ページから抜く仕事は記事のフィード（開いたときに積んだ
+ * 仕事は、読者が開いたときの取得なので null）、記事の一覧のページから作るフィードの記事のページの仕事はそのフィード。
+ * ほかの仕事と、記事がない（片付けられた）仕事は null（後回しにしない）。CASE は条件の順に確かめるので、中身の読めない
+ * 行の JSON は読まない
+ */
+const deferrableSourceSql = sql<string | null>`(case
+  when ${jobTypeSql} = 'fetch-page-articles' then json_extract(${jobQueue.job}, '$.feedId')
+  when ${jobTypeSql} = 'extract-page' then (case
+    when coalesce(json_extract(${jobQueue.job}, '$.interactive'), 0) = 0 then (
+      select ${articles.feedId} from ${articles}
+      where ${articles.id} = json_extract(${jobQueue.job}, '$.articleId')
+    )
+  end)
+end)`;
+
 /** 外の仕事の候補 */
 type FetchCandidate = {
   id: string;
@@ -206,10 +232,8 @@ type Claimed = { row: JobRow; release: () => void };
 /**
  * 次に確かめる外の仕事の候補を選び、pending から外す。使っている量が取り分に満たない区分の仕事を先にし、2 つの区分が
  * ともに取り分に満たないか、ともに取り分以上なら、取り出す順の早いほうにする。head は、選んだ候補が取り分に満たない
- * 区分の順の先頭か（動かせなければ空くのを待つ）。
- *
- * 外への取得の時間の予算を使い切ったもとの仕事の後回し（docs/decisions/fetch.md の 4）は、ここで、ほかに今動かせる
- * 外の仕事がある間は選ばないようにして入れる
+ * 区分の順の先頭か（動かせなければ空くのを待つ）。時間の予算を使い切ったもとの仕事（docs/decisions/fetch.md の 4）は、
+ * 呼ぶ側が別に読んで、ほかを選び終えたあとに渡す
  */
 function pickNext(
   pending: Record<FetchJobCategory, FetchCandidate[]>,
@@ -275,6 +299,11 @@ export function createSqliteJobQueue(
      * （同じホストの順番を扱わないテスト）
      */
     sameHostCheck?: SameHostCheck;
+    /**
+     * 外への取得の時間の予算（docs/decisions/fetch.md の 3。fetcher/fetch-time-budget.ts）。取り出すときに、予算を
+     * 使い切ったもとを聞き、その仕事を後回しにする（同じく 4）。省くと後回しにしない（時間の予算を扱わないテスト）
+     */
+    fetchTimeBudget?: { exhaustedSources(at: number): string[] };
     /**
      * ジョブの表が変わった（仕事を積んで行ができた・取り出した・終えた）あとに呼ぶ。今の状態が変わったことの
      * 知らせ（docs/decisions/system-status.md の 15）に使う。投げても仕事の流れは変えない
@@ -399,13 +428,29 @@ export function createSqliteJobQueue(
     return rows;
   }
 
-  /** 外の仕事の候補。区分ごとに、取り出す順（積み直す前の時期、なければ時期の早い順）に読む */
+  /**
+   * 外の仕事の候補。区分ごとに、取り出す順（積み直す前の時期、なければ時期の早い順）に読む。exhausted は時間の予算を
+   * 使い切ったもと。deferred なら、そのもとの後回しにする仕事だけを、そうでなければそれ以外を読む
+   */
   async function fetchCandidates(
     category: FetchJobCategory,
     at: Date,
     after: ReadPosition | null,
+    exhausted: readonly string[],
+    deferred: boolean,
   ): Promise<FetchCandidate[]> {
-    const types = FETCH_JOB_TYPE_LIST.filter((type) => FETCH_JOB_CATEGORIES[type] === category);
+    const types = FETCH_JOB_TYPE_LIST.filter(
+      (type) =>
+        FETCH_JOB_CATEGORIES[type] === category &&
+        (!deferred || DEFERRABLE_FETCH_JOB_TYPES.includes(type)),
+    );
+    if (deferred && (exhausted.length === 0 || types.length === 0)) return [];
+    const bySource =
+      exhausted.length === 0
+        ? undefined
+        : deferred
+          ? inArray(deferrableSourceSql, [...exhausted])
+          : or(isNull(deferrableSourceSql), notInArray(deferrableSourceSql, [...exhausted]));
     const orderAt = sql<number>`coalesce(${jobQueue.firstRunAt}, ${jobQueue.runAt})`;
     const rows = await db
       .select({
@@ -429,6 +474,7 @@ export function createSqliteJobQueue(
         and(
           readyCondition(at),
           inArray(jobTypeSql, types),
+          bySource,
           after === null
             ? undefined
             : sql`(${orderAt} > ${after.orderAt} or (${orderAt} = ${after.orderAt} and ${jobQueue.id} > ${after.id}))`,
@@ -550,11 +596,18 @@ export function createSqliteJobQueue(
     for (let reads = 0; claimed.length < limit; reads++) {
       if (reads >= FETCH_CANDIDATE_READS_PER_CLAIM) return true;
       const at = now();
+      // 時間の予算を使い切ったもと（docs/decisions/fetch.md の 4）。取り出すときに確かめる
+      const exhausted = options.fetchTimeBudget?.exhaustedSources(at.getTime()) ?? [];
       // 前の回の続きから読む区分では、読んだ候補は順の先頭ではない（先頭は積み直した行）
       const continued = { feed: readFrom.feed !== null, content: readFrom.content !== null };
       const pending: Record<FetchJobCategory, FetchCandidate[]> = {
-        feed: await fetchCandidates("feed", at, readFrom.feed),
-        content: await fetchCandidates("content", at, readFrom.content),
+        feed: await fetchCandidates("feed", at, readFrom.feed, exhausted, false),
+        content: await fetchCandidates("content", at, readFrom.content, exhausted, false),
+      };
+      // 使い切ったもとの仕事。ほかを選び終えてから選ぶ。いつも順の先頭から読む
+      const deferred: Record<FetchJobCategory, FetchCandidate[]> = {
+        feed: await fetchCandidates("feed", at, null, exhausted, true),
+        content: await fetchCandidates("content", at, null, exhausted, true),
       };
       // 読んだ数が上限に届いた区分には、読んでいない待ちがあるかもしれない。読み直すときと次の回は、その後ろから読む
       const more = {
@@ -565,67 +618,109 @@ export function createSqliteJobQueue(
         const last = pending[category].at(-1);
         readFrom[category] = more[category] && last ? { orderAt: last.orderAt, id: last.id } : null;
       }
-      // 待ち（時期が来ていて、枠と Discord の待機で止められていない行）のうち、まだ取り出しも積み直しもしていない数
-      const waiting = { feed: pending.feed.length, content: pending.content.length };
-      let requeued = false;
-      let blocked = false;
-      const skipped: Record<FetchJobCategory, SkipState> = {
+      // 待ち（時期が来ていて、枠と Discord の待機で止められていない行）のうち、まだ取り出しも積み直しもしていない数。
+      // 後回しにしている行も数える（後回しは順だけを変え、その区分の取り分は守る。docs/decisions/jobs.md の 2）
+      const waiting = {
+        feed: pending.feed.length + deferred.feed.length,
+        content: pending.content.length + deferred.content.length,
+      };
+      const before = claimed.length;
+      const first = await claimFrom(pending, waiting, more, claimed, limit, at, {
         feed: continued.feed ? "continued" : false,
         content: continued.content ? "continued" : false,
-      };
-      while (claimed.length < limit) {
-        const next = pickNext(pending, budget, skipped);
-        if (next === null) break;
-        const { candidate, head, passedHead } = next;
-        // 飛ばした本当の先頭がある区分が取り分に満たなくなったら、この回を打ち切り、次の回に先頭から読み直す
-        if (passedHead) {
-          blocked = true;
-          break;
+      });
+      let { blocked, requeued } = first;
+      const deferredCount = deferred.feed.length + deferred.content.length;
+      if (deferredCount > 0) {
+        if (claimed.length > before) {
+          // フィードの ID と URL は出さない
+          console.info("deferred fetch jobs of sources over the fetch time budget", {
+            deferred: deferredCount,
+            claimed: claimed.length - before,
+          });
         }
-        const { category } = candidate;
-        const opposite = category === "feed" ? "content" : "feed";
-        const otherWaiting = waiting[opposite] > 0 || more[opposite];
-        if (!budget.canStart(category, candidate.bytes, otherWaiting)) {
-          // 取り分に満たない区分の先頭が動かせなければ、ほかも新しく動かさずに空くのを待つ
-          if (head) {
-            blocked = true;
-            break;
-          }
-          if (skipped[category] === false) skipped[category] = "passed";
-          continue;
+        // ほかに今動かせる外の仕事がない（選び終え、取り分の先頭で止まらず、読んでいない候補もない）ときだけ、使い切った
+        // もとの仕事を、今までどおりの順で選ぶ
+        if (!blocked && claimed.length < limit && !more.feed && !more.content) {
+          const second = await claimFrom(deferred, waiting, more, claimed, limit, at, {
+            feed: false,
+            content: false,
+          });
+          blocked = second.blocked;
+          requeued ||= second.requeued;
         }
-        const decision =
-          candidate.job && options.sameHostCheck
-            ? await options.sameHostCheck(candidate.job, at)
-            : { release: noop };
-        if ("requeueMs" in decision) {
-          await requeue(candidate, at, decision.requeueMs);
-          waiting[category]--;
-          requeued = true;
-          continue;
-        }
-        let row: JobRow | undefined;
-        try {
-          row = await claimById(candidate, at);
-        } finally {
-          if (row === undefined) decision.release();
-        }
-        waiting[category]--;
-        if (row === undefined) continue;
-        // 確保と予約を、取り出した行と一緒に返す（ここから先で投げないので、返し漏れない）
-        const releaseBudget = budget.reserve(category, candidate.bytes);
-        claimed.push({
-          row,
-          release: () => {
-            releaseBudget();
-            decision.release();
-          },
-        });
       }
       // 積み直しで時期の来た行が減ったときだけ、読んでいない待ちを読み直す
       if (blocked || !requeued || !(more.feed || more.content)) return false;
     }
     return false;
+  }
+
+  /**
+   * 読んだ候補から、予算と取り分の中で limit 個まで選んで取り出す。同じホストの順番を待つ行は積み直す。blocked は、
+   * 取り分に満たない区分の先頭が動かせずに止めたか、requeued は積み直した行があったか
+   */
+  async function claimFrom(
+    pending: Record<FetchJobCategory, FetchCandidate[]>,
+    waiting: Record<FetchJobCategory, number>,
+    more: Record<FetchJobCategory, boolean>,
+    claimed: Claimed[],
+    limit: number,
+    at: Date,
+    skipped: Record<FetchJobCategory, SkipState>,
+  ): Promise<{ blocked: boolean; requeued: boolean }> {
+    let requeued = false;
+    let blocked = false;
+    while (claimed.length < limit) {
+      const next = pickNext(pending, budget, skipped);
+      if (next === null) break;
+      const { candidate, head, passedHead } = next;
+      // 飛ばした本当の先頭がある区分が取り分に満たなくなったら、この回を打ち切り、次の回に先頭から読み直す
+      if (passedHead) {
+        blocked = true;
+        break;
+      }
+      const { category } = candidate;
+      const opposite = category === "feed" ? "content" : "feed";
+      const otherWaiting = waiting[opposite] > 0 || more[opposite];
+      if (!budget.canStart(category, candidate.bytes, otherWaiting)) {
+        // 取り分に満たない区分の先頭が動かせなければ、ほかも新しく動かさずに空くのを待つ
+        if (head) {
+          blocked = true;
+          break;
+        }
+        if (skipped[category] === false) skipped[category] = "passed";
+        continue;
+      }
+      const decision =
+        candidate.job && options.sameHostCheck
+          ? await options.sameHostCheck(candidate.job, at)
+          : { release: noop };
+      if ("requeueMs" in decision) {
+        await requeue(candidate, at, decision.requeueMs);
+        waiting[category]--;
+        requeued = true;
+        continue;
+      }
+      let row: JobRow | undefined;
+      try {
+        row = await claimById(candidate, at);
+      } finally {
+        if (row === undefined) decision.release();
+      }
+      waiting[category]--;
+      if (row === undefined) continue;
+      // 確保と予約を、取り出した行と一緒に返す（ここから先で投げないので、返し漏れない）
+      const releaseBudget = budget.reserve(category, candidate.bytes);
+      claimed.push({
+        row,
+        release: () => {
+          releaseBudget();
+          decision.release();
+        },
+      });
+    }
+    return { blocked, requeued };
   }
 
   async function remove(id: string): Promise<void> {

@@ -1,5 +1,6 @@
 import { isDiscordAccessDeniedCode, readDiscordErrorCode } from "../../discord/access-denied";
 import { FetchFeedError, parseRetryAfter } from "../../fetcher/fetch-feed";
+import { FETCH_KINDS } from "../../fetcher/fetch-kinds";
 import { readLimited } from "../../lib/read-limited";
 import {
   type ExternalCallCounter,
@@ -10,7 +11,8 @@ import {
 const API = "https://discord.com";
 const VERSION = "/api/v10/";
 const MAX_RATE_LIMIT_BODY = 4096;
-const REQUEST_TIMEOUT_MS = 10_000;
+/** 順番を待ったあとに当てる期限。「Discord の REST」の期限（docs/decisions/fetch.md の 2） */
+const REQUEST_TIMEOUT_MS = FETCH_KINDS["discord-rest"].timeoutMs;
 
 function secondsAsMilliseconds(value: string | number | null): number | undefined {
   if (value === null || (typeof value === "string" && !/^\d+(?:\.\d+)?$/.test(value))) {

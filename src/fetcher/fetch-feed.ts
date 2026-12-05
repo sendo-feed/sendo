@@ -1,9 +1,16 @@
 import { readLimited, readPrefix, TooLargeError } from "../lib/read-limited";
+import { FIXED_VALUES } from "../platform/config-values";
+import { ExternalFetch } from "./fetch-kinds";
 import { toFetchableUrl, UrlNotAllowedError } from "./url-guard";
 
 export type FetchFeedOptions = {
   /** 取得に使う fetch。テストや移植先で差し替えられるように受け取る */
   fetch: typeof fetch;
+  /**
+   * 取得の種類（docs/decisions/fetch.md の 2）。省くと「フィード」。アイコンを探すサイトのページは「アイコンのページ」。
+   * timeoutMs と maxBytes は、種類の期限と大きさより短く・小さくだけできる
+   */
+  kind?: "feed" | "icon-page";
   etag?: string | null | undefined;
   lastModified?: string | null | undefined;
   timeoutMs?: number;
@@ -66,9 +73,9 @@ const ACCEPT = [
 ].join(", ");
 
 /** フィードの本体の大きさの上限（docs/decisions/fetch.md の 2 の「フィード」） */
-export const FEED_MAX_BYTES = 5 * 1024 * 1024;
+export const FEED_MAX_BYTES = FIXED_VALUES.feedFetchBytes.value;
 
-const DEFAULTS = { timeoutMs: 15_000, maxBytes: FEED_MAX_BYTES, maxRedirects: 5 };
+const MAX_REDIRECTS = 5;
 
 /**
  * フィードを取得する。
@@ -78,17 +85,22 @@ const DEFAULTS = { timeoutMs: 15_000, maxBytes: FEED_MAX_BYTES, maxRedirects: 5 
  * - 時間と大きさに上限を設け、文字コードは Content-Type か XML の宣言から決める
  */
 export async function fetchFeed(url: string, options: FetchFeedOptions): Promise<FetchFeedResult> {
-  const { timeoutMs, maxBytes, maxRedirects } = { ...DEFAULTS, ...options };
-  const signal = AbortSignal.timeout(timeoutMs);
+  const maxRedirects = options.maxRedirects ?? MAX_REDIRECTS;
+  let current = guard(url);
+  // 種類の期限と大きさは、共通の取得の仕組みが当てる（docs/decisions/fetch.md の 2）
+  const external = new ExternalFetch(options.kind ?? "feed", options.fetch, {
+    timeoutMs: options.timeoutMs,
+    maxBytes: options.maxBytes,
+  });
+  const { signal, maxBytes } = external;
 
   const headers = new Headers({ accept: ACCEPT, "user-agent": USER_AGENT });
   if (options.etag) headers.set("if-none-match", options.etag);
   if (options.lastModified) headers.set("if-modified-since", options.lastModified);
 
-  let current = guard(url);
   try {
     for (let redirects = 0; ; redirects++) {
-      const res = await options.fetch(current, { headers, redirect: "manual", signal });
+      const res = await external.fetch(current, { headers, redirect: "manual" });
 
       if (isRedirect(res.status)) {
         await res.body?.cancel();
@@ -143,11 +155,15 @@ export async function fetchFeed(url: string, options: FetchFeedOptions): Promise
   } catch (error) {
     if (error instanceof FetchFeedError) throw error;
     if (error instanceof TooLargeError) throw new FetchFeedError("too_large", error.message);
-    if (signal.aborted) throw new FetchFeedError("timeout", `timed out after ${timeoutMs}ms`);
+    if (signal.aborted) {
+      throw new FetchFeedError("timeout", `timed out after ${external.timeoutMs}ms`);
+    }
     if (error instanceof Error && isDnsLookupError(error.cause)) {
       throw new FetchFeedError("dns", "DNS resolution failed");
     }
     throw new FetchFeedError("network", error instanceof Error ? error.message : String(error));
+  } finally {
+    external.end();
   }
 }
 

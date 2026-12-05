@@ -22,6 +22,7 @@ export const robots = new RobotsCache();
 /** 行儀よく取るときに、fetchPage に渡せるもの */
 export type PoliteFetchOptions = Pick<
   FetchPageOptions,
+  | "kind"
   | "conditional"
   | "maxBytes"
   | "maxRedirects"

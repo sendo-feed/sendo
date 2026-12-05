@@ -1589,6 +1589,39 @@ export const FIXED_VALUES = {
     unit: "seconds",
     decision: { file: "feed-relocation.md", item: "2" },
   },
+  // 外への取得の共通の守り（docs/decisions/fetch.md）。表のうち、ほかの決定の値（pageFetchSeconds など）はそちらを使う
+  /** 「フィード」の期限 */
+  feedFetchSeconds: { value: 15, unit: "seconds", decision: { file: "fetch.md", item: "2" } },
+  /** 「フィード」の大きさ */
+  feedFetchBytes: { value: 5242880, unit: "bytes", decision: { file: "fetch.md", item: "2" } },
+  /** 「本文の画像」の期限（画像と画像のページ） */
+  pageImageFetchSeconds: { value: 15, unit: "seconds", decision: { file: "fetch.md", item: "2" } },
+  /** 「アイコン」の期限 */
+  iconFetchSeconds: { value: 5, unit: "seconds", decision: { file: "fetch.md", item: "2" } },
+  /** 「アイコン」の大きさ */
+  iconFetchBytes: { value: 10485760, unit: "bytes", decision: { file: "fetch.md", item: "2" } },
+  /** 「アイコンのページ」の期限 */
+  iconPageFetchSeconds: { value: 5, unit: "seconds", decision: { file: "fetch.md", item: "2" } },
+  /** 「アイコンのページ」の大きさ */
+  iconPageFetchBytes: { value: 2097152, unit: "bytes", decision: { file: "fetch.md", item: "2" } },
+  /** 「サイトマップ」の期限（1 つのファイル） */
+  sitemapFileSeconds: { value: 10, unit: "seconds", decision: { file: "fetch.md", item: "2" } },
+  /** 「Discord の REST」の期限 */
+  discordRestSeconds: { value: 10, unit: "seconds", decision: { file: "fetch.md", item: "2" } },
+  /** 「Discord の REST」の大きさ */
+  discordRestBytes: { value: 2097152, unit: "bytes", decision: { file: "fetch.md", item: "2" } },
+  /** 取得のもとごとに、相手の応答を待った時間の合計を数える窓 */
+  fetchSourceWindowMinutes: {
+    value: 60,
+    unit: "minutes",
+    decision: { file: "fetch.md", item: "3" },
+  },
+  /** 窓の中の、取得のもとごとの時間の予算。合計がこれ以上なら使い切ったもと */
+  fetchSourceBudgetMinutes: {
+    value: 15,
+    unit: "minutes",
+    decision: { file: "fetch.md", item: "3" },
+  },
   // Discord チャンネルの購読（docs/decisions/discord.md）
   discordInitialMessagesCount: {
     value: 20,

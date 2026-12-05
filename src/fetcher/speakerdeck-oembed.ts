@@ -40,6 +40,7 @@ export async function fetchSpeakerdeckSlideId(
   let bytes: Uint8Array;
   try {
     const page = await politeFetchPage(platform, url, ticket, {
+      kind: "oembed",
       accept: "application/json",
       anyMediaType: true,
       maxBytes: OEMBED_BYTES,

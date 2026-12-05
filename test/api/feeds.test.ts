@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { insertArticles } from "../../src/db/articles";
 import { deliverNewArticles } from "../../src/db/inbox";
+import { FETCH_KINDS } from "../../src/fetcher/fetch-kinds";
 import { createPageFeedReader, loadNativeModule } from "../../src/platform/node/native";
 import { NATIVE_MODULE, testDb } from "../db";
 import {
@@ -226,9 +227,8 @@ describe("POST /api/v1/feeds", () => {
     });
 
     it("時間切れも一時的なエラーとして返す", async () => {
-      // 15 秒を待たないよう、取得の打ち切りだけを短くする
-      const timeout = AbortSignal.timeout.bind(AbortSignal);
-      vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => timeout(Math.min(ms, 20)));
+      // 15 秒を待たないよう、取得の期限（共通の取得の仕組みのタイマー）の時計だけを進める
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       const { fetch } = fakeFetch(
         (_url, init) =>
           new Promise<Response>((_resolve, reject) => {
@@ -238,7 +238,17 @@ describe("POST /api/v1/feeds", () => {
       const { platform } = createTestPlatform({ fetch });
 
       try {
-        const res = await subscribe(platform, { url });
+        let res: Response | undefined;
+        const pending = Promise.resolve(subscribe(platform, { url })).then((response) => {
+          res = response;
+        });
+        // 期限のタイマーを置くのは、購読の手続きが取りにいくとき。返るまで、1 秒ずつ進める
+        for (let waited = 0; res === undefined; waited += 1000) {
+          expect(waited).toBeLessThanOrEqual(FETCH_KINDS.feed.timeoutMs + 5000);
+          await vi.advanceTimersByTimeAsync(1000);
+        }
+        await pending;
+        if (res === undefined) throw new Error("no response");
 
         expect(res.status).toBe(422);
         const error = await errorOf(res);
@@ -246,7 +256,7 @@ describe("POST /api/v1/feeds", () => {
         expect(error.message).toContain("timed out");
         expect(error.message).toContain(TEMPORARY);
       } finally {
-        vi.restoreAllMocks();
+        vi.useRealTimers();
       }
     });
 

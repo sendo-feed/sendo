@@ -3,7 +3,18 @@
  * （src/platform/node/job-queue.ts、docs/decisions/jobs.md）。仕事は 1 つずつ積み、1 つずつ受け取る形で書く。
  * 1 つの仕事が扱う量には上限を置き、残りは次の仕事か定期実行に回す（docs/decisions/jobs.md の 4）。
  * 定期実行の中身は schedule.ts の runScheduled。
+ *
+ * 外へ取りにいく仕事は、仕事のもとのフィードを取得のもととして、fetch に印を付けて動かす（docs/decisions/fetch.md の
+ * 3。fetcher/fetch-time-budget.ts）。仕事の中の取得は、どのホストへのものも、そのもとの時間の予算に数える。開いたときに
+ * 積んだ抜く仕事（印の付いた extract-page）は、読者が開いたときの取得として、数えない
  */
+import { eq } from "drizzle-orm";
+import { articles } from "../db/schema";
+import {
+  type FetchTimeBudget,
+  fetchTimeBudget,
+  withFetchSource,
+} from "../fetcher/fetch-time-budget";
 import { extractPageContentOnce } from "../fetcher/page-content";
 import type { Platform } from "../platform";
 import { analyzeArticles, runAnalysisBackfill } from "./article-analyses";
@@ -24,8 +35,48 @@ import { runPageArticles } from "./page-articles";
 import { runJudgeTags, runRejudgeTags } from "./tag-judging";
 import { maintainTranslations, runDecideTranslations, runTranslateArticle } from "./translations";
 
-/** キューから受け取った仕事を1つ実行する。例外を投げたら、キューがやり直す */
-export async function runJob(platform: Platform, job: Job): Promise<void> {
+/**
+ * キューから受け取った仕事を1つ実行する。例外を投げたら、キューがやり直す。options.fetchTimeBudget は、外への取得の
+ * 時間の予算（省くとプロセスの中で 1 つのもの。テストで差し替える）
+ */
+export async function runJob(
+  platform: Platform,
+  job: Job,
+  options: { fetchTimeBudget?: FetchTimeBudget } = {},
+): Promise<void> {
+  const source = await fetchSourceOfJob(platform, job);
+  const scoped =
+    source === null
+      ? platform
+      : withFetchSource(platform, source, options.fetchTimeBudget ?? fetchTimeBudget);
+  await runJobWith(scoped, job);
+}
+
+/**
+ * 仕事の取得のもと（docs/decisions/fetch.md の 3）。外へ取りにいく仕事は、そのもとのフィード（記事を扱う仕事は、記事の
+ * フィード。Discord は購読ごとのフィード）。外へ取りにいかない仕事と、開いたときに積んだ抜く仕事は null
+ */
+async function fetchSourceOfJob(platform: Pick<Platform, "db">, job: Job): Promise<string | null> {
+  switch (job.type) {
+    case "fetch-feed":
+    case "fetch-discord":
+    case "fetch-page-articles":
+      return job.feedId;
+    case "extract-page": {
+      if (job.interactive === true) return null;
+      const article = await platform.db
+        .select({ feedId: articles.feedId })
+        .from(articles)
+        .where(eq(articles.id, job.articleId))
+        .get();
+      return article?.feedId ?? null;
+    }
+    default:
+      return null;
+  }
+}
+
+async function runJobWith(platform: Platform, job: Job): Promise<void> {
   switch (job.type) {
     case "index-article-search": {
       await indexArticleSearch(platform);

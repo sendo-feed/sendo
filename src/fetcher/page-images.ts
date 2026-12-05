@@ -8,6 +8,7 @@ import type { PageImageProcessor } from "../platform";
 import { FIXED_VALUES } from "../platform/config-values";
 import type { FetchImageOptions } from "./fetch-image";
 import { fetchImageOrPage } from "./fetch-image";
+import { inheritFetchSource } from "./fetch-time-budget";
 import type { RustWorkArea } from "./rust-work-area";
 
 export const PAGE_IMAGE_LIMITS = {
@@ -89,10 +90,11 @@ export function createPageFetchBudget(baseFetch: typeof fetch): PageFetchBudget 
       headers: response.headers,
     });
   };
+  // 包んだ fetch にも、取得のもとの印を写す（取った時間を、もとの予算に数える。docs/decisions/fetch.md の 3）
   return {
     signal,
-    fetch: fetcher,
-    resourceFetch,
+    fetch: inheritFetchSource(baseFetch, fetcher),
+    resourceFetch: inheritFetchSource(baseFetch, resourceFetch),
     remainingBytes: () => remainingBytes,
     exhausted: () =>
       signal.aborted || requests >= PAGE_IMAGE_LIMITS.requests || remainingBytes <= 0,

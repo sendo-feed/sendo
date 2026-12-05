@@ -11,6 +11,7 @@
 import { readPrefix } from "../lib/read-limited";
 import { FIXED_VALUES } from "../platform/config-values";
 import { USER_AGENT } from "./fetch-feed";
+import { ExternalFetch } from "./fetch-kinds";
 import { toFetchableUrl, UrlNotAllowedError } from "./url-guard";
 
 /** 照合に使う製品トークン（USER_AGENT の先頭） */
@@ -271,16 +272,13 @@ function encodeUtf8(char: string): string {
   }
 }
 
-const DEFAULTS = {
-  timeoutMs: FIXED_VALUES.robotsFetchSeconds.value * 1000,
-  maxBytes: FIXED_VALUES.robotsBytes.value,
-  maxRedirects: FIXED_VALUES.robotsRedirectsCount.value,
-};
+const MAX_REDIRECTS = FIXED_VALUES.robotsRedirectsCount.value;
 
 /**
  * オリジンの robots.txt を取りにいく。例外は投げない（届かなければ unreachable）。
  *
- * - フィードと同じ守り：toFetchableUrl、リダイレクトごとの確認、時間の上限。接続する IP の確認は、
+ * - フィードと同じ守り：toFetchableUrl、リダイレクトごとの確認。時間と大きさの上限は「robots.txt」の種類として、
+ *   共通の取得の仕組みが当てる（docs/decisions/fetch.md の 2）。接続する IP の確認は、
  *   緩衝層の fetch（platform/node/safe-fetch.ts）が行う
  * - 最初の maxBytes だけを読み、そこで切れた最後の行は捨てる
  * - 2xx は読む。429 を除く 4xx はない（すべて許可）。429、5xx と届かないときは unreachable（すべて不許可）。
@@ -291,14 +289,18 @@ export async function fetchRobotsTxt(
   origin: string,
   options: { fetch: typeof fetch; timeoutMs?: number; maxBytes?: number; maxRedirects?: number },
 ): Promise<RobotsTxt> {
-  const { timeoutMs, maxBytes, maxRedirects } = { ...DEFAULTS, ...options };
-  const signal = AbortSignal.timeout(timeoutMs);
+  const maxRedirects = options.maxRedirects ?? MAX_REDIRECTS;
+  const external = new ExternalFetch("robots", options.fetch, {
+    timeoutMs: options.timeoutMs,
+    maxBytes: options.maxBytes,
+  });
+  const { signal, maxBytes } = external;
   const headers = { accept: "text/plain,*/*;q=0.1", "user-agent": USER_AGENT };
 
   try {
     let current = toFetchableUrl(new URL("/robots.txt", origin));
     for (let redirects = 0; ; redirects++) {
-      const res = await options.fetch(current, { headers, redirect: "manual", signal });
+      const res = await external.fetch(current, { headers, redirect: "manual" });
 
       if ([301, 302, 303, 307, 308].includes(res.status)) {
         await res.body?.cancel();
@@ -338,6 +340,8 @@ export async function fetchRobotsTxt(
       return { status: "unreachable", reason: "blocked_url" };
     }
     return { status: "unreachable", reason: "network" };
+  } finally {
+    external.end();
   }
 }
 
