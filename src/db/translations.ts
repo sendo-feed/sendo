@@ -340,8 +340,8 @@ export async function listArticleUrls(
 }
 
 /**
- * まだ訳すかどうかを決めていない（訳文の行がない）、取り込んでから 1 日以内の記事（決める仕事を積む
- * 先。docs/decisions/jobs.md の 13）
+ * まだ訳すかどうかを決めていない（訳文の行がない）、取り込んでから 1 日以内の、Discord でない記事（決める
+ * 仕事を積む先。docs/decisions/jobs.md の 13。Discord の投稿は決める仕事が行を作らないので積まない。translation.md の 2）
  */
 export async function listUndecidedArticles(
   db: Database,
@@ -349,12 +349,12 @@ export async function listUndecidedArticles(
 ): Promise<string[]> {
   if (articleIds.length === 0) return [];
   const rows = await db.all<{ id: string }>(
-    sql`select a.id from articles a
+    sql`select a.id from articles a join feeds f on f.id = a.feed_id
       where a.id in (${sql.join(
         articleIds.map((id) => sql`${id}`),
         sql`, `,
       )})
-        and a.created_at > ${DB_NOW_MS} - ${DECIDE_WINDOW_MS}
+        and a.created_at > ${DB_NOW_MS} - ${DECIDE_WINDOW_MS} and f.discord_cursor is null
         and not exists (select 1 from article_translations t where t.article_id = a.id)
       order by a.id`,
   );

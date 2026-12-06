@@ -1,10 +1,19 @@
 import { createClient } from "@libsql/client";
-import { eq } from "drizzle-orm";
+import { eq, inArray } from "drizzle-orm";
 import { readMigrationFiles } from "drizzle-orm/migrator";
-import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { connectDiscord, disconnectDiscord, insertDiscordArticles } from "../../src/db/discord";
 import { findFeedByUrl, getFeed } from "../../src/db/feeds";
-import { articles, contentNotes, feeds, jobQueue, pageContents, users } from "../../src/db/schema";
+import {
+  articleLanguages,
+  articles,
+  articleTranslations,
+  contentNotes,
+  feeds,
+  jobQueue,
+  pageContents,
+  users,
+} from "../../src/db/schema";
 import { createSession } from "../../src/db/sessions";
 import { readFeedStorageUsage, readStorageUsage } from "../../src/db/storage";
 import { subscribeMany } from "../../src/db/subscriptions";
@@ -14,11 +23,13 @@ import type { Job } from "../../src/jobs/job";
 import { enqueueDueFeeds } from "../../src/jobs/schedule";
 import { readOpml } from "../../src/opml";
 import type { Platform } from "../../src/platform";
+import { readTranslationConfig, type TranslationConfig } from "../../src/platform/config";
 import { FIXED_VALUES } from "../../src/platform/config-values";
 import { startDiscordIngestion } from "../../src/platform/node/discord-ingestion";
 import { createDiscordBotFetch } from "../../src/platform/node/discord-rest";
 import { createSqliteJobQueue, LEASE_MS } from "../../src/platform/node/job-queue";
 import { defaultConfigValues, fetchIntervalMs } from "../../src/platform/resolve-config-values";
+import { createClaudeTranslator } from "../../src/translation/claude";
 import { MIGRATIONS_DIR, openTestDatabase } from "../db";
 import { fakeDiscordGateway } from "../fixtures/discord-gateway";
 import { PNG } from "../fixtures/images";
@@ -920,12 +931,16 @@ describe("Discord の購読", () => {
   });
 });
 
-/** 積んだ呼び出しから、取り込んだ投稿の解析と検索の索引の仕事だけの呼び出しを除く */
+/** 投稿を取り込んだあとに積む、解析・言語の判定・検索の索引の仕事 */
+const AFTER_INGEST_JOBS = new Set<Job["type"]>([
+  "analyze-articles",
+  "detect-article-languages",
+  "index-article-search",
+]);
+
+/** 積んだ呼び出しから、取り込んだ投稿の解析・言語の判定・検索の索引の仕事だけの呼び出しを除く */
 function withoutAnalysis<T extends [readonly Job[], ...unknown[]]>(calls: T[]) {
-  return calls.filter(
-    ([list]) =>
-      !list.every((job) => job.type === "analyze-articles" || job.type === "index-article-search"),
-  );
+  return calls.filter(([list]) => !list.every((job) => AFTER_INGEST_JOBS.has(job.type)));
 }
 
 /*
@@ -1117,15 +1132,13 @@ describe("Discord の取得ジョブ", () => {
       db: database.db,
       discord: CONFIG,
       fetch: remote.fetch,
-      // 取得の仕事の数と順を確かめるので、取り込んだ投稿の解析の仕事と検索の索引の仕事は表に積まない
-      // （積むことは test/jobs/article-analyses-chain.test.ts と test/jobs/article-search-chain.test.ts で
-      // 確かめる）
+      // 取得の仕事の数と順を確かめるので、取り込んだ投稿の解析・言語の判定・検索の索引の仕事は表に積まない
+      // （積むことは test/jobs/article-analyses-chain.test.ts、この下の「Discord の投稿の言語の判定」、
+      // test/jobs/article-search-chain.test.ts で確かめる）
       jobs: {
         ...jobs,
         enqueue: (list, options) => {
-          const kept = list.filter(
-            (job) => job.type !== "analyze-articles" && job.type !== "index-article-search",
-          );
+          const kept = list.filter((job) => !AFTER_INGEST_JOBS.has(job.type));
           return kept.length > 0 ? jobs.enqueue(kept, options) : Promise.resolve();
         },
       },
@@ -2391,5 +2404,185 @@ describe("Discord の投稿のベル（docs/decisions/notifications.md の 8）"
     expect(service.delivered().map((r) => r.payload.notification)).toEqual([
       expect.objectContaining({ title: "障害 復旧 · releases", body: "お知らせ" }),
     ]);
+  });
+});
+
+/*
+ * Discord の投稿を取り込んだら、公開フィードと同じく、その投稿の言語の判定（feed ／ metadata）を積む
+ * （docs/decisions/article-language.md の 5、jobs.md の 13）。判定のあとに、訳すかどうかを決める仕事は積まず、
+ * 訳文の行も作らない（translation.md の 2）。本番と同じく、取得の仕事、判定の仕事の順に動かす
+ */
+describe("Discord の投稿の言語の判定（docs/decisions/article-language.md の 5）", () => {
+  const languageDetection = {
+    detector: "test",
+    pipelineRevision: 1,
+    detect: vi.fn(async () => ({
+      language: "en",
+      status: "detected" as const,
+      score: 1,
+      margin: 1,
+      inputHash: "a".repeat(64),
+    })),
+  };
+
+  async function setupLanguages(enqueue?: Platform["jobs"]["enqueue"]) {
+    const remote = discordFetch();
+    const created = createTestPlatform({
+      discord: CONFIG,
+      fetch: remote.fetch,
+      now: () => FIXED_NOW,
+      languageDetection,
+    });
+    // API キーがあっても、Discord の投稿については決めない（ないと決める仕事をそもそも積まない）
+    const platform: Platform = {
+      ...created.platform,
+      ...(enqueue !== undefined && { jobs: { ...created.platform.jobs, enqueue } }),
+      translator: createClaudeTranslator({
+        ...(readTranslationConfig(
+          { ANTHROPIC_API_KEY: "sk-test-secret" },
+          defaultConfigValues().translationLongThresholdChars,
+        ) as TranslationConfig),
+        fetch: remote.fetch,
+        now: () => FIXED_NOW,
+      }),
+    };
+    const user = await createUser();
+    await connectDiscord(platform.db, user.id, DISCORD_USER);
+    const feedId = await subscribe(await browser(platform, user.id));
+    const { enqueued } = created;
+    enqueued.length = 0;
+    const idsOf = async (guids: string[]) =>
+      (
+        await platform.db
+          .select({ id: articles.id, guid: articles.guid })
+          .from(articles)
+          .where(eq(articles.feedId, feedId))
+      )
+        .filter((row) => guids.includes(row.guid))
+        .map((row) => row.id)
+        .sort();
+    const detectJobs = () =>
+      enqueued
+        .filter((job) => job.type === "detect-article-languages")
+        .map((job) => ({ ...job, articleIds: [...(job.articleIds ?? [])].sort() }));
+    /** 積まれた判定の仕事を動かし、そのあとに積まれた仕事を返す */
+    const runDetects = async () => {
+      const jobs = enqueued.filter((job) => job.type === "detect-article-languages");
+      enqueued.length = 0;
+      for (const job of jobs) await runJob(platform, job);
+      return [...enqueued];
+    };
+    const languagesOf = (ids: string[]) =>
+      platform.db
+        .select({ articleId: articleLanguages.articleId, source: articleLanguages.source })
+        .from(articleLanguages)
+        .where(inArray(articleLanguages.articleId, ids));
+    const translationsOf = (ids: string[]) =>
+      platform.db
+        .select()
+        .from(articleTranslations)
+        .where(inArray(articleTranslations.articleId, ids));
+    return {
+      platform,
+      remote,
+      feedId,
+      enqueued,
+      idsOf,
+      detectJobs,
+      runDetects,
+      languagesOf,
+      translationsOf,
+    };
+  }
+
+  beforeEach(() => {
+    languageDetection.detect.mockClear();
+  });
+
+  it("新しい投稿が 2 件入ると、その 2 件の判定を積み、判定しても訳すかどうかを決める仕事を積まず、訳文の行を作らない。すべて既存の回は積まない", async () => {
+    const t = await setupLanguages();
+    const newerId = (BigInt(MESSAGE_ID) + 1n).toString();
+    t.remote.setMessageIds([MESSAGE_ID, newerId]);
+
+    await runJob(t.platform, { type: "fetch-discord", feedId: t.feedId });
+    const ids = await t.idsOf([MESSAGE_ID, newerId]);
+    expect(ids).toHaveLength(2);
+    expect(t.detectJobs()).toEqual([{ type: "detect-article-languages", articleIds: ids }]);
+
+    // 判定を保存しても、Discord の投稿については訳すかどうかを決める仕事を積まない（translation.md の 2）
+    const afterDetect = await t.runDetects();
+    expect(languageDetection.detect).toHaveBeenCalled();
+    expect((await t.languagesOf(ids)).length).toBeGreaterThan(0);
+    expect(afterDetect.filter((job) => job.type === "decide-translations")).toEqual([]);
+    // 定期実行の手入れも、Discord の投稿の行を作らない
+    await runJob(t.platform, { type: "maintain-translations" });
+    expect(await t.translationsOf(ids)).toEqual([]);
+
+    // 記録の前に落ちて同じ範囲を取り直した回は、すべて既存なので積まない
+    await t.platform.db
+      .update(feeds)
+      .set({ discordCursor: "0", lastFetchedAt: null })
+      .where(eq(feeds.id, t.feedId));
+    t.enqueued.length = 0;
+    expect(await runFetchFeed(t.platform, t.feedId)).toEqual({ status: "fetched", inserted: 0 });
+    expect(t.detectJobs()).toEqual([]);
+  });
+
+  it("保存容量で入らなかった投稿は積まず、空きができて入った回に積む", async () => {
+    const t = await setupLanguages();
+    const newerId = (BigInt(MESSAGE_ID) + 1n).toString();
+    t.remote.setMessageIds([newerId, MESSAGE_ID]);
+
+    const baseline = (await readStorageUsage(t.platform.db)).bytes;
+    setStorageLimitBytes(t.platform, baseline + 4200);
+    expect(await runFetchFeed(t.platform, t.feedId)).toEqual({ status: "storage-full" });
+    expect(await t.idsOf([MESSAGE_ID])).toEqual([]);
+    const newer = await t.idsOf([newerId]);
+    expect(newer).toHaveLength(1);
+    expect(t.detectJobs()).toEqual([{ type: "detect-article-languages", articleIds: newer }]);
+
+    t.enqueued.length = 0;
+    setStorageLimitBytes(t.platform, baseline + 32 * 1024);
+    expect(await runFetchFeed(t.platform, t.feedId)).toEqual({ status: "fetched", inserted: 1 });
+    expect(t.detectJobs()).toEqual([
+      { type: "detect-article-languages", articleIds: await t.idsOf([MESSAGE_ID]) },
+    ]);
+  });
+
+  it("判定を積むのに失敗しても取得は失敗にならず、次の定期実行の判定がその投稿を拾う", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    onTestFinished(() => warn.mockRestore());
+    const enqueued: Job[] = [];
+    // 取得の間だけ、判定の仕事を積むのに失敗する
+    let failing = true;
+    let refused = 0;
+    const t = await setupLanguages(async (jobs) => {
+      if (failing && jobs.some((job) => job.type === "detect-article-languages")) {
+        refused += 1;
+        throw new Error("queue is busy");
+      }
+      enqueued.push(...jobs);
+    });
+
+    expect(await runFetchFeed(t.platform, t.feedId)).toEqual({ status: "fetched", inserted: 1 });
+    // 積もうとして失敗した
+    expect(refused).toBe(1);
+    expect((await getFeed(t.platform.db, t.feedId))?.lastSuccessfulFetchAt).toEqual(FIXED_NOW);
+    expect(enqueued.filter((job) => job.type === "detect-article-languages")).toEqual([]);
+    const ids = await t.idsOf([MESSAGE_ID]);
+    expect(ids).toHaveLength(1);
+    expect(await t.languagesOf(ids)).toEqual([]);
+
+    // 定期実行が積む、記事を指定しない判定の仕事が拾う（src/jobs/schedule.ts）。ほかのテストの記事が
+    // 残っていれば続きの仕事を積むので、本番と同じく続きも動かす
+    failing = false;
+    enqueued.length = 0;
+    await runJob(t.platform, { type: "detect-article-languages" });
+    for (let job = enqueued.find((j) => j.type === "detect-article-languages"); job; ) {
+      enqueued.splice(enqueued.indexOf(job), 1);
+      await runJob(t.platform, job);
+      job = enqueued.find((j) => j.type === "detect-article-languages");
+    }
+    expect((await t.languagesOf(ids)).map((row) => row.source)).toContain("feed");
   });
 });

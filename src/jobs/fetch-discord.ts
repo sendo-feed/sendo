@@ -34,6 +34,7 @@ import { sanitizeHtml } from "../lib/sanitize-html";
 import type { Platform } from "../platform";
 import { fetchIntervalMs } from "../platform/resolve-config-values";
 import { enqueueArticleAnalyses } from "./article-analyses";
+import { enqueueArticleLanguages } from "./article-languages";
 import { enqueueArticleSearch } from "./article-search";
 import { notifyBells } from "./bell-notifications";
 import { enqueueReclaimsIfPressed } from "./feed-storage";
@@ -161,6 +162,10 @@ export async function runFetchDiscord(
   // Discord の投稿はページから抜かないので、取り込んだときに解析を積む
   // （docs/decisions/article-analysis.md の 1）。積めなくても、取得は失敗にしない
   await enqueueArticleAnalyses(platform, [...insertedIds]);
+  // 新しい投稿の言語の判定も積む（docs/decisions/article-language.md の 5、jobs.md の 13）。
+  // 積めなければ定期実行が拾う。Discord の投稿は訳さないので、判定のあとに訳すかどうかは決めない
+  // （translation.md の 2）
+  await enqueueArticleLanguages(platform, [...insertedIds]);
   // 新しい投稿は、行を入れた文の中で索引の待ちに入っている。索引の仕事を積む
   // （docs/decisions/article-search.md の 3）。積めなければ定期実行が拾う
   if (insertedIds.size > 0) await enqueueArticleSearch(platform);
