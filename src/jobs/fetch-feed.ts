@@ -12,20 +12,13 @@ import {
   noteContentKeys,
   reserveContents,
 } from "../db/content";
-import { getFeed, recordFeedIcon, recordFetchFailure, recordFetchSuccess } from "../db/feeds";
-import type { Feed, FeedErrorCode } from "../db/schema";
-import { isStorageLimitError } from "../db/storage";
-import { findFeedRelocation, MAX_FEED_LINK_PAGE_BYTES } from "../fetcher/discover";
-import { type FetchedFeedPage, FetchFeedError, fetchFeed } from "../fetcher/fetch-feed";
+import { getFeed, recordFeedIcon, recordFetchSuccess } from "../db/feeds";
+import type { Feed } from "../db/schema";
+import { MAX_FEED_LINK_PAGE_BYTES } from "../fetcher/discover";
+import { fetchFeed } from "../fetcher/fetch-feed";
 import { findFeedIcon, ICON_CHECK_INTERVAL_MS } from "../fetcher/find-icon";
 import { GateTicket } from "../fetcher/host-gate";
-import {
-  htmlToText,
-  MAX_ITEMS,
-  type ParsedItem,
-  ParseFeedError,
-  parseFeed,
-} from "../fetcher/parse-feed";
+import { htmlToText, MAX_ITEMS, type ParsedItem, parseFeed } from "../fetcher/parse-feed";
 import { speakerdeckSlidePageUrl } from "../fetcher/speakerdeck";
 import { fetchSpeakerdeckThumbnail } from "../fetcher/speakerdeck-cover";
 import { youtubeVideoId } from "../fetcher/youtube";
@@ -37,19 +30,18 @@ import { fetchIntervalMs, pageFeedFetchIntervalMs } from "../platform/resolve-co
 import { afterIngest } from "./after-ingest";
 import { enqueueReclaimsIfPressed } from "./feed-storage";
 import { runFetchDiscord } from "./fetch-discord";
-import {
-  backoffInterval,
-  currentFetchInterval,
-  FETCH_FAILURE_WINDOW_MS,
-  retryAfterWait,
-  STALLED_FETCH_INTERVAL_MS,
-} from "./fetch-interval";
-import { PageFeedFetchError, readPageFeed } from "./fetch-page-feed";
+import { type FetchAttempt, recordFetchError } from "./fetch-failure";
+import { readPageFeed } from "./fetch-page-feed";
 import { readSitemapFeed } from "./fetch-sitemap-feed";
 import { nextFetchInterval } from "./fetch-slots";
-import { canStoreArticles, measureExistingContents, storageFull, storageRefused } from "./storage";
+import { canStoreArticles, measureExistingContents, storageRefused } from "./storage";
 
 /*
+ * フィードの取得の入口（runFetchFeed）と、種類ごとの取得。入口はフィードを読んで種類を振り分け、種類ごとの取得
+ * （公開フィードは runFetchPublicFeed、一覧のページは runFetchPageFeed、サイトマップは runFetchSitemapFeed、
+ * Discord は fetch-discord.ts の runFetchDiscord）を呼ぶ。種類ごとの取得は、フィードの側の問題を例外で投げ、入口が
+ * 失敗の記録（fetch-failure.ts）に渡す。
+ *
  * 取得の間隔は、フィードごとに記事の出るペースから決める。設定の間隔（platform.configValues.fetchIntervalMinutes）は、
  * その下限（docs/decisions/jobs.md の 6、7。決め方は fetch-interval.ts）。記事の一覧のページから作るフィードは、
  * 設定の間隔と PAGE_FEED_FETCH_INTERVAL_MINUTES の長いほう（pageFeedFetchIntervalMs）が下限で、下限が 1 日を
@@ -70,6 +62,20 @@ export type FetchFeedOutcome =
   /** そのフィードの予算（docs/decisions/retention.md の 8）で一部を取り込めなかった。ほかのフィードは取り込める */
   | { status: "feed-storage-full" };
 
+type FetchFeedPlatform = Pick<
+  Platform,
+  | "db"
+  | "content"
+  | "fetch"
+  | "now"
+  | "configValues"
+  | "jobs"
+  | "discord"
+  | "syncUpdates"
+  | "push"
+  | "pageFeed"
+>;
+
 /**
  * フィードを1つ取得して、新しい記事を保存する。あわせて、古い記事を片付ける
  * （docs/decisions/retention.md の 4）。
@@ -79,24 +85,11 @@ export type FetchFeedOutcome =
  * こちら側の予期しない例外だけにする。
  */
 export async function runFetchFeed(
-  platform: Pick<
-    Platform,
-    | "db"
-    | "content"
-    | "fetch"
-    | "now"
-    | "configValues"
-    | "jobs"
-    | "discord"
-    | "syncUpdates"
-    | "push"
-    | "pageFeed"
-  >,
+  platform: FetchFeedPlatform,
   feedId: string,
   jobType?: "fetch-feed" | "fetch-discord",
 ): Promise<FetchFeedOutcome> {
-  const { db } = platform;
-  const feed = await getFeed(db, feedId);
+  const feed = await getFeed(platform.db, feedId);
   if (!feed || (feed.discordCursor !== null && feed.discordConnectionId === null))
     return { status: "missing" };
   // 記事の一覧のページから作るフィードは、下限を PAGE_FEED_FETCH_INTERVAL_MINUTES との長いほうにする。失敗したときに
@@ -116,206 +109,173 @@ export async function runFetchFeed(
   await measureExistingContents(platform);
   const canStore = await canStoreArticles(platform);
 
-  let fetchedPage: FetchedFeedPage | undefined;
+  const attempt: FetchAttempt = {};
   try {
     if (feed.discordCursor !== null)
       return await runFetchDiscord(platform, feed, startedAt, canStore);
     if (feed.pageKey !== null) return await runFetchPageFeed(platform, feed, startedAt, canStore);
+    return await runFetchPublicFeed(platform, feed, startedAt, canStore, attempt);
+  } catch (error) {
+    return recordFetchError(platform, feed, error, { startedAt, minIntervalMs, attempt });
+  }
+}
 
-    const result = await fetchFeed(feed.url, {
-      fetch: platform.fetch,
-      etag: feed.etag,
-      lastModified: feed.lastModified,
-      now: startedAt,
-      notFoundPageBytes: MAX_FEED_LINK_PAGE_BYTES,
-    });
+/**
+ * 公開フィード（RSS、Atom、JSON Feed）を取得して、新しい記事を保存し、受信箱に配る。条件付き GET で変わって
+ * いなければ、配り直しを試みて取得の成功だけを記録する。失敗は FetchFeedError ／ ParseFeedError で投げ、
+ * 入口が記録する。取得できたページは attempt に入れ、解析に失敗したときに移転の候補を探すのに使う
+ */
+async function runFetchPublicFeed(
+  platform: FetchFeedPlatform,
+  feed: Feed,
+  startedAt: Date,
+  canStore: boolean,
+  attempt: FetchAttempt,
+): Promise<FetchFeedOutcome> {
+  const { db } = platform;
+  const minIntervalMs = fetchIntervalMs(platform.configValues);
+  const result = await fetchFeed(feed.url, {
+    fetch: platform.fetch,
+    etag: feed.etag,
+    lastModified: feed.lastModified,
+    now: startedAt,
+    notFoundPageBytes: MAX_FEED_LINK_PAGE_BYTES,
+  });
 
-    if (result.status === "not-modified") {
-      // 前回の取得が、受信箱に配る途中で落ちていた場合に備えて、配り直しを試みる
-      await afterIngest(platform, { kind: "feed-not-modified", feedId: feed.id });
-      // 新しい記事がなくても、時間がたった分だけペースは落ちているので、間隔を決め直す
-      const nextIntervalMs = await nextFetchInterval(db, {
-        feedId: feed.id,
-        now: startedAt,
-        minMs: minIntervalMs,
-        feedCreatedAt: feed.createdAt,
-      });
-      const recorded = await recordFetchSuccess(db, feed.id, {
-        now: startedAt,
-        nextFetchAt: new Date(startedAt.getTime() + nextIntervalMs),
-        fetchIntervalMs: nextIntervalMs,
-      });
-      if (recorded) {
-        // フィードの中身は読んでいないので、サイトからアイコンを探す
-        await refreshIcon(
-          platform,
-          recorded,
-          { siteUrl: recorded.siteUrl, feedIconUrl: null },
-          startedAt,
-        );
-      }
-      return { status: "not-modified" };
-    }
-
-    fetchedPage = result;
-    const parsed = parseFeed(result.body, result.url);
-    const rows = await Promise.all(parsed.items.map((item) => toArticle(feed.id, item, startedAt)));
-    // 上限の件数で打ち切った回は、見えなかった記事の印を外さない
-    await recordCurrentFeed(
-      db,
-      feed.id,
-      rows.map((row) => row.guid),
-      parsed.items.length < MAX_ITEMS,
-    );
-    if (!canStore) {
-      // 前回の取り込みが配布の前で落ちていても、確保済みの受信箱の容量で配り切れる。
-      return (
-        (await afterIngest(platform, { kind: "feed-storage-full", feedId: feed.id })) ?? {
-          status: "storage-full",
-        }
-      );
-    }
-    // YouTube の動画の新しい記事に、oEmbed のサムネイルと作者を付ける（docs/decisions/content.md の 26）。
-    // 記事の本体の一部なので、記事の行（と本文の見積もり）を作る前に付ける
-    await attachYoutubeOembeds(platform, feed.id, rows);
-    // Speaker Deck のスライドの新しい記事に、スライドのページの og:image のサムネイルを付ける
-    // （docs/decisions/content.md の 35）。上限は YouTube とは別に数える
-    await attachSpeakerdeckThumbnails(platform, feed.id, rows);
-    // 新しい記事の本文を、記事の行を入れる前に置く（docs/decisions/content.md の 4）
-    const storedContents = await storeContents(platform, {
-      feedId: feed.id,
-      feedUrl: result.url,
-      items: parsed.items,
-      rows,
-    });
-    const insertedArticles = await insertArticles(
-      db,
-      rows.filter((row) => !storedContents.deferredIds.has(row.id)),
-    );
-    const insertedIds = new Set(insertedArticles.map((article) => article.id));
-    // 入れた記事のフィードのカテゴリを、ページを抜く仕事と解析の仕事を積む前に入れる
-    // （docs/decisions/article-analysis.md の 8）。受信箱に配る前に入れ、読者が開いて抜き取りと解析が
-    // 先に走る隙間を小さくする。ここで落ちると、その記事のカテゴリは欠ける（受け入れる）。配りは次の
-    // 取得でやり直し、この回の記事のベルの判定は欠ける（docs/decisions/notifications.md の 8 と同じ扱い）
-    await insertArticleCategories(
-      db,
-      rows.flatMap((row, index) =>
-        insertedIds.has(row.id)
-          ? [{ articleId: row.id, categories: parsed.items[index]?.categories ?? [] }]
-          : [],
-      ),
-    );
-    // 行に入った名前の書き留めを消す。入らなかった名前は残り、1 日 1 回の片付けが本文を消す
-    await clearUsedContentNotes(db, storedContents.keys);
-    // 購読している人の受信箱に配り、取り込んだあとの仕事を積む。配り終えてから取得済みとして記録する
-    const refused = await afterIngest(platform, {
-      kind: "feed",
-      feed,
-      startedAt,
-      minIntervalMs,
-      guids: rows.map((row) => row.guid),
-      inserted: insertedArticles,
-      bells: rows.flatMap((row, index) => {
-        if (!insertedIds.has(row.id)) return [];
-        const item = parsed.items[index];
-        // 置いたかどうかによらず、フィードの HTML を、置く本文と同じ基準（storeContents）で
-        // サニタイズして判定する
-        const html = item?.contentHtml;
-        return [
-          {
-            id: row.id,
-            publishedAt: row.publishedAt,
-            dated: item?.publishedAt != null,
-            title: row.title ?? null,
-            summary: row.summary ?? null,
-            body: html ? { html, baseUrl: row.url ?? result.url } : null,
-          },
-        ];
-      }),
-    });
-    // 全体の上限か、このフィードの予算で断られた（docs/decisions/retention.md の 4、8）
-    if (refused) return refused;
-
-    // 今回入った記事も含めて、間隔を決め直す
+  if (result.status === "not-modified") {
+    // 前回の取得が、受信箱に配る途中で落ちていた場合に備えて、配り直しを試みる
+    await afterIngest(platform, { kind: "feed-not-modified", feedId: feed.id });
+    // 新しい記事がなくても、時間がたった分だけペースは落ちているので、間隔を決め直す
     const nextIntervalMs = await nextFetchInterval(db, {
       feedId: feed.id,
       now: startedAt,
       minMs: minIntervalMs,
       feedCreatedAt: feed.createdAt,
     });
-    // 記事を入れ終えてから、取得済みとして記録する。途中で落ちても、次の取得でやり直せる
     const recorded = await recordFetchSuccess(db, feed.id, {
       now: startedAt,
       nextFetchAt: new Date(startedAt.getTime() + nextIntervalMs),
       fetchIntervalMs: nextIntervalMs,
-      etag: result.etag,
-      lastModified: result.lastModified,
-      title: parsed.title,
-      siteUrl: parsed.siteUrl,
     });
-    // フィードの名前やサイトの URL が変わると、購読の変更番号はトリガーが進める
-    // （migrations/0003_received_seq_and_feed_trigger.sql。同期でクライアントに伝わる）
     if (recorded) {
+      // フィードの中身は読んでいないので、サイトからアイコンを探す
       await refreshIcon(
         platform,
         recorded,
-        { siteUrl: parsed.siteUrl, feedIconUrl: parsed.iconUrl },
+        { siteUrl: recorded.siteUrl, feedIconUrl: null },
         startedAt,
       );
     }
-    return { status: "fetched", inserted: insertedArticles.length };
-  } catch (error) {
-    if (isStorageLimitError(error)) return storageFull(platform);
-    if (
-      !(
-        error instanceof FetchFeedError ||
-        error instanceof ParseFeedError ||
-        error instanceof PageFeedFetchError
-      )
-    ) {
-      throw error;
-    }
-
-    const errorCode =
-      error instanceof FetchFeedError || error instanceof PageFeedFetchError
-        ? error.code
-        : "invalid_feed";
-    // Retry-After は、応答を受けた時刻から数える（docs/decisions/jobs.md の 8）
-    const retryAfter =
-      error instanceof FetchFeedError || error instanceof PageFeedFetchError
-        ? retryAfterWait(error.retryAfterMs, minIntervalMs)
-        : 0;
-    const failedAt = platform.now().getTime();
-    const retryAt = failedAt + retryAfter;
-    const discordRetryAt =
-      feed.discordCursor !== null &&
-      error instanceof FetchFeedError &&
-      error.status === 429 &&
-      error.retryAfterMs !== undefined
-        ? new Date(
-            failedAt +
-              Math.max(FIXED_VALUES.discordRateLimitLowestSeconds.value * 1000, error.retryAfterMs),
-          )
-        : undefined;
-    const message = `${error.name}: ${error.message}`;
-    const page = error instanceof FetchFeedError ? error.notFoundPage : fetchedPage;
-    const relocationCandidate = page
-      ? await findFeedRelocation(page, feed.url, platform.fetch)
-      : undefined;
-    const retryDiscord = await recordFailedAttempt(db, feed, {
-      startedAt,
-      minIntervalMs,
-      retryAt,
-      discordRetryAt:
-        discordRetryAt && Number.isFinite(discordRetryAt.getTime()) ? discordRetryAt : null,
-      message,
-      errorCode,
-      relocationCandidate,
-      pageHold: error instanceof PageFeedFetchError ? error.pageHold : undefined,
-    });
-    if (retryDiscord) await platform.jobs.enqueue([{ type: "fetch-discord", feedId: feed.id }]);
-    return { status: "failed", error: message };
+    return { status: "not-modified" };
   }
+
+  attempt.fetchedPage = result;
+  const parsed = parseFeed(result.body, result.url);
+  const rows = await Promise.all(parsed.items.map((item) => toArticle(feed.id, item, startedAt)));
+  // 上限の件数で打ち切った回は、見えなかった記事の印を外さない
+  await recordCurrentFeed(
+    db,
+    feed.id,
+    rows.map((row) => row.guid),
+    parsed.items.length < MAX_ITEMS,
+  );
+  if (!canStore) {
+    // 前回の取り込みが配布の前で落ちていても、確保済みの受信箱の容量で配り切れる。
+    return (
+      (await afterIngest(platform, { kind: "feed-storage-full", feedId: feed.id })) ?? {
+        status: "storage-full",
+      }
+    );
+  }
+  // YouTube の動画の新しい記事に、oEmbed のサムネイルと作者を付ける（docs/decisions/content.md の 26）。
+  // 記事の本体の一部なので、記事の行（と本文の見積もり）を作る前に付ける
+  await attachYoutubeOembeds(platform, feed.id, rows);
+  // Speaker Deck のスライドの新しい記事に、スライドのページの og:image のサムネイルを付ける
+  // （docs/decisions/content.md の 35）。上限は YouTube とは別に数える
+  await attachSpeakerdeckThumbnails(platform, feed.id, rows);
+  // 新しい記事の本文を、記事の行を入れる前に置く（docs/decisions/content.md の 4）
+  const storedContents = await storeContents(platform, {
+    feedId: feed.id,
+    feedUrl: result.url,
+    items: parsed.items,
+    rows,
+  });
+  const insertedArticles = await insertArticles(
+    db,
+    rows.filter((row) => !storedContents.deferredIds.has(row.id)),
+  );
+  const insertedIds = new Set(insertedArticles.map((article) => article.id));
+  // 入れた記事のフィードのカテゴリを、ページを抜く仕事と解析の仕事を積む前に入れる
+  // （docs/decisions/article-analysis.md の 8）。受信箱に配る前に入れ、読者が開いて抜き取りと解析が
+  // 先に走る隙間を小さくする。ここで落ちると、その記事のカテゴリは欠ける（受け入れる）。配りは次の
+  // 取得でやり直し、この回の記事のベルの判定は欠ける（docs/decisions/notifications.md の 8 と同じ扱い）
+  await insertArticleCategories(
+    db,
+    rows.flatMap((row, index) =>
+      insertedIds.has(row.id)
+        ? [{ articleId: row.id, categories: parsed.items[index]?.categories ?? [] }]
+        : [],
+    ),
+  );
+  // 行に入った名前の書き留めを消す。入らなかった名前は残り、1 日 1 回の片付けが本文を消す
+  await clearUsedContentNotes(db, storedContents.keys);
+  // 購読している人の受信箱に配り、取り込んだあとの仕事を積む。配り終えてから取得済みとして記録する
+  const refused = await afterIngest(platform, {
+    kind: "feed",
+    feed,
+    startedAt,
+    minIntervalMs,
+    guids: rows.map((row) => row.guid),
+    inserted: insertedArticles,
+    bells: rows.flatMap((row, index) => {
+      if (!insertedIds.has(row.id)) return [];
+      const item = parsed.items[index];
+      // 置いたかどうかによらず、フィードの HTML を、置く本文と同じ基準（storeContents）で
+      // サニタイズして判定する
+      const html = item?.contentHtml;
+      return [
+        {
+          id: row.id,
+          publishedAt: row.publishedAt,
+          dated: item?.publishedAt != null,
+          title: row.title ?? null,
+          summary: row.summary ?? null,
+          body: html ? { html, baseUrl: row.url ?? result.url } : null,
+        },
+      ];
+    }),
+  });
+  // 全体の上限か、このフィードの予算で断られた（docs/decisions/retention.md の 4、8）
+  if (refused) return refused;
+
+  // 今回入った記事も含めて、間隔を決め直す
+  const nextIntervalMs = await nextFetchInterval(db, {
+    feedId: feed.id,
+    now: startedAt,
+    minMs: minIntervalMs,
+    feedCreatedAt: feed.createdAt,
+  });
+  // 記事を入れ終えてから、取得済みとして記録する。途中で落ちても、次の取得でやり直せる
+  const recorded = await recordFetchSuccess(db, feed.id, {
+    now: startedAt,
+    nextFetchAt: new Date(startedAt.getTime() + nextIntervalMs),
+    fetchIntervalMs: nextIntervalMs,
+    etag: result.etag,
+    lastModified: result.lastModified,
+    title: parsed.title,
+    siteUrl: parsed.siteUrl,
+  });
+  // フィードの名前やサイトの URL が変わると、購読の変更番号はトリガーが進める
+  // （migrations/0003_received_seq_and_feed_trigger.sql。同期でクライアントに伝わる）
+  if (recorded) {
+    await refreshIcon(
+      platform,
+      recorded,
+      { siteUrl: parsed.siteUrl, feedIconUrl: parsed.iconUrl },
+      startedAt,
+    );
+  }
+  return { status: "fetched", inserted: insertedArticles.length };
 }
 
 /**
@@ -326,7 +286,7 @@ export async function runFetchFeed(
  * ふつうのフィードと同じく記録する
  */
 async function runFetchPageFeed(
-  platform: Parameters<typeof runFetchFeed>[0],
+  platform: FetchFeedPlatform,
   feed: Feed,
   startedAt: Date,
   canStore: boolean,
@@ -390,7 +350,7 @@ async function runFetchPageFeed(
  * 取得の成功だけを記録し、保留の回数と受け入れている途中の印を変えない。失敗は PageFeedFetchError で投げ、呼ぶ側がふつうのフィードと同じく記録する
  */
 async function runFetchSitemapFeed(
-  platform: Parameters<typeof runFetchFeed>[0],
+  platform: FetchFeedPlatform,
   feed: Feed,
   startedAt: Date,
 ): Promise<FetchFeedOutcome> {
@@ -436,75 +396,6 @@ async function runFetchSitemapFeed(
   if (result.status === "not-modified") return { status: "not-modified" };
   await enqueueReclaimsIfPressed(platform, feed.id);
   return { status: "fetched", inserted: result.inserted };
-}
-
-async function recordFailedAttempt(
-  db: Platform["db"],
-  feed: Feed,
-  input: {
-    startedAt: Date;
-    minIntervalMs: number;
-    retryAt: number;
-    discordRetryAt: Date | null;
-    message: string;
-    errorCode: FeedErrorCode;
-    relocationCandidate: Feed["relocationCandidate"] | undefined;
-    /**
-     * 取り込みを保留した回。一覧のページは保留中にする集まりを持つ（docs/decisions/page-feed-discovery.md の 9）。
-     * サイトマップの方式は持たない（docs/decisions/page-feed-sitemaps.md の 7）
-     */
-    pageHold: { pending?: Uint8Array } | undefined;
-  },
-): Promise<boolean> {
-  const { startedAt, minIntervalMs, retryAt, message, errorCode, relocationCandidate, pageHold } =
-    input;
-  const rateLimited = errorCode === "rate_limited";
-  const discord = feed.discordCursor !== null;
-  let latest: Feed | undefined = feed;
-  for (
-    let retries = 0;
-    latest &&
-    latest.discordConnectionId === feed.discordConnectionId &&
-    (discord || latest.lastFetchedAt === null || latest.lastFetchedAt < startedAt);
-    retries++
-  ) {
-    // 先行した取得が書き込んだ場合は、その結果から間隔と状態を計算し直す。
-    // 競合が続く場合は、数回で諦めてキューの再試行に任せる。
-    if (retries > 3) throw new Error(`could not record fetch result for ${feed.id}`);
-    const intervalMs = currentFetchInterval(latest, minIntervalMs);
-    const errorCount = rateLimited ? latest.errorCount : latest.errorCount + 1;
-    const failureStartedAt = rateLimited
-      ? latest.failureStartedAt
-      : (latest.failureStartedAt ?? startedAt);
-    const fetchStalled =
-      latest.fetchStalled ||
-      errorCode === "gone" ||
-      (!rateLimited &&
-        failureStartedAt !== null &&
-        startedAt.getTime() - failureStartedAt.getTime() >= FETCH_FAILURE_WINDOW_MS);
-    const backoff = fetchStalled
-      ? Math.max(STALLED_FETCH_INTERVAL_MS, minIntervalMs)
-      : backoffInterval({ intervalMs, errorCount: Math.max(errorCount, 1), minMs: minIntervalMs });
-    const discordRetryAt = fetchStalled ? null : input.discordRetryAt;
-    const recorded = await recordFetchFailure(db, latest, {
-      now: startedAt,
-      nextFetchAt: discordRetryAt
-        ? latest.nextFetchAt
-        : new Date(Math.max(startedAt.getTime() + backoff, retryAt)),
-      discordRetryAt,
-      errorCount,
-      error: message,
-      errorCode,
-      failureStartedAt,
-      fetchStalled,
-      relocationCandidate,
-      pageHold,
-    });
-    // Discord の失敗は、取得を始めたときのカーソルと記録が変わっていない場合だけ残す。
-    if (recorded || discord) return recorded && discordRetryAt !== null;
-    latest = await getFeed(db, feed.id);
-  }
-  return false;
 }
 
 /**
