@@ -559,6 +559,34 @@ describe("一覧のページの取得（docs/decisions/page-feed-discovery.md �
     });
   });
 
+  it("一覧のページの失敗は、一覧のページの下限から延ばした次の取得の時刻を記録する", async () => {
+    // 下限を 1 日より長くし、上限もそろうことで、公開フィードの下限（上限 1 日）と見分ける（docs/decisions/page-feed-discovery.md の 8）
+    const world = createWorld({ configValues: { pageFeedFetchIntervalMinutes: 2 * 24 * 60 } });
+    world.list.cards = [{ url: world.article(), title: "記事" }];
+    const user = await createUser();
+    const feedId = await subscribed(world, user.token);
+    await dropJobs();
+    passHostInterval();
+    await runJob(world.platform, { type: "fetch-feed", feedId });
+
+    world.list.cards = [];
+    world.advance(2 * DAY);
+    passHostInterval();
+    await runJob(world.platform, { type: "fetch-feed", feedId });
+
+    const feed = await testDb
+      .prepare(
+        "SELECT error_count AS errors, last_error_code AS code, next_fetch_at AS next FROM feeds WHERE id = ?",
+      )
+      .bind(feedId)
+      .first<{ errors: number; code: string; next: number }>();
+    expect(feed).toEqual({
+      errors: 1,
+      code: "no_articles",
+      next: world.now().getTime() + 2 * DAY,
+    });
+  });
+
   it("一覧のページが robots.txt で許されていなければ、robots_disallowed の失敗にする", async () => {
     const world = createWorld();
     world.list.cards = [{ url: world.article(), title: "記事" }];
