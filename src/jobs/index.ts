@@ -17,6 +17,7 @@ import {
 } from "../fetcher/fetch-time-budget";
 import { extractPageContentOnce } from "../fetcher/page-content";
 import type { Platform } from "../platform";
+import { pageContentHooks } from "./after-extract";
 import { analyzeArticles, runAnalysisBackfill } from "./article-analyses";
 import { detectArticleLanguages } from "./article-languages";
 import { indexArticleSearch } from "./article-search";
@@ -168,9 +169,13 @@ async function runJobWith(platform: Platform, job: Job): Promise<void> {
       return;
     }
     case "extract-page": {
-      await extractPageContentOnce(platform, platform.pageContent, job.articleId, {
-        interactive: job.interactive === true,
-      });
+      await extractPageContentOnce(
+        platform,
+        platform.pageContent,
+        pageContentHooks(platform),
+        job.articleId,
+        { interactive: job.interactive === true },
+      );
       return;
     }
     case "import-feeds": {

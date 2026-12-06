@@ -43,7 +43,7 @@ Sendo のサーバー本体。REST API、MCP、フィードの取得ジョブを
   - ジョブの表の外に待ちを持つ裏の仕組みを足すときは、同じ PR で `src/db/backlogs.ts` に口を足し、1 回に拾える数と遅れとみなす長さを決め、`src/system-status/health-words.ts` に言葉を足す
   - 健全性の指標と `external-service` のサービスを足すときも、同じ PR で言葉を足す。管理者への知らせと API の説明の文は、言葉のファイルからだけ作る
 - `src/user-health/`：利用者の健全性（docs/decisions/user-health.md）。指標を足すときは、同じ PR で `src/user-health/health-words.ts` にも言葉を足す
-- `src/fetcher/`：外部の URL の取得と解析。外部の URL は必ず `toFetchableUrl` を通す（SSRF 対策）。外への取得は種類を指定して `src/fetcher/fetch-kinds.ts` の共通の仕組みを通す（docs/decisions/fetch.md）。記事や一覧のページは `src/fetcher/polite-fetch.ts` で取る
+- `src/fetcher/`：外部の URL の取得と解析。外部の URL は必ず `toFetchableUrl` を通す（SSRF 対策）。外への取得は種類を指定して `src/fetcher/fetch-kinds.ts` の共通の仕組みを通す（docs/decisions/fetch.md）。記事や一覧のページは `src/fetcher/polite-fetch.ts` で取る。`src/jobs/` は読み込まない（Biome で禁じている）
 - `src/lib/sanitize-html.ts`：HTML のサニタイズ。外部から来た HTML は、保存する前にも、返す前にも、必ずここを通す
 - `src/feeds/`：購読の手続き。REST API と MCP で同じものを使う
 - `src/tags/`：タグの候補と、タイトルの語の照らし方（docs/decisions/tags.md、docs/decisions/auto-tagging.md）
