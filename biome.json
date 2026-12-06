@@ -61,6 +61,27 @@
           }
         }
       }
+    },
+    {
+      "includes": ["src/**", "!src/jobs/after-ingest.ts"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "patterns": [
+                  {
+                    "group": ["**/db/inbox", "./inbox"],
+                    "importNamePattern": "deliverNewArticles",
+                    "message": "記事を取り込んだあとの処理は src/jobs/after-ingest.ts の afterIngest から呼ぶ"
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
     }
   ]
 }

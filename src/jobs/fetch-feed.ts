@@ -13,7 +13,6 @@ import {
   reserveContents,
 } from "../db/content";
 import { getFeed, recordFeedIcon, recordFetchFailure, recordFetchSuccess } from "../db/feeds";
-import { deliverNewArticles } from "../db/inbox";
 import type { Feed, FeedErrorCode } from "../db/schema";
 import { isStorageLimitError } from "../db/storage";
 import { findFeedRelocation, MAX_FEED_LINK_PAGE_BYTES } from "../fetcher/discover";
@@ -35,10 +34,7 @@ import { hasMarkupBeyondText, sanitizeHtml } from "../lib/sanitize-html";
 import type { Platform } from "../platform";
 import { FIXED_VALUES } from "../platform/config-values";
 import { fetchIntervalMs, pageFeedFetchIntervalMs } from "../platform/resolve-config-values";
-import { enqueueArticleAnalyses } from "./article-analyses";
-import { enqueueArticleLanguages } from "./article-languages";
-import { enqueueArticleSearch } from "./article-search";
-import { notifyBells } from "./bell-notifications";
+import { afterIngest } from "./after-ingest";
 import { enqueueReclaimsIfPressed } from "./feed-storage";
 import { runFetchDiscord } from "./fetch-discord";
 import {
@@ -52,7 +48,6 @@ import { PageFeedFetchError, readPageFeed } from "./fetch-page-feed";
 import { readSitemapFeed } from "./fetch-sitemap-feed";
 import { nextFetchInterval } from "./fetch-slots";
 import { canStoreArticles, measureExistingContents, storageFull, storageRefused } from "./storage";
-import { enqueueQueuedJudges } from "./tag-judging";
 
 /*
  * 取得の間隔は、フィードごとに記事の出るペースから決める。設定の間隔（platform.configValues.fetchIntervalMinutes）は、
@@ -137,9 +132,7 @@ export async function runFetchFeed(
 
     if (result.status === "not-modified") {
       // 前回の取得が、受信箱に配る途中で落ちていた場合に備えて、配り直しを試みる
-      await deliverNewArticles(db, { feedId: feed.id }, platform.syncUpdates.notify);
-      // 今の版の埋め込みのある記事が受信箱に入れば、判定待ちに積まれている（docs/decisions/auto-tagging.md の 5）
-      await enqueueQueuedJudges(platform, { feedId: feed.id });
+      await afterIngest(platform, { kind: "feed-not-modified", feedId: feed.id });
       // 新しい記事がなくても、時間がたった分だけペースは落ちているので、間隔を決め直す
       const nextIntervalMs = await nextFetchInterval(db, {
         feedId: feed.id,
@@ -176,11 +169,11 @@ export async function runFetchFeed(
     );
     if (!canStore) {
       // 前回の取り込みが配布の前で落ちていても、確保済みの受信箱の容量で配り切れる。
-      await deliverNewArticles(db, { feedId: feed.id }, platform.syncUpdates.notify);
-      // 今の版の埋め込みのある記事が受信箱に入れば、判定待ちに積まれている（docs/decisions/auto-tagging.md の 5）
-      await enqueueQueuedJudges(platform, { feedId: feed.id });
-      await platform.jobs.enqueue([{ type: "clean-up" }]);
-      return { status: "storage-full" };
+      return (
+        (await afterIngest(platform, { kind: "feed-storage-full", feedId: feed.id })) ?? {
+          status: "storage-full",
+        }
+      );
     }
     // YouTube の動画の新しい記事に、oEmbed のサムネイルと作者を付ける（docs/decisions/content.md の 26）。
     // 記事の本体の一部なので、記事の行（と本文の見積もり）を作る前に付ける
@@ -214,15 +207,15 @@ export async function runFetchFeed(
     );
     // 行に入った名前の書き留めを消す。入らなかった名前は残り、1 日 1 回の片付けが本文を消す
     await clearUsedContentNotes(db, storedContents.keys);
-    // 購読している人の受信箱に配る。記事を入れ終えてから配り、配り終えてから取得済みとして記録する
-    await deliverNewArticles(db, { feedId: feed.id }, platform.syncUpdates.notify);
-    // 今の版の埋め込みのある記事が受信箱に入れば、判定待ちに積まれている（docs/decisions/auto-tagging.md の 5）
-    await enqueueQueuedJudges(platform, { feedId: feed.id });
-    // この回に行を入れた記事を、ベルで判定する（docs/decisions/notifications.md の 8）。失敗しても、
-    // 取得は失敗にしない
-    await notifyBells(platform, {
-      previousSuccessAt: feed.lastSuccessfulFetchAt,
-      articles: rows.flatMap((row, index) => {
+    // 購読している人の受信箱に配り、取り込んだあとの仕事を積む。配り終えてから取得済みとして記録する
+    const refused = await afterIngest(platform, {
+      kind: "feed",
+      feed,
+      startedAt,
+      minIntervalMs,
+      guids: rows.map((row) => row.guid),
+      inserted: insertedArticles,
+      bells: rows.flatMap((row, index) => {
         if (!insertedIds.has(row.id)) return [];
         const item = parsed.items[index];
         // 置いたかどうかによらず、フィードの HTML を、置く本文と同じ基準（storeContents）で
@@ -240,39 +233,8 @@ export async function runFetchFeed(
         ];
       }),
     });
-    // 新しい記事ごとに、ページから本文を抜く仕事を積む（docs/decisions/content.md の 10）。ここで落ちて積めなくても、読者が開いたときに抜く
-    await enqueuePageContents(platform, insertedArticles);
-    // 新しい記事の言語の判定も積む（docs/decisions/jobs.md の 13）。積めなければ定期実行が拾う
-    await enqueueArticleLanguages(
-      platform,
-      insertedArticles.map((article) => article.id),
-    );
-    // ページから抜かない記事（http ／ https の URL のない記事）は、取り込んだときに解析を積む
-    // （docs/decisions/article-analysis.md の 1）。ほかの記事は、ページを抜き終えてから積む
-    await enqueueArticleAnalyses(
-      platform,
-      insertedArticles.filter((article) => article.url === null).map((article) => article.id),
-    );
-    // 新しい記事は、行を入れた文の中で索引の待ちに入っている。索引の仕事を積む
-    // （docs/decisions/article-search.md の 3）。積めなければ定期実行が拾う
-    if (insertedArticles.length > 0) await enqueueArticleSearch(platform);
-
-    // フィードに今載っているかは、解析できたときだけ記録する。打ち切った場合は、
-    // 見えなかった記事を「外れた」と扱わない（MAX_ITEMS 件での打ち切りも含む）。
-    const existing =
-      insertedArticles.length === rows.length
-        ? null
-        : await findExistingGuids(db, {
-            feedId: feed.id,
-            guids: rows.map((row) => row.guid),
-          });
-    if (existing !== null && existing.size < new Set(rows.map((row) => row.guid)).size) {
-      // 全体の上限か、このフィードの予算で断られた。ETag と配信元の更新時刻を進めず、次の取得で残りを試す
-      // （docs/decisions/retention.md の 4、8）。予算で断られたなら、全体の片付けは起こさない
-      return storageRefused(platform, feed, { startedAt, minIntervalMs });
-    }
-    // 全体かこのフィードが片付けを始める割合に届いていれば、片付けを積む（docs/decisions/retention.md の 4、8）
-    await enqueueReclaimsIfPressed(platform, feed.id);
+    // 全体の上限か、このフィードの予算で断られた（docs/decisions/retention.md の 4、8）
+    if (refused) return refused;
 
     // 今回入った記事も含めて、間隔を決め直す
     const nextIntervalMs = await nextFetchInterval(db, {
@@ -734,17 +696,6 @@ async function attachSpeakerdeckThumbnails(
 function newContentKey(): string {
   const bytes = crypto.getRandomValues(new Uint8Array(16));
   return `feed/${[...bytes].map((b) => b.toString(16).padStart(2, "0")).join("")}`;
-}
-
-/** 新しく入った記事のうち、URL のあるものに、ページから本文を抜く仕事を積む */
-async function enqueuePageContents(
-  platform: Pick<Platform, "jobs">,
-  inserted: readonly { id: string; url: string | null }[],
-): Promise<void> {
-  const jobs = inserted
-    .filter((article) => article.url !== null)
-    .map((article) => ({ type: "extract-page" as const, articleId: article.id }));
-  if (jobs.length > 0) await platform.jobs.enqueue(jobs);
 }
 
 /**

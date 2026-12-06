@@ -13,7 +13,6 @@ import {
   insertDiscordArticles,
 } from "../db/discord";
 import { recordDiscordSiteIcon, recordFetchSuccess } from "../db/feeds";
-import { deliverNewArticles } from "../db/inbox";
 import type { Feed } from "../db/schema";
 import {
   DISCORD_CURSOR_START,
@@ -33,15 +32,9 @@ import { findFeedIcon, ICON_CHECK_INTERVAL_MS } from "../fetcher/find-icon";
 import { sanitizeHtml } from "../lib/sanitize-html";
 import type { Platform } from "../platform";
 import { fetchIntervalMs } from "../platform/resolve-config-values";
-import { enqueueArticleAnalyses } from "./article-analyses";
-import { enqueueArticleLanguages } from "./article-languages";
-import { enqueueArticleSearch } from "./article-search";
-import { notifyBells } from "./bell-notifications";
-import { enqueueReclaimsIfPressed } from "./feed-storage";
+import { afterIngest } from "./after-ingest";
 import type { FetchFeedOutcome } from "./fetch-feed";
 import { nextFetchInterval } from "./fetch-slots";
-import { storageRefused } from "./storage";
-import { enqueueQueuedJudges } from "./tag-judging";
 
 export async function runFetchDiscord(
   platform: Pick<
@@ -135,15 +128,16 @@ export async function runFetchDiscord(
     // 行に入った名前の書き留めを消す。入らなかった名前は残り、1 日 1 回の片付けが本文を消す
     await clearUsedContentNotes(db, stored.keys);
   }
-  const inserted = insertedIds.size;
-  // 記事を入れ終えてから配り、配り終えてから次に取得する位置を記録する。
-  await deliverNewArticles(db, { feedId: feed.id }, platform.syncUpdates.notify);
-  // 今の版の埋め込みのある記事が受信箱に入れば、判定待ちに積まれている（docs/decisions/auto-tagging.md の 5）
-  await enqueueQueuedJudges(platform, { feedId: feed.id });
-  // この回に行を入れた投稿を、ベルで判定する（docs/decisions/notifications.md の 8）
-  await notifyBells(platform, {
-    previousSuccessAt: feed.lastSuccessfulFetchAt,
-    articles: articles
+  // 記事を入れ終えてから配り、取り込んだあとの仕事を積む。配り終えてから次に取得する位置を記録する。
+  const refused = await afterIngest(platform, {
+    kind: "discord",
+    feed,
+    startedAt,
+    canStore,
+    guids: articles.map((article) => article.guid),
+    inserted: [...insertedIds].map((id) => ({ id })),
+    // この回に行を入れた投稿を、ベルで判定する（docs/decisions/notifications.md の 8）
+    bells: articles
       .filter((article) => insertedIds.has(article.id))
       .map((article) => {
         // 置いたかどうか（大きすぎる本文は置かない）によらず、サニタイズした本文で判定する。判定の
@@ -159,34 +153,8 @@ export async function runFetchDiscord(
         };
       }),
   });
-  // Discord の投稿はページから抜かないので、取り込んだときに解析を積む
-  // （docs/decisions/article-analysis.md の 1）。積めなくても、取得は失敗にしない
-  await enqueueArticleAnalyses(platform, [...insertedIds]);
-  // 新しい投稿の言語の判定も積む（docs/decisions/article-language.md の 5、jobs.md の 13）。
-  // 積めなければ定期実行が拾う。Discord の投稿は訳さないので、判定のあとに訳すかどうかは決めない
-  // （translation.md の 2）
-  await enqueueArticleLanguages(platform, [...insertedIds]);
-  // 新しい投稿は、行を入れた文の中で索引の待ちに入っている。索引の仕事を積む
-  // （docs/decisions/article-search.md の 3）。積めなければ定期実行が拾う
-  if (insertedIds.size > 0) await enqueueArticleSearch(platform);
-  if (inserted !== articles.length) {
-    // 容量のトリガーで一部だけ入らなかった場合は、次回も同じ範囲を取り直す。
-    const guids = [...new Set(articles.map((article) => article.guid))];
-    const existing = await findExistingGuids(db, { feedId: feed.id, guids });
-    if (existing.size < guids.length) {
-      if (!(await getDiscordSubscriber(db, feed))) return { status: "missing" };
-      // 全体の上限か、このフィードの予算で断られた（docs/decisions/retention.md の 4、8）。前もって全体の上限に届いて
-      // いた回は、取得の初めに出したので、片付けだけを積む
-      if (canStore) {
-        const minIntervalMs = fetchIntervalMs(platform.configValues);
-        return storageRefused(platform, feed, { startedAt, minIntervalMs });
-      }
-      await platform.jobs.enqueue([{ type: "clean-up" }]);
-      return { status: "storage-full" };
-    }
-  }
-  // 全体かこのフィードが片付けを始める割合に届いていれば、片付けを積む（docs/decisions/retention.md の 4、8）
-  await enqueueReclaimsIfPressed(platform, feed.id);
+  // 容量のトリガーで一部だけ入らなかった（docs/decisions/retention.md の 4、8）か、購読がなくなった
+  if (refused) return refused;
 
   const hasMore = mayHaveOlder || (!first && messages.length === DISCORD_PAGE_SIZE);
   const minMs = fetchIntervalMs(platform.configValues);
@@ -229,7 +197,9 @@ export async function runFetchDiscord(
       now: startedAt,
     });
   }
-  return messages.length === 0 ? { status: "not-modified" } : { status: "fetched", inserted };
+  return messages.length === 0
+    ? { status: "not-modified" }
+    : { status: "fetched", inserted: insertedIds.size };
 }
 
 /**

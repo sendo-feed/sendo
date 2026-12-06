@@ -51,7 +51,7 @@ Sendo のサーバー本体。REST API、MCP、フィードの取得ジョブを
 - `src/translation/`：記事の翻訳（docs/decisions/translation.md）。Claude API を呼ぶのは `src/translation/claude.ts` だけ
 - `src/mcp/`：リモート MCP サーバー（docs/decisions/mcp.md）
 - `src/oauth/`：MCP のための OAuth の認可サーバー（docs/decisions/mcp.md の 3〜7）
-- `src/jobs/`：キューと定期実行で動く処理（docs/decisions/jobs.md）。定期実行の中身は `src/jobs/schedule.ts`
+- `src/jobs/`：キューと定期実行で動く処理（docs/decisions/jobs.md）。定期実行の中身は `src/jobs/schedule.ts`。記事を取り込んだあとの処理（配る、判定、ベル、言語・解析・索引の仕事、片付け）は `src/jobs/after-ingest.ts` を通す
 - 機能のディレクトリは `docs/tech-deck.md` の「6. ディレクトリ構成」に従う
 - `test/`：テスト（`*.test.ts`）。外部への通信はせず、`test/helpers.ts` の `fakeFetch` で差し替える
 
