@@ -17,6 +17,7 @@ import {
 import { imageSigner } from "../db/secrets";
 import { listSubscriptions } from "../db/subscriptions";
 import { loadPageContent } from "../fetcher/page-content";
+import { pageContentHooks } from "../jobs/after-extract";
 import {
   guardResponseBody,
   LONG_RESPONSE_RETRY_AFTER_SECONDS,
@@ -381,7 +382,13 @@ export function articlesApi(platform: Platform) {
       let stored: string | null;
       let hasPdf = false;
       if (source === "page" && !(await isDiscordArticle(db, id))) {
-        const result = await loadPageContent(platform, platform.pageContent, id, c.get("user").id);
+        const result = await loadPageContent(
+          platform,
+          platform.pageContent,
+          pageContentHooks(platform),
+          id,
+          c.get("user").id,
+        );
         if (result.status !== "ok") return pageUnavailable();
         stored = result.html;
         hasPdf = result.pdf;

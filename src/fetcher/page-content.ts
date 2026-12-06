@@ -11,23 +11,19 @@
  *
  * ページを取りにいくときは、同じホストへは 1 本ずつにし（決定の 17）、robots.txt を守る（決定の 18）。
  * どちらの状態も、プロセスのメモリに持つ（Sendo は 1 つのプロセスで動く）。
+ *
+ * 抜いたあとに積む仕事と、保存容量・開いたときの仕事の確かめは、呼ぶ側が渡す PageContentHooks で行う（作るのは
+ * jobs/after-extract.ts の pageContentHooks）。fetcher は jobs を読み込まない（biome.json の noRestrictedImports）
  */
 import { getArticlePdfKey, reservePdfFetch } from "../db/article-pdfs";
 import { getArticlePageUrl } from "../db/articles";
 import { MAX_CONTENT_BYTES } from "../db/content";
-import { hasUnfinishedJob } from "../db/jobs";
 import {
   getPageContent,
   PAGE_CONTENT_RETRY_MS,
   recordExtractedPageContent,
   recordFailedPageContent,
 } from "../db/page-contents";
-import { enqueueArticleAnalyses } from "../jobs/article-analyses";
-import { enqueueArticleLanguages } from "../jobs/article-languages";
-import { enqueueArticleSearch } from "../jobs/article-search";
-import { extractPageSlot } from "../jobs/job";
-import { canStoreArticles, reportFeedBudgetIfReached } from "../jobs/storage";
-import { enqueueDecideTranslations } from "../jobs/translations";
 import { longResponseSlots } from "../lib/response-slots";
 import {
   findEmbedMarkers,
@@ -38,7 +34,7 @@ import {
 } from "../lib/sanitize-html";
 import type { ExtractedPage, PageContentExtractor, Platform } from "../platform";
 import { FIXED_VALUES } from "../platform/config-values";
-import { pdfFetchLimits, storeArticlePdf } from "./article-pdf";
+import { pdfFetchLimits, type ReportFeedBudget, storeArticlePdf } from "./article-pdf";
 import { FetchPageError, type fetchPage } from "./fetch-page";
 import { GateTicket } from "./host-gate";
 import { resolveImgurPosts } from "./imgur-posts";
@@ -63,8 +59,22 @@ export type PageContentResult =
 
 type PageContentPlatform = Pick<
   Platform,
-  "db" | "content" | "fetch" | "now" | "configValues" | "jobs" | "translator" | "pdfText"
+  "db" | "content" | "fetch" | "now" | "configValues" | "jobs" | "pdfText"
 >;
+
+/** 抜く前に確かめることと、抜いたあとの処理。jobs の側（jobs/after-extract.ts）が作って渡す */
+export type PageContentHooks = {
+  /** 保存容量が上限に届いておらず、行を書けそうか */
+  canStore(): Promise<boolean>;
+  /** 開いたときに積んだ、その記事の抜く仕事がまだ終わっていないか（決定の 14） */
+  hasUnfinishedInteractiveExtract(articleId: string): Promise<boolean>;
+  /** 抜いた本文の行を書いた */
+  extracted(articleId: string): Promise<void>;
+  /** 抜けなかったと記録した */
+  failed(articleId: string): Promise<void>;
+  /** 行（抜いた本文、PDF）を書けなかった。bytes は書こうとした行の見積もり */
+  reportFeedBudget: ReportFeedBudget;
+};
 
 /**
  * ページを取りにいって抜いた結果。html は抜けなければ null。pdf は、記事の URL の PDF を保管してあるか。pdfDetected は、
@@ -116,6 +126,7 @@ const MIN_PAGE_TEXT_LENGTH = FIXED_VALUES.pageTextLowestChars.value;
 export async function loadPageContent(
   platform: PageContentPlatform,
   extractor: PageContentExtractor,
+  hooks: PageContentHooks,
   articleId: string,
   userId: string,
 ): Promise<PageContentResult> {
@@ -145,7 +156,7 @@ export async function loadPageContent(
     });
   }
   // 開いたときに積んだ抜く仕事がまだ終わっていなければ、取りにいかない（決定の 14）
-  if (await hasUnfinishedJob(platform.db, extractPageSlot(articleId))) {
+  if (await hooks.hasUnfinishedInteractiveExtract(articleId)) {
     return { status: "unavailable" };
   }
   const article = await getArticlePageUrl(platform.db, articleId);
@@ -164,6 +175,7 @@ export async function loadPageContent(
     return await extractOnce(
       platform,
       extractor,
+      hooks,
       { id: articleId, url: article.url },
       "request",
       userId,
@@ -182,6 +194,7 @@ export async function loadPageContent(
 export async function extractPageContentOnce(
   platform: PageContentPlatform,
   extractor: PageContentExtractor,
+  hooks: PageContentHooks,
   articleId: string,
   options: { interactive?: boolean } = {},
 ): Promise<void> {
@@ -197,7 +210,7 @@ export async function extractPageContentOnce(
   const article = await getArticlePageUrl(platform.db, articleId);
   // 記事が消えた（片付けられた）か、URL がない
   if (!article?.url) return;
-  await extractOnce(platform, extractor, { id: articleId, url: article.url }, "job");
+  await extractOnce(platform, extractor, hooks, { id: articleId, url: article.url }, "job");
 }
 
 /**
@@ -219,6 +232,7 @@ async function enqueueInteractiveExtract(
 function extractOnce(
   platform: PageContentPlatform,
   extractor: PageContentExtractor,
+  hooks: PageContentHooks,
   article: { id: string; url: string },
   mode: ExtractMode,
   /** 開いたときの抜き取りで、開いた利用者（PDF と分かって仕事を積むときに、中身に持たせる） */
@@ -234,6 +248,7 @@ function extractOnce(
   const task = extractAndRecord(
     platform,
     extractor,
+    hooks,
     article,
     ticket,
     mode,
@@ -247,6 +262,7 @@ function extractOnce(
 async function extractAndRecord(
   platform: PageContentPlatform,
   extractor: PageContentExtractor,
+  hooks: PageContentHooks,
   article: { id: string; url: string },
   ticket: GateTicket,
   mode: ExtractMode,
@@ -255,13 +271,13 @@ async function extractAndRecord(
 ): Promise<PageContentResult> {
   // PDF の行がある記事は、取りにいき直さず、保管した PDF から抜く（決定の 14、31）。抜く仕事だけがここに来る
   const storedPdfKey = await getArticlePdfKey(platform.db, article.id);
-  if (storedPdfKey === undefined && !(await canStoreArticles(platform))) {
+  if (storedPdfKey === undefined && !(await hooks.canStore())) {
     return { status: "unavailable" };
   }
   const outcome: ExtractOutcome =
     storedPdfKey !== undefined
       ? { html: null, pdf: true }
-      : await extract(platform, extractor, article, ticket, mode, workArea);
+      : await extract(platform, extractor, hooks, article, ticket, mode, workArea);
   const { pdf, pdfDetected } = outcome;
   if (pdfDetected) {
     // 開いたときに PDF が返った。抜けなかったと記録せず、抜く仕事に任せる（決定の 14）。pdfDetected は開いたときの
@@ -288,10 +304,8 @@ async function extractAndRecord(
   if (html === null) {
     // 抜けなかった。PDF を保管した記事も、文字が抜けなければ抜けなかったと記録する（決定の 30、31）
     await recordFailedPageContent(platform.db, { articleId: article.id, now: platform.now() });
-    // ページの判定を待たずに、訳すかどうかを決める（docs/decisions/jobs.md の 13）
-    await enqueueDecideTranslations(platform, [article.id]);
-    // 抜けなかったと記録したら、フィードの本文で解析する（docs/decisions/article-analysis.md の 1）
-    await enqueueArticleAnalyses(platform, [article.id]);
+    // ページの判定を待たずに訳すかどうかを決め、フィードの本文で解析する（jobs/after-extract.ts）
+    await hooks.failed(article.id);
     // PDF を保管した記事は、文字が抜けなくても、空の本文で PDF があることを伝える（決定の 30）
     return pdf ? { status: "ok", html: "", pdf } : { status: "unavailable" };
   }
@@ -303,20 +317,14 @@ async function extractAndRecord(
   });
   if (stored === null) {
     // 保存容量か、記事のフィードの予算で書けなかったことがある。予算なら構造化ログに出す（docs/decisions/retention.md の 8）
-    await reportFeedBudgetIfReached(
-      platform,
-      { articleId: article.id },
+    await hooks.reportFeedBudget(
+      article.id,
       FIXED_VALUES.extractionRowBytes.value + new TextEncoder().encode(html).length,
     );
     return { status: "unavailable" };
   }
-  // 抜いた本文の言語の判定を積む（docs/decisions/jobs.md の 13）。積めなければ定期実行が拾う
-  await enqueueArticleLanguages(platform, [article.id]);
-  // 抜いた本文で解析する（docs/decisions/article-analysis.md の 1）。積めなければ拾い直しが拾う
-  await enqueueArticleAnalyses(platform, [article.id]);
-  // 抜いた本文の行を入れた文の中で、索引の待ちに入っている。索引の仕事を積む
-  // （docs/decisions/article-search.md の 3）。積めなければ定期実行が拾う
-  await enqueueArticleSearch(platform);
+  // 抜いた本文の言語の判定、解析、検索の索引の仕事を積む（jobs/after-extract.ts）
+  await hooks.extracted(article.id);
   return { status: "ok", html: stored, pdf };
 }
 
@@ -328,6 +336,7 @@ async function extractAndRecord(
 async function extract(
   platform: Pick<Platform, "db" | "content" | "fetch" | "now" | "configValues">,
   extractor: PageContentExtractor,
+  hooks: Pick<PageContentHooks, "reportFeedBudget">,
   article: { id: string; url: string },
   ticket: GateTicket,
   mode: ExtractMode,
@@ -376,7 +385,11 @@ async function extract(
   if (page.pdf && mode === "request") return { html: null, pdf: false, pdfDetected: true };
   if (page.pdf) {
     // 先頭のバイトを確かめてから置く。置けなければ、抜けなかったものとして記録する（決定の 27、28）
-    const stored = await storeArticlePdf(platform, { articleId: article.id, bytes: page.bytes });
+    const stored = await storeArticlePdf(
+      platform,
+      { articleId: article.id, bytes: page.bytes },
+      hooks.reportFeedBudget,
+    );
     if (stored.status !== "stored") {
       console.warn("could not store the article pdf", { ...detail, reason: stored.status });
       return failed;

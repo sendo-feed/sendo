@@ -471,7 +471,9 @@ async function insertArticle(
   if (fields.pdf) {
     // 記事の行を入れたあとに PDF を置き、抜いた結果の行の前に PDF の行を書く（決定の 11）。保存容量か PDF の合計の
     // 上限で置けなければ、ふつうのフィードの記事と同じく、PDF なしの記事のまま抜けなかったと記録する（content.md の 28）
-    const stored = await storeArticlePdf(platform, { articleId, bytes: fields.pdf });
+    const stored = await storeArticlePdf(platform, { articleId, bytes: fields.pdf }, (id, bytes) =>
+      reportFeedBudgetIfReached(platform, { articleId: id }, bytes),
+    );
     if (stored.status !== "stored") {
       console.warn("could not store the pdf of a list page", {
         feedId: row.feedId,

@@ -4,10 +4,12 @@
  * 置き場と DB の食い違いは、本文と同じく名前の書き留めで片付ける（決定の 4）。名前は置くたびに乱数で決め、書き留めて
  * から容量を確保し、PDF を置き、そのあとで PDF の行を入れ、行に入った名前の書き留めを消す。途中で落ちても、行に
  * 入らなかった名前は書き留めに残り、1 日 1 回の片付けが PDF と容量の確保を消す。
+ *
+ * 容量の確保で断られたときの知らせ（docs/decisions/retention.md の 8）は、呼ぶ側（jobs の側）が渡す ReportFeedBudget で
+ * 出す。fetcher は jobs を読み込まない（biome.json の noRestrictedImports）
  */
 import { getArticlePdfKey, recordArticlePdf, reserveArticlePdf } from "../db/article-pdfs";
 import { clearUsedContentNotes, noteContentKeys } from "../db/content";
-import { reportFeedBudgetIfReached } from "../jobs/storage";
 import type { Platform } from "../platform";
 import { FIXED_VALUES } from "../platform/config-values";
 import { storageLimitBytes } from "../platform/resolve-config-values";
@@ -39,6 +41,12 @@ export function pdfTotalLimitBytes(platform: Pick<Platform, "configValues">): nu
   );
 }
 
+/**
+ * 記事の行を書けなかったときに、記事のフィードの予算に届いていれば構造化ログに出す（docs/decisions/retention.md の 8）。
+ * bytes は書こうとした行の見積もり。jobs の側（jobs/storage.ts の reportFeedBudgetIfReached）で作って渡す
+ */
+export type ReportFeedBudget = (articleId: string, bytes: number) => Promise<void>;
+
 export type StoreArticlePdfResult =
   | { status: "stored"; key: string }
   /** 先頭のバイトが PDF でない */
@@ -56,6 +64,7 @@ export type StoreArticlePdfResult =
 export async function storeArticlePdf(
   platform: Pick<Platform, "db" | "content" | "configValues">,
   input: { articleId: string; bytes: Uint8Array },
+  reportFeedBudget: ReportFeedBudget,
 ): Promise<StoreArticlePdfResult> {
   const { db } = platform;
   if (!hasPdfSignature(input.bytes)) return { status: "not_pdf" };
@@ -75,7 +84,7 @@ export async function storeArticlePdf(
   if (!reserved) {
     // 記事のフィードの予算で置けなかったなら、構造化ログに出す（docs/decisions/retention.md の 8）
     const bytes = FIXED_VALUES.contentRowBytes.value + input.bytes.byteLength;
-    await reportFeedBudgetIfReached(platform, { articleId: input.articleId }, bytes);
+    await reportFeedBudget(input.articleId, bytes);
     return { status: "over_limit" };
   }
   await platform.content.put(key, input.bytes);
