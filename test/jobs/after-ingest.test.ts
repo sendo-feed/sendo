@@ -61,7 +61,8 @@ type Step =
   | "language"
   | "analysis"
   | "search"
-  | "cleanUp";
+  | "cleanUp"
+  | "reclaimFeed";
 
 beforeEach(async () => {
   await testDb.prepare("DELETE FROM page_article_queue").run();
@@ -297,7 +298,8 @@ async function observe(
     language: jobs.some((job) => job.type === "detect-article-languages" && touches(job)),
     analysis: jobs.some((job) => job.type === "analyze-articles" && touches(job)),
     search: jobs.some((job) => job.type === "index-article-search"),
-    cleanUp: jobs.some((job) => job.type === "clean-up" || job.type === "reclaim-feed-storage"),
+    cleanUp: jobs.some((job) => job.type === "clean-up"),
+    reclaimFeed: jobs.some((job) => job.type === "reclaim-feed-storage"),
   };
   return (Object.keys(seen) as Step[]).filter((step) => seen[step]);
 }
