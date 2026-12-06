@@ -2,7 +2,8 @@
  * 保存容量の使用量と、古い記事の片付け（docs/decisions/retention.md）。使用量は DB のトリガーで集計し、保存の前にも
  * 上限を確かめる。フィードごとの使用量もトリガーで数え、取り込みの書き込みはフィードの予算（決定の 8）でも同じ文で
  * 断る（数えるもの・断るものと、スター付きの記事の扱いは migrations/0126_feed-storage-triggers.sql の先頭。あとから付く
- * 行も断り、断った記事だけを後回しにする。migrations/0129_feed-budget-attached.sql と db/feed-budget.ts）。
+ * 行も断り、断った記事だけを後回しにする。migrations/0129_feed-budget-attached.sql と db/feed-budget.ts。フィードの
+ * カテゴリだけは予算で断らず数える。db/article-categories.ts）。
  * 古いスターなしの記事を片付けるのは、保存容量が圧迫したときだけ。受信箱の行を消してから、どの
  * 受信箱にも残っていない記事を消す。スター付きとフィード掲載中の記事は保護する。一度に消す量と 1 日の回数を抑える。
  * 同期の消した記録の回収は retention.ts

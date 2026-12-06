@@ -1,14 +1,20 @@
 /**
  * 記事のフィードのカテゴリ（docs/decisions/article-analysis.md の 8）。取得の仕事が、記事を入れたあと、ページを抜く
  * 仕事と解析の仕事を積む前に入れる。整え方はフィードの解析（fetcher/parse-feed.ts）の cleanCategories
+ *
+ * 容量（docs/decisions/article-analysis.md の 12）：全体の上限（retention.md の 1）を超える行は入れない。記事のフィードの
+ * 予算（retention.md の 8）では断らず、そのフィードの使用量に数えるだけにする（後回しもしない）。カテゴリは取得のときの
+ * フィードの中身にしかなく、断ると入れ直せずに欠けるため。記事を入れるときの予算の確かめにカテゴリを含めないので、
+ * 予算を超えうるのは、予算に届いたときにカテゴリをまだ入れていない取得の記事の分だけ。超えたあとは次の記事が予算で
+ * 断られ、カテゴリも入らないので、それより増えない
  */
 import { sql } from "drizzle-orm";
 import type { Database } from ".";
 
 /**
  * 取り込んだ記事のフィードのカテゴリを、1 つの文でまとめて入れる（docs/decisions/article-analysis.md の 8）。
- * 記事があることを同じ文で確かめる。もう入っている位置は変えない（やり直しても同じ結果）。上限を超える
- * 行は、容量のトリガーが入れない
+ * 記事があることを同じ文で確かめる。もう入っている位置は変えない（やり直しても同じ結果）。全体の上限を超える
+ * 行は、容量のトリガーが入れない。フィードの予算では断らず、トリガーが数えるだけ（retention.md の 8）
  */
 export async function insertArticleCategories(
   db: Database,
