@@ -67,7 +67,11 @@ export type PreviewErrorCode =
    * 区切りを付けた購読で、プレビューがサイトマップの区切りの候補を返さない（ふつうのフィードがある、同じホストの
    * カードがある、サイトマップがない。page-feed-sitemaps.md の 1）
    */
-  | "sitemap_not_available";
+  | "sitemap_not_available"
+  /**
+   * 新しい購読で、利用者ごとの有効な購読の数が上限に達している（購読の手続きだけ。docs/decisions/subscriptions.md の 3）
+   */
+  | "subscription_limit_reached";
 
 export class PreviewError extends Error {
   override readonly name = "PreviewError";

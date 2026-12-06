@@ -1667,7 +1667,8 @@
                     "url_not_allowed",
                     "url_too_long",
                     "duplicate",
-                    "too_many"
+                    "too_many",
+                    "subscription_limit_reached"
                   ]
                 }
               },
@@ -4235,6 +4236,16 @@
               }
             }
           },
+          "422": {
+            "description": "新しい購読で、有効な購読（フィードと Discord のチャンネル。ワークスペースをまたいで数える）の数が上限に達した（subscription_limit_reached）。すでに購読しているチャンネルは断らない",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
           "429": {
             "description": "Discord の接続と購読の手続きを同時に進めている数が上限（同じ利用者で 2 本、全体で 8 本）に達した（too_many_discord_requests）。Retry-After の秒数のあとで試す",
             "headers": {
@@ -4281,7 +4292,7 @@
     "/feeds": {
       "post": {
         "summary": "フィードを購読する",
-        "description": "フィードの URL か、サイトの URL を受け取る。サイトの URL なら、ページの\n<link rel=\"alternate\"> からフィードを見つける。見つけたフィードを実際に取得して、\n読めることを確かめてから登録し、記事の取得をキューに積む。\nフィードが見つからなければ、プレビューと同じくそのページを記事の一覧のページとして読み、記事が見つかれば\n一覧のページから作るフィードとして購読する。記事が見つからなければ 422（no_articles）、robots.txt で\n許されていなければ 422（robots_disallowed）、ほかの購読の手続きがサイトマップを読んでいて読めないときは 503（preview_busy）を返す。\n購読の手続きを同時に進めている数が上限（同じ利用者で 2 本、全体で 8 本）なら、取りにいかずに 429（too_many_subscribe_requests）を返す。リクエスト全体で 2 分たったら打ち切り、取れなかったときと同じ 422（fetch_failed）にする。\nsitemapPrefixes を渡すと、プレビューがサイトマップの区切りの候補を返すときだけ、サイトマップの方式のフィードとして購読する。\nふつうのフィードがあるか、同じホストの記事のカードがあるか、別のホストのカードだけでサイトマップがないか、まとめられる URL がなければ 422（sitemap_not_available）、\n記事のカードもサイトマップもなければ 422（no_articles）、\nサイトマップが大きすぎれば 422（sitemap_too_large）、一部しか読めなければ 422（sitemap_unreadable）を返す。\n同じフィードをすでに購読していれば、それを返す（200）。",
+        "description": "フィードの URL か、サイトの URL を受け取る。サイトの URL なら、ページの\n<link rel=\"alternate\"> からフィードを見つける。見つけたフィードを実際に取得して、\n読めることを確かめてから登録し、記事の取得をキューに積む。\nフィードが見つからなければ、プレビューと同じくそのページを記事の一覧のページとして読み、記事が見つかれば\n一覧のページから作るフィードとして購読する。記事が見つからなければ 422（no_articles）、robots.txt で\n許されていなければ 422（robots_disallowed）、ほかの購読の手続きがサイトマップを読んでいて読めないときは 503（preview_busy）を返す。\n購読の手続きを同時に進めている数が上限（同じ利用者で 2 本、全体で 8 本）なら、取りにいかずに 429（too_many_subscribe_requests）を返す。リクエスト全体で 2 分たったら打ち切り、取れなかったときと同じ 422（fetch_failed）にする。\nsitemapPrefixes を渡すと、プレビューがサイトマップの区切りの候補を返すときだけ、サイトマップの方式のフィードとして購読する。\nふつうのフィードがあるか、同じホストの記事のカードがあるか、別のホストのカードだけでサイトマップがないか、まとめられる URL がなければ 422（sitemap_not_available）、\n記事のカードもサイトマップもなければ 422（no_articles）、\nサイトマップが大きすぎれば 422（sitemap_too_large）、一部しか読めなければ 422（sitemap_unreadable）を返す。\n同じフィードをすでに購読していれば、それを返す（200）。\n新しい購読で、有効な購読（フィードと Discord のチャンネル。ワークスペースをまたいで数える）の数が上限に達していれば、\n422（subscription_limit_reached）を返し、フィードも作らず取得も積まない。すでに購読しているフィードは断らない。",
         "requestBody": {
           "required": true,
           "content": {
@@ -4340,7 +4351,7 @@
             }
           },
           "422": {
-            "description": "取得できなかった（fetch_failed）、記事の一覧のページとして読んでも記事が見つからなかった（no_articles）、robots.txt で許されていない（robots_disallowed）、区切りを渡したが、ふつうのフィードがある・同じホストのカードがある・別のホストのカードだけでサイトマップがないか、まとめられる URL がない（sitemap_not_available）、サイトマップが大きすぎる（sitemap_too_large）、サイトマップの一部が読めない（sitemap_unreadable）",
+            "description": "取得できなかった（fetch_failed）、記事の一覧のページとして読んでも記事が見つからなかった（no_articles）、robots.txt で許されていない（robots_disallowed）、区切りを渡したが、ふつうのフィードがある・同じホストのカードがある・別のホストのカードだけでサイトマップがないか、まとめられる URL がない（sitemap_not_available）、サイトマップが大きすぎる（sitemap_too_large）、サイトマップの一部が読めない（sitemap_unreadable）、利用者ごとの購読の数の上限に達した（subscription_limit_reached）",
             "content": {
               "application/json": {
                 "schema": {
@@ -5951,7 +5962,7 @@
     "/opml": {
       "post": {
         "summary": "OPML から購読をインポートする",
-        "description": "Feedly などから書き出した OPML を本文にそのまま送る。フォルダ（カテゴリ）も取り込む。\n登録はキューで行うので、応答の時点ではまだ一覧に出ていないことがある。\nすでに購読しているフィードは、フォルダに入っていなければ OPML のフォルダに入れる（入っていれば変えない）。何度送っても同じ結果になる。",
+        "description": "Feedly などから書き出した OPML を本文にそのまま送る。フォルダ（カテゴリ）も取り込む。\n登録はキューで行うので、応答の時点ではまだ一覧に出ていないことがある。\nすでに購読しているフィードは、フォルダに入っていなければ OPML のフォルダに入れる（入っていれば変えない）。何度送っても同じ結果になる。\n有効な購読（フィードと Discord のチャンネル。ワークスペースをまたいで数える）の数の上限に入りきらない分は、新しい購読になるものを\nOPML の中の順に数えて、上限を超える後ろの分を skipped に subscription_limit_reached で返し、登録しない。すでに購読しているフィードは数えず、飛ばさない。",
         "requestBody": {
           "required": true,
           "content": {

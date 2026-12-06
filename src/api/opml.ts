@@ -1,7 +1,11 @@
 import { createRoute, OpenAPIHono, z } from "@hono/zod-openapi";
-import { listSubscriptions } from "../db/subscriptions";
+import {
+  countActiveSubscriptions,
+  findSubscribedFeedUrls,
+  listSubscriptions,
+} from "../db/subscriptions";
 import { readLimited, TooLargeError } from "../lib/read-limited";
-import { OpmlError, readOpml, writeOpml } from "../opml";
+import { type OpmlEntry, OpmlError, type OpmlSkip, readOpml, writeOpml } from "../opml";
 import type { Platform } from "../platform";
 import type { AuthVariables } from "./auth";
 import { defaultHook } from "./hook";
@@ -20,7 +24,13 @@ const ImportResultSchema = z
       .array(
         z.object({
           url: z.string(),
-          reason: z.enum(["url_not_allowed", "url_too_long", "duplicate", "too_many"]),
+          reason: z.enum([
+            "url_not_allowed",
+            "url_too_long",
+            "duplicate",
+            "too_many",
+            "subscription_limit_reached",
+          ]),
         }),
       )
       .openapi({ description: `飛ばしたフィード（最初の ${MAX_REPORTED_SKIPS} 件まで）` }),
@@ -35,6 +45,8 @@ const importRoute = createRoute({
     "Feedly などから書き出した OPML を本文にそのまま送る。フォルダ（カテゴリ）も取り込む。",
     "登録はキューで行うので、応答の時点ではまだ一覧に出ていないことがある。",
     "すでに購読しているフィードは、フォルダに入っていなければ OPML のフォルダに入れる（入っていれば変えない）。何度送っても同じ結果になる。",
+    "有効な購読（フィードと Discord のチャンネル。ワークスペースをまたいで数える）の数の上限に入りきらない分は、新しい購読になるものを",
+    "OPML の中の順に数えて、上限を超える後ろの分を skipped に subscription_limit_reached で返し、登録しない。すでに購読しているフィードは数えず、飛ばさない。",
   ].join("\n"),
   request: {
     body: {
@@ -100,23 +112,27 @@ export function opmlApi(platform: Platform) {
         throw error;
       }
 
+      const userId = c.get("user").id;
+      const fitted = await fitSubscriptionLimit(platform, userId, result.entries);
+      const skipped = [...result.skipped, ...fitted.skipped];
+
       // 1 つの仕事が扱う量を抑えるため、登録は小分けにしてキューで行う（docs/decisions/jobs.md の 4）
       const jobs = [];
       const size = platform.configValues.opmlImportPerJobCount;
-      for (let i = 0; i < result.entries.length; i += size) {
+      for (let i = 0; i < fitted.entries.length; i += size) {
         jobs.push({
           type: "import-feeds" as const,
-          userId: c.get("user").id,
-          feeds: result.entries.slice(i, i + size),
+          userId,
+          feeds: fitted.entries.slice(i, i + size),
         });
       }
       await platform.jobs.enqueue(jobs);
 
       return c.json(
         {
-          accepted: result.entries.length,
-          skippedCount: result.skipped.length,
-          skipped: result.skipped.slice(0, MAX_REPORTED_SKIPS),
+          accepted: fitted.entries.length,
+          skippedCount: skipped.length,
+          skipped: skipped.slice(0, MAX_REPORTED_SKIPS),
         },
         202,
       );
@@ -141,4 +157,37 @@ export function opmlApi(platform: Platform) {
         "content-disposition": 'attachment; filename="sendo-subscriptions.opml"',
       });
     });
+}
+
+/**
+ * 購読の数の上限に入りきらない分を、受け付けるとき（202 を返す前）に見積もって飛ばす（docs/decisions/subscriptions.md の
+ * 3）。すでに有効な購読があるフィードの URL は、新しい購読として数えず、飛ばさない（フォルダに入れる処理のために積む）。
+ * 新しい購読になるエントリーを OPML の中の順に数え、今の有効な購読の数に足して上限を超える後ろの分を飛ばす。受け付けた
+ * あとに並んだ操作で超える分は、取り込みの仕事が購読を作る文の中で断る（jobs/import-feeds.ts）
+ */
+async function fitSubscriptionLimit(
+  platform: Platform,
+  userId: string,
+  entries: readonly OpmlEntry[],
+): Promise<{ entries: OpmlEntry[]; skipped: OpmlSkip[] }> {
+  const { db } = platform;
+  const subscribed = await findSubscribedFeedUrls(db, {
+    userId,
+    urls: entries.map((entry) => entry.url),
+  });
+  let room =
+    platform.configValues.subscriptionsPerUserCount - (await countActiveSubscriptions(db, userId));
+  const kept: OpmlEntry[] = [];
+  const skipped: OpmlSkip[] = [];
+  for (const entry of entries) {
+    if (subscribed.has(entry.url)) {
+      kept.push(entry);
+    } else if (room > 0) {
+      room -= 1;
+      kept.push(entry);
+    } else {
+      skipped.push({ url: entry.url, reason: "subscription_limit_reached" });
+    }
+  }
+  return { entries: kept, skipped };
 }

@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createApp } from "../../src/app";
 import { insertArticles } from "../../src/db/articles";
 import { addBell, listBells, MAX_BELLS } from "../../src/db/bells";
+import { findFeedByUrl } from "../../src/db/feeds";
 import { createFolder, deleteFolder, listFolders } from "../../src/db/folders";
 import { setArticlesState } from "../../src/db/inbox";
 import { getSubscription } from "../../src/db/subscriptions";
@@ -12,6 +13,7 @@ import { runJob } from "../../src/jobs";
 import { runFetchFeed } from "../../src/jobs/fetch-feed";
 import type { Platform } from "../../src/platform";
 import { createPageFeedReader, loadNativeModule } from "../../src/platform/node/native";
+import { defaultConfigValues } from "../../src/platform/resolve-config-values";
 import { NATIVE_MODULE, testDb } from "../db";
 import {
   addToInbox,
@@ -1018,6 +1020,39 @@ describe.each<Era>(["legacy", "2026-07-28"])("MCP サーバー（/mcp、%s の�
     });
     expect(invalid).toMatchObject({ isError: true });
   }, 20_000);
+
+  it("subscribe は、新しい購読で利用者の購読の数が上限に達していれば subscription_limit_reached でツールのエラーにし、フィードも取得も作らない。すでに購読しているフィードは失敗しない", async () => {
+    const { token, feed } = await setup(["read", "write"]);
+    const { fetch, calls } = fakeFetch(
+      () =>
+        new Response(
+          `<?xml version="1.0"?><rss version="2.0"><channel><title>Blog</title></channel></rss>`,
+        ),
+    );
+    const { platform, enqueued } = createTestPlatform({
+      fetch,
+      configValues: { ...defaultConfigValues(), subscriptionsPerUserCount: 1 },
+    });
+    const { client } = await connect(platform, token, era);
+    const url = uniqueUrl();
+
+    const refused = await client.callTool({ name: "subscribe", arguments: { url } });
+
+    expect(refused).toMatchObject({
+      isError: true,
+      content: [{ type: "text", text: expect.stringContaining("subscription_limit_reached") }],
+    });
+    expect(calls.map((call) => call.url)).toEqual([url]);
+    expect(await findFeedByUrl(platform.db, url)).toBeUndefined();
+    expect(enqueued).toEqual([]);
+
+    const again = (await client.callTool({
+      name: "subscribe",
+      arguments: { url: feed.url },
+    })) as Structured<{ feed: { id: string }; created: boolean }>;
+    expect(again.isError).toBeFalsy();
+    expect(again.structuredContent).toMatchObject({ feed: { id: feed.id }, created: false });
+  });
 
   it("subscribe で取得先が 502 を返したら、時間をおいて試せるとツールのエラーで返す", async () => {
     const { token } = await setup(["read", "write"]);

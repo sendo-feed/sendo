@@ -2,10 +2,10 @@ import { findFeedByUrl, insertFeed, insertPageFeed, insertSitemapFeed } from "..
 import { backfillInbox } from "../db/inbox";
 import type { Feed } from "../db/schema";
 import {
+  belowSubscriptionLimit,
   getSubscription,
   type SubscriptionWithFeed,
-  subscribeInWorkspace,
-  subscribeMany,
+  subscribeWithinLimit,
 } from "../db/subscriptions";
 import { requireWorkspace } from "../db/workspaces";
 import { DiscoverError, discoverFeed } from "../fetcher/discover";
@@ -20,11 +20,19 @@ import { areSitemapPrefixes, canonicalSitemapPrefixes } from "./sitemap-prefixes
 
 /*
  * URL から購読する手続き。REST API と MCP で同じものを使う。
+ *
+ * 新しい購読は、利用者ごとの購読の数の上限（docs/decisions/subscriptions.md）で断る。上限は購読を作る文の中で確かめ、
+ * 新しいフィード（共有）を作る文にも同じ条件を入れて、断る購読のためにフィードを作らず、取得も積まない
  */
 
 /**
  * フィード（共有）をユーザーが購読する。新しく購読したら、すでに取り込んである最近の記事を
  * 受信箱に入れ、しばらく取得していないフィードなら取得を積む。
+ *
+ * 新しい購読は、有効な購読の数が上限（SUBSCRIPTIONS_PER_USER_COUNT）に達していれば作らずに断る。上限は購読を作る文の
+ * 中で確かめる。断ったら、取得も積まない（docs/decisions/subscriptions.md の 3）。すでに購読しているフィードは断らない
+ * @throws PreviewError 新しい購読が上限を超える（subscription_limit_reached）
+ * @throws WorkspaceNotFoundError 所属先が無効
  */
 export async function subscribeFeed(
   platform: Platform,
@@ -38,14 +46,21 @@ export async function subscribeFeed(
 ): Promise<{ subscription: SubscriptionWithFeed; created: boolean }> {
   const { db } = platform;
   const now = platform.now();
-  const { userId, folderId, workspaceId } = input;
+  const { userId, folderId } = input;
+  const workspaceId = input.workspaceId ?? null;
   const feedId = input.feed.id;
-  let created: boolean;
-  if (workspaceId == null) {
-    created = (await subscribeMany(db, { userId, rows: [{ feedId, folderId }], now })).length > 0;
-  } else {
-    created = await subscribeInWorkspace(db, { userId, feedId, folderId, workspaceId, now });
-    if (!created) await requireWorkspace(db, userId, workspaceId);
+  const limit = platform.configValues.subscriptionsPerUserCount;
+  const created = await subscribeWithinLimit(db, {
+    userId,
+    feedId,
+    folderId,
+    workspaceId,
+    now,
+    limit,
+  });
+  if (!created) {
+    if (workspaceId !== null) await requireWorkspace(db, userId, workspaceId);
+    if (!(await getSubscription(db, { userId, feedId }))) refuseOverLimit();
   }
   // 新しく購読したときだけでなく、前回の補充が途中で落ちていた場合も、ここで入れ直す
   await backfillInbox(db, { userId: input.userId, feedIds: [input.feed.id], now });
@@ -60,6 +75,23 @@ export async function subscribeFeed(
 }
 
 /**
+ * 新しいフィード（共有）を作ってよいときだけ真になる、作る文に入れる条件（docs/decisions/subscriptions.md の 3）。
+ * まだないフィードを購読すれば新しい購読になるので、上限に達した利用者のためには作らない。すでにあるフィードは、
+ * この条件によらず返るので、すでに購読しているものは断らない
+ */
+function feedCreationLimit(platform: Platform, userId: string) {
+  return belowSubscriptionLimit(userId, platform.configValues.subscriptionsPerUserCount);
+}
+
+/** 上限でフィードを作らなかったとき（insertFeed などが null を返したとき）に断る */
+function refuseOverLimit(): never {
+  throw new PreviewError(
+    "subscription_limit_reached",
+    "the subscription limit has been reached; unsubscribe from a feed to subscribe to a new one",
+  );
+}
+
+/**
  * フィードかサイトの URL から購読する。取りにいく URL がそのまま同じふつうのフィード（共有）がすでにあれば
  * 取得せずに購読し、なければ URL を取得してフィードを見つける。ふつうのフィードが見つからなければ、プレビューと同じくそのページを
  * 記事の一覧のページとして取り直し、記事のカードが 1 件以上あれば、一覧のページから作るフィードとして購読する
@@ -70,6 +102,8 @@ export async function subscribeFeed(
  * @throws DiscoverError 取得できない（fetcher/discover.ts）
  * @throws PreviewError 一覧のページとして読めない、記事のカードがない、robots.txt で許されていない、取れない、
  *   購読の手続きの同時の数が上限に達した（feeds/preview.ts）
+ * @throws PreviewError 新しい購読が、利用者ごとの購読の数の上限を超える（subscription_limit_reached）。共有のフィードは作らず、取得も積まない
+ *   （docs/decisions/subscriptions.md の 3）。フィードを探す取得は、新しい購読かが分かる前にするので、この上限では断らない
  */
 export async function subscribeToUrl(
   platform: Platform,
@@ -132,15 +166,20 @@ async function subscribeWithinRequest(
     return subscribeToListPage(platform, input);
   }
   throwIfPastDeadline(input.signal);
-  const { feed, created: feedCreated } = await insertFeed(db, {
-    id: crypto.randomUUID(),
-    url: discovered.url,
-    // 確かめるときに読んだタイトルを先に入れておく。取得のジョブが終わるまで、名前のない
-    // フィードが一覧に並ばないように
-    title: discovered.title,
-    now: platform.now(),
-  });
-  return subscribeFeed(platform, { ...input, feed, feedCreated });
+  const inserted = await insertFeed(
+    db,
+    {
+      id: crypto.randomUUID(),
+      url: discovered.url,
+      // 確かめるときに読んだタイトルを先に入れておく。取得のジョブが終わるまで、名前のない
+      // フィードが一覧に並ばないように
+      title: discovered.title,
+      now: platform.now(),
+    },
+    feedCreationLimit(platform, input.userId),
+  );
+  if (!inserted) refuseOverLimit();
+  return subscribeFeed(platform, { ...input, feed: inserted.feed, feedCreated: inserted.created });
 }
 
 /**
@@ -162,14 +201,19 @@ async function subscribeToListPage(
   throwIfPastDeadline(input.signal);
   const pageKey = normalizePageFeedUrl(page.url);
   if (pageKey === null) throw new Error(`the list page URL cannot be a key: ${page.url}`);
-  const { feed, created: feedCreated } = await insertPageFeed(platform.db, {
-    id: crypto.randomUUID(),
-    url: page.url,
-    pageKey,
-    title: normalizeText(page.title ?? undefined, TITLE_CHARS),
-    now: platform.now(),
-  });
-  return subscribeFeed(platform, { ...input, feed, feedCreated });
+  const inserted = await insertPageFeed(
+    platform.db,
+    {
+      id: crypto.randomUUID(),
+      url: page.url,
+      pageKey,
+      title: normalizeText(page.title ?? undefined, TITLE_CHARS),
+      now: platform.now(),
+    },
+    feedCreationLimit(platform, input.userId),
+  );
+  if (!inserted) refuseOverLimit();
+  return subscribeFeed(platform, { ...input, feed: inserted.feed, feedCreated: inserted.created });
 }
 
 /**
@@ -219,15 +263,20 @@ async function subscribeToSitemap(
   const room = TITLE_CHARS - [...suffix].length - 1;
   const name = room >= 1 ? normalizeText(page.title ?? undefined, room) : null;
   const labelled = name === null ? suffix : `${name} ${suffix}`;
-  const { feed, created: feedCreated } = await insertSitemapFeed(platform.db, {
-    id: crypto.randomUUID(),
-    url: page.url,
-    pageKey,
-    sitemapPrefixes,
-    title: normalizeText(labelled, TITLE_CHARS),
-    now: platform.now(),
-  });
-  return subscribeFeed(platform, { ...input, feed, feedCreated });
+  const inserted = await insertSitemapFeed(
+    platform.db,
+    {
+      id: crypto.randomUUID(),
+      url: page.url,
+      pageKey,
+      sitemapPrefixes,
+      title: normalizeText(labelled, TITLE_CHARS),
+      now: platform.now(),
+    },
+    feedCreationLimit(platform, input.userId),
+  );
+  if (!inserted) refuseOverLimit();
+  return subscribeFeed(platform, { ...input, feed: inserted.feed, feedCreated: inserted.created });
 }
 
 /** フィードの名前を切る長さ（docs/decisions/page-feed-discovery.md の 1） */

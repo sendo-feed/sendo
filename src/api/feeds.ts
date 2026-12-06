@@ -101,6 +101,8 @@ const subscribeRoute = createRoute({
     "記事のカードもサイトマップもなければ 422（no_articles）、",
     "サイトマップが大きすぎれば 422（sitemap_too_large）、一部しか読めなければ 422（sitemap_unreadable）を返す。",
     "同じフィードをすでに購読していれば、それを返す（200）。",
+    "新しい購読で、有効な購読（フィードと Discord のチャンネル。ワークスペースをまたいで数える）の数が上限に達していれば、",
+    "422（subscription_limit_reached）を返し、フィードも作らず取得も積まない。すでに購読しているフィードは断らない。",
   ].join("\n"),
   request: {
     body: { required: true, content: { "application/json": { schema: SubscribeBodySchema } } },
@@ -116,7 +118,7 @@ const subscribeRoute = createRoute({
     },
     400: error("URL が正しくない、取得が許されていない、フォルダかワークスペースがない"),
     422: error(
-      "取得できなかった（fetch_failed）、記事の一覧のページとして読んでも記事が見つからなかった（no_articles）、robots.txt で許されていない（robots_disallowed）、区切りを渡したが、ふつうのフィードがある・同じホストのカードがある・別のホストのカードだけでサイトマップがないか、まとめられる URL がない（sitemap_not_available）、サイトマップが大きすぎる（sitemap_too_large）、サイトマップの一部が読めない（sitemap_unreadable）",
+      "取得できなかった（fetch_failed）、記事の一覧のページとして読んでも記事が見つからなかった（no_articles）、robots.txt で許されていない（robots_disallowed）、区切りを渡したが、ふつうのフィードがある・同じホストのカードがある・別のホストのカードだけでサイトマップがないか、まとめられる URL がない（sitemap_not_available）、サイトマップが大きすぎる（sitemap_too_large）、サイトマップの一部が読めない（sitemap_unreadable）、利用者ごとの購読の数の上限に達した（subscription_limit_reached）",
     ),
     429: tooManyRequests,
     503: error("ほかの購読の手続きがサイトマップを読んでいる（preview_busy）。あとで試す"),
