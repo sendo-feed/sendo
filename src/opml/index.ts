@@ -7,7 +7,13 @@ export type OpmlEntry = { url: string; folder: string | null };
 
 export type OpmlSkip = {
   url: string;
-  reason: "url_not_allowed" | "url_too_long" | "duplicate" | "too_many";
+  /** subscription_limit_reached は、購読の数の上限で受け付けるときに飛ばした分（api/opml.ts） */
+  reason:
+    | "url_not_allowed"
+    | "url_too_long"
+    | "duplicate"
+    | "too_many"
+    | "subscription_limit_reached";
 };
 
 export class OpmlError extends Error {

@@ -28,6 +28,7 @@ const DEFAULTS = {
   memoryRssCriticalMib: 2560,
   subscriptionFailingWarningHours: 24,
   subscriptionQuietDays: 90,
+  subscriptionsPerUserCount: 500,
   translationLongThresholdChars: 3000,
   feedLeaseRoundsPerScheduleCount: 20,
   backgroundIntervalMinutes: 10,

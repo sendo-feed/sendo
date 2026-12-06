@@ -67,7 +67,9 @@ export async function getSubscription(
 }
 
 /**
- * フィードをまとめてデフォルトに購読する。すでに購読しているものは飛ばす。
+ * フィードをまとめてデフォルトに購読する。すでに購読しているものは飛ばす。購読の数の上限
+ * （docs/decisions/subscriptions.md）を確かめないので、利用者の操作から購読を作るときは subscribeWithinLimit を使う
+ * （これはテストの準備に使う）。
  * @returns 新しく購読したフィードの ID
  */
 export async function subscribeMany(
@@ -104,26 +106,83 @@ export async function subscribeMany(
   return created;
 }
 
-/** 所属先がまだ有効な場合だけ購読を作る。有効な購読がある場合は、既存の所属を維持する。 */
-export async function subscribeInWorkspace(
+/**
+ * その利用者が、もう 1 つ購読を作ってよいかを、書き込みと同じ文の中で確かめる SQL の条件
+ * （docs/decisions/subscriptions.md の 2、3）。数えるのは、やめていない購読すべて（フィードと Discord のチャンネル。
+ * ワークスペースをまたいで 1 つの数）で、上限より少なければ真。上限ちょうどまでは作れる
+ */
+export function belowSubscriptionLimit(userId: string, limit: number): SQL {
+  return sql`(select count(*) from ${subscriptions}
+    where ${subscriptions.userId} = ${userId} and ${subscriptions.deletedAt} is null) < ${limit}`;
+}
+
+/** やめていない購読の数（上限で断った理由を見分けるときと、OPML の取り込みの見積もりに使う） */
+export async function countActiveSubscriptions(db: Database, userId: string): Promise<number> {
+  const row = await db
+    .select({ count: sql<number>`count(*)` })
+    .from(subscriptions)
+    .where(active(userId))
+    .get();
+  return row?.count ?? 0;
+}
+
+/**
+ * URL のうち、その利用者がすでに購読している（やめていない）ふつうのフィードの URL（OPML の取り込みの見積もりに使う。
+ * フィードを URL で引くのは findFeedIdsByUrls と同じく、Discord のフィードと記事の一覧のページのフィードを除く）
+ */
+export async function findSubscribedFeedUrls(
+  db: Database,
+  input: { userId: string; urls: readonly string[] },
+): Promise<Set<string>> {
+  const found = new Set<string>();
+  for (const chunk of chunked([...new Set(input.urls)], null)) {
+    const rows = await db
+      .select({ url: feeds.url })
+      .from(subscriptions)
+      .innerJoin(feeds, eq(subscriptions.feedId, feeds.id))
+      .where(
+        and(
+          active(input.userId),
+          inArray(feeds.url, chunk),
+          isNull(feeds.discordCursor),
+          isNull(feeds.pageKey),
+        ),
+      )
+      .all();
+    for (const row of rows) found.add(row.url);
+  }
+  return found;
+}
+
+/**
+ * 購読を 1 つ作る。所属先（workspaceId。null ならデフォルト）が有効で、やめていない購読の数が上限（limit）より
+ * 少ないときだけ作る。上限は作るのと同じ文の中で確かめるので、並んで購読しても超えない
+ * （docs/decisions/subscriptions.md の 3）。すでに有効な購読があれば、所属とフォルダを含めて何も変えない
+ * @returns 作ったか。作らなかった理由（すでに購読している、上限、所属先が無効）は、呼ぶ側が確かめる
+ */
+export async function subscribeWithinLimit(
   db: Database,
   input: {
     userId: string;
     feedId: string;
     folderId: string | null;
-    workspaceId: string;
+    workspaceId: string | null;
     now: Date;
+    limit: number;
   },
 ): Promise<boolean> {
-  const destination = activeWorkspaceId(input.userId, input.workspaceId);
+  const { userId, workspaceId } = input;
+  const destination =
+    workspaceId === null ? defaultWorkspaceId(userId) : activeWorkspaceId(userId, workspaceId);
   const created = await getRow<{ id: string }>(
     db,
     sql`
     insert into ${subscriptions} (id, user_id, feed_id, folder_id, workspace_id, created_at, seq)
-    select ${crypto.randomUUID()}, ${input.userId}, ${input.feedId},
-      ${activeFolderId(input.userId, input.folderId)}, ${input.workspaceId},
+    select ${crypto.randomUUID()}, ${userId}, ${input.feedId},
+      ${activeFolderId(userId, input.folderId)}, ${destination},
       ${input.now.getTime()}, ${nextSeq(subscriptions)}
-    where ${destination} is not null
+    where (${workspaceId === null ? sql`1` : sql`${destination} is not null`})
+      and ${belowSubscriptionLimit(userId, input.limit)}
     on conflict do nothing
     returning id
   `,

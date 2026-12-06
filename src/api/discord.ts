@@ -161,6 +161,9 @@ const subscribeRoute = createRoute({
     403: sessionRequired,
     404: error("チャンネルがないか、本人または Bot に閲覧権限がない"),
     409: error("Discord アカウントとの接続がない"),
+    422: error(
+      "新しい購読で、有効な購読（フィードと Discord のチャンネル。ワークスペースをまたいで数える）の数が上限に達した（subscription_limit_reached）。すでに購読しているチャンネルは断らない",
+    ),
     501: disabled,
     429: {
       description:
@@ -345,7 +348,15 @@ export function discordApi(platform: Platform) {
         folderId,
         now,
         cursor: DISCORD_CURSOR_START,
+        limit: platform.configValues.subscriptionsPerUserCount,
       });
+      // 上限で断ったら、フィードを作らず、取得も積まない（docs/decisions/subscriptions.md の 3）
+      if (added === "limit") {
+        return c.json(
+          errorBody("subscription_limit_reached", "the subscription limit has been reached"),
+          422,
+        );
+      }
       if (!added)
         return c.json(errorBody("discord_not_connected", "Discord connection changed"), 409);
       if (added.created)

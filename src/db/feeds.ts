@@ -1,6 +1,19 @@
-import { and, asc, eq, exists, inArray, isNotNull, isNull, lt, lte, or, sql } from "drizzle-orm";
+import {
+  and,
+  asc,
+  eq,
+  exists,
+  inArray,
+  isNotNull,
+  isNull,
+  lt,
+  lte,
+  or,
+  type SQL,
+  sql,
+} from "drizzle-orm";
 import type { SitemapFileValidator } from "../fetcher/sitemap";
-import type { Database } from ".";
+import { type Database, getRow } from ".";
 import { chunked } from "./chunk";
 import { type Feed, type FeedErrorCode, feeds, type NewFeed, subscriptions } from "./schema";
 
@@ -53,35 +66,29 @@ export async function findSitemapFeedByKey(
  */
 export async function insertSitemapFeed(
   db: Database,
-  input: {
-    id: string;
-    url: string;
-    pageKey: string;
-    sitemapPrefixes: readonly string[];
-    title: string | null;
-    now: Date;
-  },
-): Promise<{ feed: Feed; created: boolean }> {
-  const inserted = await db
-    .insert(feeds)
-    .values({
-      id: input.id,
-      url: input.url,
-      pageKey: input.pageKey,
-      sitemapPrefixes: [...input.sitemapPrefixes],
-      title: input.title,
-      siteUrl: input.url,
-      nextFetchAt: input.now,
-      createdAt: input.now,
-    })
-    .onConflictDoNothing()
-    .returning()
-    .get();
+  input: SitemapFeedSeed,
+): Promise<InsertedFeed>;
+export async function insertSitemapFeed(
+  db: Database,
+  input: SitemapFeedSeed,
+  onlyIf: SQL,
+): Promise<InsertedFeed | null>;
+export async function insertSitemapFeed(
+  db: Database,
+  input: SitemapFeedSeed,
+  onlyIf?: SQL,
+): Promise<InsertedFeed | null> {
+  const inserted = await insertFeedRow(
+    db,
+    { ...input, siteUrl: input.url, sitemapPrefixes: [...input.sitemapPrefixes] },
+    onlyIf,
+  );
   if (inserted) return { feed: inserted, created: true };
 
   const existing = await findSitemapFeedByKey(db, input);
-  if (!existing) throw new Error(`sitemap feed disappeared while inserting: ${input.pageKey}`);
-  return { feed: existing, created: false };
+  if (existing) return { feed: existing, created: false };
+  if (onlyIf !== undefined) return null;
+  throw new Error(`sitemap feed disappeared while inserting: ${input.pageKey}`);
 }
 
 /** サイトマップの方式のフィードか（記事のページの仕事が、記事に「フィードに載っている」印を付けるかを決める） */
@@ -98,29 +105,24 @@ export async function isSitemapFeed(db: Database, id: string): Promise<boolean> 
  * 記事の一覧のページから作るフィードを登録する（docs/decisions/page-feed-discovery.md の 1）。同じ鍵のフィードが
  * すでにあれば、それを返す。2 つの登録が同時に来ても、鍵の一意制約で 1 件にまとまる。
  */
+export async function insertPageFeed(db: Database, input: PageFeedSeed): Promise<InsertedFeed>;
 export async function insertPageFeed(
   db: Database,
-  input: { id: string; url: string; pageKey: string; title: string | null; now: Date },
-): Promise<{ feed: Feed; created: boolean }> {
-  const inserted = await db
-    .insert(feeds)
-    .values({
-      id: input.id,
-      url: input.url,
-      pageKey: input.pageKey,
-      title: input.title,
-      siteUrl: input.url,
-      nextFetchAt: input.now,
-      createdAt: input.now,
-    })
-    .onConflictDoNothing()
-    .returning()
-    .get();
+  input: PageFeedSeed,
+  onlyIf: SQL,
+): Promise<InsertedFeed | null>;
+export async function insertPageFeed(
+  db: Database,
+  input: PageFeedSeed,
+  onlyIf?: SQL,
+): Promise<InsertedFeed | null> {
+  const inserted = await insertFeedRow(db, { ...input, siteUrl: input.url }, onlyIf);
   if (inserted) return { feed: inserted, created: true };
 
   const existing = await findPageFeedByKey(db, input.pageKey);
-  if (!existing) throw new Error(`page feed disappeared while inserting: ${input.pageKey}`);
-  return { feed: existing, created: false };
+  if (existing) return { feed: existing, created: false };
+  if (onlyIf !== undefined) return null;
+  throw new Error(`page feed disappeared while inserting: ${input.pageKey}`);
 }
 
 export async function getFeed(db: Database, id: string): Promise<Feed | undefined> {
@@ -140,27 +142,59 @@ export async function getPublicFeed(db: Database, id: string): Promise<Feed | un
  * フィードを登録する。同じ URL がすでにあれば、それを返す。
  * 2つの登録が同時に来ても、URL の一意制約で1件にまとまる。
  */
+export async function insertFeed(db: Database, input: FeedSeed): Promise<InsertedFeed>;
 export async function insertFeed(
   db: Database,
-  input: { id: string; url: string; now: Date; title?: string | null },
-): Promise<{ feed: Feed; created: boolean }> {
-  const inserted = await db
-    .insert(feeds)
-    .values({
-      id: input.id,
-      url: input.url,
-      title: input.title ?? null,
-      nextFetchAt: input.now,
-      createdAt: input.now,
-    })
-    .onConflictDoNothing()
-    .returning()
-    .get();
+  input: FeedSeed,
+  onlyIf: SQL,
+): Promise<InsertedFeed | null>;
+export async function insertFeed(
+  db: Database,
+  input: FeedSeed,
+  onlyIf?: SQL,
+): Promise<InsertedFeed | null> {
+  const inserted = await insertFeedRow(db, input, onlyIf);
   if (inserted) return { feed: inserted, created: true };
 
   const existing = await findFeedByUrl(db, input.url);
-  if (!existing) throw new Error(`feed disappeared while inserting: ${input.url}`);
-  return { feed: existing, created: false };
+  if (existing) return { feed: existing, created: false };
+  if (onlyIf !== undefined) return null;
+  throw new Error(`feed disappeared while inserting: ${input.url}`);
+}
+
+type FeedSeed = { id: string; url: string; now: Date; title?: string | null };
+type PageFeedSeed = { id: string; url: string; pageKey: string; title: string | null; now: Date };
+type SitemapFeedSeed = PageFeedSeed & { sitemapPrefixes: readonly string[] };
+type InsertedFeed = { feed: Feed; created: boolean };
+
+/**
+ * フィードの行を 1 つ作る。onlyIf を渡したら、それが真のときだけ作る（同じ文の中で確かめる。購読の数の上限で断る購読の
+ * ために、共有のフィードを作らないため。docs/decisions/subscriptions.md の 3）。一意制約にぶつかったら作らない
+ * @returns 作った行。作らなかったら undefined
+ */
+async function insertFeedRow(
+  db: Database,
+  seed: FeedSeed & {
+    pageKey?: string;
+    siteUrl?: string;
+    sitemapPrefixes?: string[];
+  },
+  onlyIf: SQL | undefined,
+): Promise<Feed | undefined> {
+  const now = seed.now.getTime();
+  const sitemapPrefixes =
+    seed.sitemapPrefixes === undefined ? null : JSON.stringify(seed.sitemapPrefixes);
+  // 対象の列は書かない（どの一意制約にぶつかっても飛ばす）。insert ... select に on conflict を続けるには where が要る
+  const row = await getRow<{ id: string }>(
+    db,
+    sql`insert into ${feeds} (id, url, page_key, sitemap_prefixes, title, site_url, next_fetch_at, created_at)
+      select ${seed.id}, ${seed.url}, ${seed.pageKey ?? null}, ${sitemapPrefixes}, ${seed.title ?? null},
+        ${seed.siteUrl ?? null}, ${now}, ${now}
+      where ${onlyIf ?? sql`1`}
+      on conflict do nothing
+      returning id`,
+  );
+  return row && getFeed(db, row.id);
 }
 
 /**

@@ -244,6 +244,20 @@ export const CONFIG_VALUES = {
     whenToChange:
       "利用者が多いか、容量の片付けで消す記事を増やして、消す記録が 1 日で消しきれないときは増やす。片付けは種類ごとに 1 日に数回の文しか流さないので、本文の書き留めは 1 日にこの値の 2 倍、削除記録は 3 倍までしか消えない。遅いディスクで、片付けの間に API が遅れるときは減らす",
   },
+  subscriptionsPerUserCount: {
+    env: "SUBSCRIPTIONS_PER_USER_COUNT",
+    default: 500,
+    min: 1,
+    max: 5000,
+    unit: "count",
+    decision: { file: "subscriptions.md", item: "1" },
+    summary:
+      "1 人の利用者が持てる有効な購読の数。フィードの購読と Discord のチャンネルの購読を合わせ、ワークスペースをまたいで数える。上限に達したら新しい購読だけを断り、今ある購読は消さない",
+    reason:
+      "家族や小さなチームで使うなら、ふつうの使い方では当たらず、1 人が多数のフィードを購読して、取得と裏の仕事と保存容量を使う量を大まかに抑えられる",
+    whenToChange:
+      "上限に当たって新しい購読を断られる利用者が出て、サーバーに余裕があるときは増やす。利用者が多く、1 人の購読で取得や裏の仕事が重くなるときは減らす。減らしても今ある購読は消えず、数が上限を下回るまで新しい購読を断るだけ",
+  },
   languageDetectionPerJobCount: {
     env: "LANGUAGE_DETECTION_PER_JOB_COUNT",
     default: 10,
@@ -841,6 +855,7 @@ export interface FixedValueDefinition {
 const CONTENT_20 = { file: "content.md", item: "20" } as const;
 const LONG_RESPONSES = { file: "long-responses.md", item: "2" } as const;
 const LONG_RESPONSES_JOBS = { file: "long-responses.md", item: "4" } as const;
+const RETENTION_2 = { file: "retention.md", item: "2" } as const;
 const RETENTION_3 = { file: "retention.md", item: "3" } as const;
 /** 決定に書いた固定の値（「変えられない」）。使う側は名前で読む */
 export const FIXED_VALUES = {
@@ -884,34 +899,18 @@ export const FIXED_VALUES = {
   scheduleIntervalMinutes: { value: 5, unit: "minutes", decision: { file: "jobs.md", item: "12" } },
   // 保存容量と古い記事の片付け（docs/decisions/retention.md）。1 行の見積もりはトリガーの SQL にも
   // 書いてあり、同じ値かをテストで確かめる（test/platform/fixed-values-sql.test.ts）
-  articleRowBytes: { value: 2048, unit: "bytes", decision: { file: "retention.md", item: "2" } },
-  inboxRowBytes: { value: 512, unit: "bytes", decision: { file: "retention.md", item: "2" } },
-  removalRowBytes: { value: 256, unit: "bytes", decision: { file: "retention.md", item: "2" } },
-  extractionRowBytes: { value: 256, unit: "bytes", decision: { file: "retention.md", item: "2" } },
-  contentRowBytes: { value: 256, unit: "bytes", decision: { file: "retention.md", item: "2" } },
-  candidateRowBytes: { value: 128, unit: "bytes", decision: { file: "retention.md", item: "2" } },
-  feedCategoryRowBytes: {
-    value: 128,
-    unit: "bytes",
-    decision: { file: "retention.md", item: "2" },
-  },
-  analysisRowBytes: { value: 256, unit: "bytes", decision: { file: "retention.md", item: "2" } },
-  articleLanguageRowBytes: {
-    value: 512,
-    unit: "bytes",
-    decision: { file: "retention.md", item: "2" },
-  },
-  articleTranslationRowBytes: {
-    value: 512,
-    unit: "bytes",
-    decision: { file: "retention.md", item: "2" },
-  },
-  articleTagRowBytes: { value: 256, unit: "bytes", decision: { file: "retention.md", item: "2" } },
-  tagSimilarityRowBytes: {
-    value: 256,
-    unit: "bytes",
-    decision: { file: "retention.md", item: "2" },
-  },
+  articleRowBytes: { value: 2048, unit: "bytes", decision: RETENTION_2 },
+  inboxRowBytes: { value: 512, unit: "bytes", decision: RETENTION_2 },
+  removalRowBytes: { value: 256, unit: "bytes", decision: RETENTION_2 },
+  extractionRowBytes: { value: 256, unit: "bytes", decision: RETENTION_2 },
+  contentRowBytes: { value: 256, unit: "bytes", decision: RETENTION_2 },
+  candidateRowBytes: { value: 128, unit: "bytes", decision: RETENTION_2 },
+  feedCategoryRowBytes: { value: 128, unit: "bytes", decision: RETENTION_2 },
+  analysisRowBytes: { value: 256, unit: "bytes", decision: RETENTION_2 },
+  articleLanguageRowBytes: { value: 512, unit: "bytes", decision: RETENTION_2 },
+  articleTranslationRowBytes: { value: 512, unit: "bytes", decision: RETENTION_2 },
+  articleTagRowBytes: { value: 256, unit: "bytes", decision: RETENTION_2 },
+  tagSimilarityRowBytes: { value: 256, unit: "bytes", decision: RETENTION_2 },
   /** 使用量がこの割合以上で片付けを始める */
   storageReclaimStartRatio: { value: 0.9, unit: "ratio", decision: RETENTION_3 },
   /** 片付けはこの割合以下を目指す */

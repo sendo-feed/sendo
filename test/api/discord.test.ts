@@ -18,7 +18,7 @@ import { FIXED_VALUES } from "../../src/platform/config-values";
 import { startDiscordIngestion } from "../../src/platform/node/discord-ingestion";
 import { createDiscordBotFetch } from "../../src/platform/node/discord-rest";
 import { createSqliteJobQueue, LEASE_MS } from "../../src/platform/node/job-queue";
-import { fetchIntervalMs } from "../../src/platform/resolve-config-values";
+import { defaultConfigValues, fetchIntervalMs } from "../../src/platform/resolve-config-values";
 import { MIGRATIONS_DIR, openTestDatabase } from "../db";
 import { fakeDiscordGateway } from "../fixtures/discord-gateway";
 import { PNG } from "../fixtures/images";
@@ -331,6 +331,108 @@ describe("Discord の購読", () => {
     const exported = await requestApp(platform, "/api/v1/opml", { token: user.token });
     expect(exported.status).toBe(200);
     expect(readOpml(await exported.text()).entries).toEqual([{ url: rss.url, folder: null }]);
+  });
+
+  describe("購読の数の上限（docs/decisions/subscriptions.md）", () => {
+    const SECOND_CHANNEL = "https://discord.com/channels/201/302";
+
+    async function limitedSetup(limit: number, db?: Platform["db"]) {
+      const remote = discordFetch();
+      return {
+        remote,
+        ...createTestPlatform({
+          discord: CONFIG,
+          fetch: remote.fetch,
+          now: () => FIXED_NOW,
+          configValues: { ...defaultConfigValues(), subscriptionsPerUserCount: limit },
+          ...(db && { db }),
+        }),
+      };
+    }
+
+    async function discordFeedRows(url: string) {
+      const rows = await createTestPlatform()
+        .platform.db.select({ id: feeds.id })
+        .from(feeds)
+        .where(eq(feeds.url, url))
+        .all();
+      return rows.length;
+    }
+
+    it("フィードの購読と合わせて上限ちょうどまで購読でき、超えると 422 で、チャンネルのフィードも取得も作らない。購読をやめると、また購読できる", async () => {
+      const { platform, enqueued } = await limitedSetup(2);
+      const user = await createUser();
+      await connectDiscord(platform.db, user.id, DISCORD_USER);
+      const request = await browser(platform, user.id);
+      const rss = await subscribeFeed(platform, { userId: user.id });
+      const feedId = await subscribe(request);
+      enqueued.length = 0;
+
+      const refused = await request(`${BASE}/subscriptions`, {
+        method: "POST",
+        json: { url: SECOND_CHANNEL },
+      });
+      expect(refused.status).toBe(422);
+      expect(await refused.json()).toMatchObject({
+        error: { code: "subscription_limit_reached" },
+      });
+      expect(await discordFeedRows(SECOND_CHANNEL)).toBe(0);
+      // すでに購読しているチャンネルは断らない
+      const again = await request(`${BASE}/subscriptions`, {
+        method: "POST",
+        json: { url: CHANNEL },
+      });
+      expect(again.status).toBe(200);
+      expect(await again.json()).toMatchObject({ feedId });
+      expect(enqueued).toEqual([]);
+
+      const removed = await request(`/api/v1/feeds/${rss.id}`, { method: "DELETE" });
+      expect(removed.status).toBe(204);
+      await subscribe(request, SECOND_CHANNEL);
+    });
+
+    it("チャンネルの購読で上限に達していれば、フィードの購読も 422 で断る", async () => {
+      const { platform } = await limitedSetup(1);
+      const owner = await createUser();
+      const shared = await subscribeFeed(platform, { userId: owner.id });
+      const user = await createUser();
+      await connectDiscord(platform.db, user.id, DISCORD_USER);
+      const request = await browser(platform, user.id);
+      await subscribe(request);
+
+      const refused = await request("/api/v1/feeds", { method: "POST", json: { url: shared.url } });
+
+      expect(refused.status).toBe(422);
+      expect(await refused.json()).toMatchObject({
+        error: { code: "subscription_limit_reached" },
+      });
+    });
+
+    it("チャンネルを購読する間に、ほかの購読で上限に達したら、購読を作る文の中で断り、取得を積まない", async () => {
+      const owner = await createUser();
+      const user = await createUser();
+      const shared = await subscribeFeed(createTestPlatform().platform, { userId: owner.id });
+      let raced: Response | undefined;
+      let request: Awaited<ReturnType<typeof browser>> | undefined;
+      const hook = statementHook(/^\s*insert into subscriptions/i, async () => {
+        raced = await request?.("/api/v1/feeds", { method: "POST", json: { url: shared.url } });
+      });
+      const { platform, enqueued } = await limitedSetup(1, hook.db);
+      await connectDiscord(platform.db, user.id, DISCORD_USER);
+      request = await browser(platform, user.id);
+
+      const refused = await request(`${BASE}/subscriptions`, {
+        method: "POST",
+        json: { url: CHANNEL },
+      });
+
+      expect(hook.fired()).toBe(true);
+      expect(raced?.status).toBe(201);
+      expect(refused.status).toBe(422);
+      expect(enqueued.filter((job) => job.type === "fetch-discord")).toEqual([]);
+      const listed = await request(BASE);
+      expect(await listed.json()).toMatchObject({ subscriptions: [] });
+    });
   });
 
   it("同じチャンネルでもユーザーごとに購読し、取り込んだ投稿を他の人に渡さない", async () => {

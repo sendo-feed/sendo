@@ -3,7 +3,12 @@ import { type Database, getRow } from ".";
 import { DB_NOW_MS } from "./clock";
 import { discordConnections, type Feed, feeds, subscriptions } from "./schema";
 import { nextSeq } from "./seq";
-import { activeFolderId, getSubscription } from "./subscriptions";
+import {
+  activeFolderId,
+  belowSubscriptionLimit,
+  countActiveSubscriptions,
+  getSubscription,
+} from "./subscriptions";
 import { defaultWorkspaceId } from "./workspaces";
 
 /**
@@ -73,6 +78,12 @@ export async function listDiscordFetchTargets(
     .all();
 }
 
+/**
+ * チャンネルを購読する。新しい購読は、有効な購読の数が上限（limit）より少ないときだけ作る。上限は、チャンネルの
+ * フィードを作る文と購読を作る文のそれぞれの中で確かめ、断る購読のためにフィードを作らない
+ * （docs/decisions/subscriptions.md の 3）。すでに購読しているチャンネルは断らない
+ * @returns 購読したフィード。上限で断ったら "limit"、接続が変わっていたら null
+ */
 export async function addDiscordSubscription(
   db: Database,
   input: {
@@ -83,9 +94,11 @@ export async function addDiscordSubscription(
     cursor: string;
     folderId: string | null;
     now: Date;
+    limit: number;
   },
-): Promise<{ feed: Feed; created: boolean } | null> {
-  const { userId, connectionId, url, name, cursor, folderId, now } = input;
+): Promise<{ feed: Feed; created: boolean } | "limit" | null> {
+  const { userId, connectionId, url, name, cursor, folderId, now, limit } = input;
+  const belowLimit = belowSubscriptionLimit(userId, limit);
   const belongsToUser = and(
     eq(discordConnections.id, connectionId),
     eq(discordConnections.userId, userId),
@@ -93,7 +106,7 @@ export async function addDiscordSubscription(
   await db.run(sql`
     insert into feeds (id, url, title, site_url, discord_connection_id, discord_cursor, next_fetch_at, created_at)
     select ${crypto.randomUUID()}, ${url}, ${name}, ${url}, id, ${cursor}, ${now.getTime()}, ${now.getTime()}
-    from discord_connections where ${belongsToUser}
+    from discord_connections where ${belongsToUser} and ${belowLimit}
     on conflict (discord_connection_id, url) do nothing
   `);
   const feed = await db
@@ -102,7 +115,7 @@ export async function addDiscordSubscription(
     .innerJoin(discordConnections, eq(feeds.discordConnectionId, discordConnections.id))
     .where(and(belongsToUser, eq(feeds.url, url)))
     .get();
-  if (!feed) return null;
+  if (!feed) return (await overLimit(db, userId, limit)) ? "limit" : null;
 
   const subscription = await getRow<{ id: string }>(
     db,
@@ -112,12 +125,20 @@ export async function addDiscordSubscription(
       ${defaultWorkspaceId(userId)}, ${now.getTime()}, ${now.getTime()}, ${nextSeq(subscriptions)}
     from ${feeds}
     where ${feeds.id} = ${feed.feed.id} and ${feeds.discordConnectionId} = ${connectionId}
+      and ${belowLimit}
     on conflict do nothing
     returning id
   `,
   );
-  if (!subscription && !(await getSubscription(db, { userId, feedId: feed.feed.id }))) return null;
+  if (!subscription && !(await getSubscription(db, { userId, feedId: feed.feed.id }))) {
+    return (await overLimit(db, userId, limit)) ? "limit" : null;
+  }
   return { feed: feed.feed, created: subscription !== undefined };
+}
+
+/** 購読を作れなかった理由が、購読の数の上限か */
+async function overLimit(db: Database, userId: string, limit: number): Promise<boolean> {
+  return (await countActiveSubscriptions(db, userId)) >= limit;
 }
 
 /** ジョブが動き出した時点で有効な接続と購読を取る */
