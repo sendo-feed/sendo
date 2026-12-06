@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
+import type { Database } from "../../src/db";
 import { getFeed, insertFeed } from "../../src/db/feeds";
 import { runFetchFeed } from "../../src/jobs/fetch-feed";
 import { defaultConfigValues } from "../../src/platform/resolve-config-values";
-import { createTestPlatform, fakeFetch, setStorageLimitBytes, uniqueUrl } from "../helpers";
+import { createTestPlatform, fakeFetch, statementHook, uniqueUrl } from "../helpers";
 
 /*
  * 公開フィードの取得の失敗の種類ごとに、記録される失敗と次の取得の時刻を確かめる（src/jobs/fetch-failure.ts）。
@@ -13,8 +14,9 @@ const NOW = new Date("2026-11-14T00:00:00Z");
 const INTERVAL_MS = 45 * 60 * 1000;
 const HOUR = 60 * 60 * 1000;
 
-async function setup(respond: Parameters<typeof fakeFetch>[0]) {
+async function setup(respond: Parameters<typeof fakeFetch>[0], db?: Database) {
   const { platform } = createTestPlatform({
+    ...(db && { db }),
     fetch: fakeFetch(respond).fetch,
     now: () => NOW,
     configValues: defaultConfigValues({ fetchIntervalMinutes: INTERVAL_MS / 60_000 }),
@@ -51,7 +53,7 @@ describe("公開フィードの取得の失敗の記録", () => {
   ])("$name は、失敗を 1 回と数え、間隔を延ばして次の取得の時刻を記録する", async (scenario) => {
     const { platform, feed } = await setup(scenario.respond);
 
-    expect(await runFetchFeed(platform, feed.id)).toMatchObject({ status: "failed" });
+    expect(await runFetchFeed(platform, feed.id, "fetch-feed")).toMatchObject({ status: "failed" });
 
     const saved = await getFeed(platform.db, feed.id);
     expect(saved).toMatchObject({
@@ -64,17 +66,22 @@ describe("公開フィードの取得の失敗の記録", () => {
     expect(saved?.lastError).toMatch(scenario.lastError);
   });
 
-  it("保存容量が上限なら、失敗を記録せず、次の取得の時刻も変えない", async () => {
+  it("記事を入れている途中で保存容量の上限に届いたら、失敗を記録せず、次の取得の時刻も変えない", async () => {
+    // 取得を始めたときは上限に届いておらず、記事の行を入れる文で DB が上限の例外を投げる（ほかの取り込みが先に埋めた）
+    const hook = statementHook(/insert into "articles"/i, async () => {
+      throw new Error("SENDO_STORAGE_LIMIT");
+    });
     const { platform, feed } = await setup(
       () =>
         new Response(
           `<rss version="2.0"><channel><title>t</title><item><guid>1</guid><title>one</title></item></channel></rss>`,
         ),
+      hook.db,
     );
-    setStorageLimitBytes(platform, 0);
 
-    expect(await runFetchFeed(platform, feed.id)).toEqual({ status: "storage-full" });
+    expect(await runFetchFeed(platform, feed.id, "fetch-feed")).toEqual({ status: "storage-full" });
 
+    expect(hook.fired()).toBe(true);
     expect(await getFeed(platform.db, feed.id)).toMatchObject({
       errorCount: 0,
       lastError: null,
