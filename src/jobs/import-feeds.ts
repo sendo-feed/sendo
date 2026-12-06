@@ -117,7 +117,9 @@ export async function runImportFeeds(
   if (toFetch.length > 0) {
     await platform.jobs.enqueue(toFetch.map((feedId) => ({ type: "fetch-feed", feedId })));
   }
-  // 購読、フォルダ、受信箱を変えたので、開いている画面に知らせる（docs/decisions/sync.md の 9）
-  if (rows.length > 0) await notifySync(platform.syncUpdates.notify, [userId]);
+  // 購読、フォルダ、受信箱を変えたので、開いている画面に知らせる（docs/decisions/sync.md の 9）。上限ですべて断っても、
+  // OPML のフォルダは先に作っているので知らせる
+  if (rows.length > 0 || folderIds.size > 0)
+    await notifySync(platform.syncUpdates.notify, [userId]);
   return { subscribed: subscribed.size };
 }

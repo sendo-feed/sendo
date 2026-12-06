@@ -7,7 +7,14 @@ import type { Platform } from "../../src/platform";
 import { createPageFeedReader, loadNativeModule } from "../../src/platform/node/native";
 import { defaultConfigValues } from "../../src/platform/resolve-config-values";
 import { NATIVE_MODULE, testDb } from "../db";
-import { createTestPlatform, createUser, fakeFetch, requestApp, statementHook } from "../helpers";
+import {
+  createTestPlatform,
+  createUser,
+  fakeFetch,
+  recordingSyncUpdates,
+  requestApp,
+  statementHook,
+} from "../helpers";
 
 /*
  * 利用者ごとの購読の数の上限（docs/decisions/subscriptions.md）。REST の購読と OPML の取り込み。MCP は
@@ -355,6 +362,33 @@ describe("購読の数の上限（OPML の取り込み）", () => {
       refused: 1,
       limit: 3,
     });
+  });
+
+  it("仕事のときにすべて上限で断っても、先に作った OPML のフォルダを同期で知らせる", async () => {
+    const user = await createUser();
+    const base = limitedPlatform(1);
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const res = await requestApp(base.platform, "/api/v1/opml", {
+      method: "POST",
+      body: `<opml version="2.0"><body><outline text="News"><outline text="f" xmlUrl="${feedUrl()}"/></outline></body></opml>`,
+      headers: { "content-type": "text/x-opml" },
+      token: user.token,
+    });
+    expect(await res.json()).toMatchObject({ accepted: 1 });
+    const imports = base.enqueued.filter((job) => job.type === "import-feeds");
+    // 受け付けたあとに、別の購読で上限に達した
+    expect((await subscribe(base.platform, user.token, { url: feedUrl() })).status).toBe(201);
+    const { syncUpdates, notified } = recordingSyncUpdates();
+    const { platform } = limitedPlatform(1, { syncUpdates });
+
+    for (const job of imports) await runJob(platform, job);
+
+    expect(await countActiveSubscriptions(platform.db, user.id)).toBe(1);
+    const folders = (await (
+      await requestApp(platform, "/api/v1/folders", { token: user.token })
+    ).json()) as { items: { name: string }[] };
+    expect(folders.items.map((folder) => folder.name)).toEqual(["News"]);
+    expect(notified).toEqual([user.id]);
   });
 
   it("上限に達した利用者でも、すでに購読しているフィードは仕事で断らず、フォルダに入っていなければ OPML のフォルダに入れる", async () => {
