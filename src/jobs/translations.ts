@@ -113,8 +113,8 @@ export async function runDecideTranslations(
 /**
  * 訳すかどうかを決める仕事を、その記事について積む（判定を保存したとき、ページを抜けなかったと
  * 記録したとき。docs/decisions/jobs.md の 13）。API キーがあり、まだ訳文の行がなく、取り込んでから
- * 1 日以内の記事だけを 1 つの仕事にまとめる。積めなくても呼んだ側の処理は失敗にしない（5 分ごとの
- * 定期実行が拾う）
+ * 1 日以内の、Discord でない記事（translation.md の 2）だけを 1 つの仕事にまとめる。積めなくても呼んだ
+ * 側の処理は失敗にしない（5 分ごとの定期実行が拾う）
  */
 export async function enqueueDecideTranslations(
   platform: Pick<Platform, "db" | "jobs" | "translator" | "configValues">,

@@ -2555,14 +2555,18 @@ describe("Discord の投稿の言語の判定（docs/decisions/article-language.
     const enqueued: Job[] = [];
     // 取得の間だけ、判定の仕事を積むのに失敗する
     let failing = true;
+    let refused = 0;
     const t = await setupLanguages(async (jobs) => {
       if (failing && jobs.some((job) => job.type === "detect-article-languages")) {
+        refused += 1;
         throw new Error("queue is busy");
       }
       enqueued.push(...jobs);
     });
 
     expect(await runFetchFeed(t.platform, t.feedId)).toEqual({ status: "fetched", inserted: 1 });
+    // 積もうとして失敗した
+    expect(refused).toBe(1);
     expect((await getFeed(t.platform.db, t.feedId))?.lastSuccessfulFetchAt).toEqual(FIXED_NOW);
     expect(enqueued.filter((job) => job.type === "detect-article-languages")).toEqual([]);
     const ids = await t.idsOf([MESSAGE_ID]);
