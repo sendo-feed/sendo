@@ -98,7 +98,7 @@
                     "message": "記事を取り込んだあとの処理は src/jobs/after-ingest.ts の afterIngest から呼ぶ"
                   },
                   {
-                    "group": ["**/jobs", "**/jobs/**"],
+                    "group": ["../jobs", "../jobs/**"],
                     "message": "fetcher は jobs を読み込まない。仕事を積むのと jobs の確かめは、呼ぶ側が渡す（src/jobs/after-extract.ts）"
                   }
                 ]

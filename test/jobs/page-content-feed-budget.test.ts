@@ -108,11 +108,11 @@ describe("ページを抜いたあとの行が、フィードの予算で書け�
     expect(enqueued.map((job) => job.type)).not.toContain("index-article-search");
   });
 
-  it("抜く仕事が取った PDF を予算で置けなければ、予算に届いたと知らせ、抜けなかったと記録する", async () => {
-    const { platform, article, budgetReached } = await setUp({ pdf: true });
+  it("抜く仕事が取った PDF を予算で置けなければ、予算に届いたと知らせ、抜けなかったときの仕事を積む", async () => {
+    const { platform, enqueued, article, budgetReached } = await setUp({ pdf: true });
     await runJob(platform, { type: "extract-page", articleId: article.id });
     expect(budgetReached()).toBe(1);
-    const row = await getPageContent(platform.db, article.id);
-    expect(row?.status ?? "failed").toBe("failed");
+    // 抜けなかったものとして扱い、フィードの本文で解析する仕事を積む（抜けなかった記録の行も、予算で断られうる）
+    expect(enqueued.map((job) => job.type)).toContain("analyze-articles");
   });
 });
