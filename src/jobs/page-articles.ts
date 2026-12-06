@@ -2,7 +2,6 @@ import { reservePdfFetch } from "../db/article-pdfs";
 import { findArticleByGuid, insertArticles } from "../db/articles";
 import { recordBacklogProgress } from "../db/backlogs";
 import { isSitemapFeed } from "../db/feeds";
-import { deliverNewArticles } from "../db/inbox";
 import {
   clearPageArticleBudgetDeferral,
   deferPageArticlesIfOverBudget,
@@ -11,7 +10,6 @@ import {
   findPageArticleFeedsToRepick,
   getPageArticleCandidate,
   giveUpPageArticle,
-  markPageArticleBudgetDeferral,
   nextPageArticleCandidate,
   startPageArticleAttempt,
   undoPageArticleAttempt,
@@ -40,14 +38,9 @@ import { loggableError } from "../lib/log-error";
 import { youtubeMarkerHtml } from "../lib/sanitize-html";
 import type { ArticlePage, Platform } from "../platform";
 import { FIXED_VALUES } from "../platform/config-values";
-import { enqueueArticleAnalyses } from "./article-analyses";
-import { enqueueArticleLanguages } from "./article-languages";
-import { enqueueArticleSearch } from "./article-search";
-import { notifyBells } from "./bell-notifications";
+import { afterIngest } from "./after-ingest";
 import { enqueueFeedReclaimIfPressed } from "./feed-storage";
-import { canStoreArticles, reportFeedBudgetIfReached, reportStorageRefusal } from "./storage";
-import { enqueueQueuedJudges } from "./tag-judging";
-import { enqueueDecideTranslations } from "./translations";
+import { canStoreArticles, reportFeedBudgetIfReached } from "./storage";
 
 /*
  * 記事の一覧のページで見つけた URL を、記事のページを読んでから記事にする仕事（docs/decisions/page-feeds.md の
@@ -470,15 +463,8 @@ async function insertArticle(
         nextAttemptAt: attempt.previousNextAttemptAt,
       });
     }
-    // 全体の上限で断られたときだけ、全体の片付けを積む。フィードの予算なら、後回しの印を付け（遅れに数えない。決定の
-    // 8）、そのフィードの片付けを積む（retention.md の 8）
-    if ((await reportStorageRefusal(platform, row.feedId)) === "storage") {
-      await clearPageArticleBudgetDeferral(db, row.feedId);
-      await platform.jobs.enqueue([{ type: "clean-up" }]);
-    } else {
-      await markPageArticleBudgetDeferral(db, row.feedId);
-      await enqueueFeedReclaimIfPressed(platform, row.feedId);
-    }
+    // 全体の上限なら全体の片付けを、フィードの予算なら後回しの印を付けてそのフィードの片付けを積む（after-ingest.ts）
+    await afterIngest(platform, { kind: "page-article-refused", feedId: row.feedId });
     return "storage";
   }
   let html = fields.html;
@@ -515,7 +501,7 @@ async function insertArticle(
  * 記事を入れたあとの続き（決定の 5 の 7 の 2〜4、7）。抜いた結果の行がなければ（落ちた、保存容量で断られた）
  * 抜く仕事を積む。受信箱に配り、タグの判定の仕事を積む。この仕事が記事を入れた回（judged）だけ、ベルで判定し、
  * 言語の判定・訳すか・解析を積む（落ちたあとの続きでは、ベルはやり直さず、言語の判定と解析はそれぞれの拾い直しが
- * 拾う）。最後に待ちの行を消す。ここで落ちたら、ジョブの表のやり直しか裏の区切りの拾い直しが、記事のある行
+ * 拾う。中身は after-ingest.ts）。最後に待ちの行を消す。ここで落ちたら、ジョブの表のやり直しか裏の区切りの拾い直しが、記事のある行
  * として続きから進める（決定の 5 の 3、7）
  */
 async function afterInsert(
@@ -525,28 +511,14 @@ async function afterInsert(
   judged: { title: string; summary: string | null; publishedAt: Date; dated: boolean } | null,
 ): Promise<StepOutcome> {
   const { db } = platform;
-  const content = await getPageContent(db, articleId);
-  if (!content) await platform.jobs.enqueue([{ type: "extract-page", articleId }]);
-  await deliverNewArticles(db, { feedId: row.feedId }, platform.syncUpdates.notify);
-  // 今の版の埋め込みのある記事が受信箱に入れば、判定待ちに積まれている（docs/decisions/auto-tagging.md の 5）
-  await enqueueQueuedJudges(platform, { feedId: row.feedId });
-  if (judged) {
-    // 前回の成功時刻は、見つけた一覧の取得が始めに読んだ値（docs/decisions/notifications.md の 8）
-    await notifyBells(platform, {
-      previousSuccessAt: row.previousSuccessAt,
-      articles: [{ id: articleId, ...judged, body: null }],
-    });
-    // 言語の判定（feed・metadata・page）。抜く仕事を積んだときは、抜き終えたときにも積まれる
-    await enqueueArticleLanguages(platform, [articleId]);
-    if (content?.status === "failed") {
-      // ページの判定を待たずに、訳すかどうかを決める（docs/decisions/jobs.md の 13）
-      await enqueueDecideTranslations(platform, [articleId]);
-    }
-    if (content) await enqueueArticleAnalyses(platform, [articleId]);
-    // 記事の行を入れた文の中で、索引の待ちに入っている。索引の仕事を積む（docs/decisions/article-search.md の 3）。
-    // 積めなければ定期実行が拾う
-    await enqueueArticleSearch(platform);
-  }
+  await afterIngest(platform, {
+    kind: "page-article",
+    feedId: row.feedId,
+    articleId,
+    previousSuccessAt: row.previousSuccessAt,
+    content: await getPageContent(db, articleId),
+    judged,
+  });
   await deletePageArticleCandidate(db, row.id);
   await recordBacklogProgress(db, "page-article");
   return "done";
