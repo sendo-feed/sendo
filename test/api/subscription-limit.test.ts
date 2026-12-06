@@ -328,6 +328,7 @@ describe("購読の数の上限（OPML の取り込み）", () => {
       accepted: 2,
     });
 
+    const imports = enqueued.filter((job) => job.type === "import-feeds");
     await runImports(platform, enqueued);
 
     expect(await countActiveSubscriptions(platform.db, user.id)).toBe(3);
@@ -343,8 +344,73 @@ describe("購読の数の上限（OPML の取り込み）", () => {
     });
 
     // 失敗にした分はやり直さない。同じ仕事をもう一度動かしても、購読は増えず、すでに購読した分は保つ
-    await runImports(platform, enqueued);
+    enqueued.length = 0;
+    warn.mockClear();
+    for (const job of imports) await runJob(platform, job);
     expect(await countActiveSubscriptions(platform.db, user.id)).toBe(3);
+    expect(await feedRows(second[1] ?? "")).toBe(0);
+    expect(enqueued.filter((job) => job.type === "fetch-feed")).toEqual([]);
+    expect(warn).toHaveBeenCalledWith("subscription_limit_reached", {
+      userId: user.id,
+      refused: 1,
+      limit: 3,
+    });
+  });
+
+  it("上限に達した利用者でも、すでに購読しているフィードは仕事で断らず、フォルダに入っていなければ OPML のフォルダに入れる", async () => {
+    const user = await createUser();
+    const { platform, enqueued } = limitedPlatform(1);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const subscribed = feedUrl();
+    const created = await subscribe(platform, user.token, { url: subscribed });
+    const { feed } = (await created.json()) as FeedJson;
+    enqueued.length = 0;
+
+    const res = await requestApp(platform, "/api/v1/opml", {
+      method: "POST",
+      body: `<opml version="2.0"><body><outline text="Tech"><outline text="f" xmlUrl="${subscribed}"/></outline></body></opml>`,
+      headers: { "content-type": "text/x-opml" },
+      token: user.token,
+    });
+    expect(await res.json()).toEqual({ accepted: 1, skippedCount: 0, skipped: [] });
+    await runImports(platform, enqueued);
+
+    const folders = (await (
+      await requestApp(platform, "/api/v1/folders", { token: user.token })
+    ).json()) as {
+      items: { id: string; name: string }[];
+    };
+    const tech = folders.items.find((folder) => folder.name === "Tech");
+    const listed = (await (
+      await requestApp(platform, "/api/v1/feeds", { token: user.token })
+    ).json()) as {
+      items: { id: string; folderId: string | null }[];
+    };
+    expect(listed.items).toEqual([expect.objectContaining({ id: feed.id, folderId: tech?.id })]);
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it("仕事がフィードを作ってから購読するまでに、ほかの購読で上限に達したら、購読せず取得も積まない", async () => {
+    const user = await createUser();
+    const base = limitedPlatform(1);
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const url = feedUrl();
+    expect((await postOpml(base.platform, user.token, [url])).status).toBe(202);
+    const imports = base.enqueued.filter((job) => job.type === "import-feeds");
+    let raced: Response | undefined;
+    const hook = statementHook(/^\s*insert into "subscriptions"/i, async () => {
+      raced = await subscribe(base.platform, user.token, { url: feedUrl() });
+    });
+    const { platform, enqueued } = limitedPlatform(1, { db: hook.db });
+
+    for (const job of imports) await runJob(platform, job);
+
+    expect(hook.fired()).toBe(true);
+    expect(raced?.status).toBe(201);
+    expect(await countActiveSubscriptions(platform.db, user.id)).toBe(1);
+    // フィードは間に作られているが、購読がないので取得を積まない
+    expect(await feedRows(url)).toBe(1);
+    expect(enqueued).toEqual([]);
   });
 
   it("すでにあるフィードでも、仕事のときに上限なら購読しない", async () => {
