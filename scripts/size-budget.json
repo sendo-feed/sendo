@@ -3,7 +3,6 @@
   "files": {
     "src/api/admin.ts": 904,
     "src/db/schema.ts": 1779,
-    "src/db/sync.ts": 939,
     "src/db/tag-judging.ts": 923,
     "src/db/translations.ts": 1109,
     "src/jobs/translations.ts": 964,
