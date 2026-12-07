@@ -1,12 +1,8 @@
 import { z } from "zod";
 import { BellSchema, toBellResponse } from "../api/schemas";
-import { addBell, listBells, MAX_BELLS, removeBell } from "../db/bells";
-import {
-  BELL_WORDS_PROBLEMS,
-  MAX_BELL_WORDS,
-  MAX_BELL_WORDS_LENGTH,
-  parseBellTarget,
-} from "../notify/words";
+import { addBell, removeBell } from "../bells/bells";
+import { listBells, MAX_BELLS } from "../db/bells";
+import { BELL_WORDS_PROBLEMS, MAX_BELL_WORDS, MAX_BELL_WORDS_LENGTH } from "../notify/words";
 import { failure, result, type ToolContext, writeScope } from "./tool-kit";
 
 /*
@@ -63,11 +59,8 @@ export function registerBellTools({ server, platform, db, userId, changed }: Too
       scopeChallenge: writeScope,
     },
     async (input) => {
-      const target = parseBellTarget(input);
-      if (target === "missing") return failure("invalid_request: feedId or words is required");
-      if (typeof target === "string")
-        return failure(`invalid_words: ${BELL_WORDS_PROBLEMS[target]}`);
-      const added = await addBell(db, { userId, id: crypto.randomUUID(), ...target });
+      const added = await addBell(platform, { userId, id: crypto.randomUUID(), ...input });
+      if (added === "missing") return failure("invalid_request: feedId or words is required");
       if (added === "feed_not_found") {
         return failure("feed_not_found: feed is not subscribed; choose a feedId from list_feeds");
       }
@@ -75,6 +68,9 @@ export function registerBellTools({ server, platform, db, userId, changed }: Too
         return failure(`bell_limit_reached: up to ${MAX_BELLS} bells`);
       }
       if (added === "bell_id_taken") return failure("bell_id_taken: try again");
+      if ("invalidWords" in added) {
+        return failure(`invalid_words: ${BELL_WORDS_PROBLEMS[added.invalidWords]}`);
+      }
       if (added.created) await changed();
       return result({ bell: toBellResponse(added.bell), created: added.created });
     },
@@ -92,7 +88,7 @@ export function registerBellTools({ server, platform, db, userId, changed }: Too
       scopeChallenge: writeScope,
     },
     async ({ bellId }) => {
-      const removed = await removeBell(db, { userId, id: bellId, now: platform.now() });
+      const removed = await removeBell(platform, { userId, id: bellId });
       if (removed === "removed") await changed();
       return result({ removed: removed !== "not_found" });
     },

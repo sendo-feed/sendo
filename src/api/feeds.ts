@@ -2,13 +2,8 @@ import { createRoute, OpenAPIHono, z } from "@hono/zod-openapi";
 import type { Context } from "hono";
 import { getFolder } from "../db/folders";
 import { imageSigner } from "../db/secrets";
-import {
-  getSubscription,
-  listSubscriptions,
-  unsubscribe,
-  updateSubscription,
-} from "../db/subscriptions";
-import { getWorkspace, WorkspaceNotFoundError } from "../db/workspaces";
+import { getSubscription, listSubscriptions } from "../db/subscriptions";
+import { WorkspaceNotFoundError } from "../db/workspaces";
 import { FeedDisplayNameInput } from "../feeds/display-name";
 import {
   PreviewError,
@@ -18,11 +13,11 @@ import {
 } from "../feeds/preview";
 import { SitemapPrefixesInput } from "../feeds/sitemap-prefixes";
 import { subscribeToUrl } from "../feeds/subscribe";
+import { unsubscribe, updateSubscription } from "../feeds/subscriptions";
 import { DiscoverError, findFeedLinks } from "../fetcher/discover";
 import { FetchFeedError, fetchFeed } from "../fetcher/fetch-feed";
 import { ParseFeedError, parseFeed } from "../fetcher/parse-feed";
 import { toFetchableUrl, UrlNotAllowedError } from "../fetcher/url-guard";
-import { enqueueRejudgeAfterWrite } from "../jobs/tag-judging";
 import { LONG_RESPONSE_RETRY_AFTER_SECONDS } from "../lib/response-slots";
 import type { Platform } from "../platform";
 import type { AuthVariables } from "./auth";
@@ -471,7 +466,7 @@ export function feedsApi(platform: Platform) {
       const { id } = c.req.valid("param");
       const { folderId, displayName, workspaceId, subscriptionId, autoTagging } =
         c.req.valid("json");
-      const updated = await updateSubscription(db, {
+      const result = await updateSubscription(platform, {
         userId: user.id,
         feedId: id,
         folderId,
@@ -480,30 +475,18 @@ export function feedsApi(platform: Platform) {
         subscriptionId,
         autoTagging,
       });
-      // 自動のタグ付けの設定が変わっていれば、トリガーがタグの版を上げている（docs/decisions/auto-tagging.md の 9）
-      if (updated && autoTagging !== undefined) await enqueueRejudgeAfterWrite(platform, user.id);
-      if (!updated && subscriptionId !== undefined) {
-        const current = await getSubscription(db, { userId: user.id, feedId: id });
-        if (current?.id !== subscriptionId) {
-          return c.json(errorBody("not_found", "feed is not subscribed"), 404);
-        }
-      }
-      if (
-        !updated &&
-        typeof workspaceId === "string" &&
-        !(await getWorkspace(db, { userId: user.id, id: workspaceId }))
-      ) {
+      if (result === "workspace_not_found") {
         return c.json(errorBody("workspace_not_found", "workspace does not exist"), 400);
       }
-      if (
-        !updated &&
-        typeof folderId === "string" &&
-        !(await getFolder(db, { userId: user.id, id: folderId }))
-      ) {
+      if (result === "folder_not_found") {
         return c.json(errorBody("folder_not_found", "folder does not exist"), 400);
       }
-      const subscription = updated && (await getSubscription(db, { userId: user.id, feedId: id }));
-      if (!subscription || subscription.id !== updated?.id) {
+      if (result === "not_found") {
+        return c.json(errorBody("not_found", "feed is not subscribed"), 404);
+      }
+      // 書いたあとに読み直す。間に購読をやめて作り直していれば、書いた購読はもうない
+      const subscription = await getSubscription(db, { userId: user.id, feedId: id });
+      if (!subscription || subscription.id !== result.updated.id) {
         return c.json(errorBody("not_found", "feed is not subscribed"), 404);
       }
       return c.json({ feed: await toFeedResponse(subscription, imageSigner(db)) }, 200);
@@ -511,12 +494,9 @@ export function feedsApi(platform: Platform) {
     .openapi(deleteRoute, async (c) => {
       const { id } = c.req.valid("param");
       const userId = c.get("user").id;
-      const before = await getSubscription(db, { userId, feedId: id });
-      if (!(await unsubscribe(db, { userId, feedId: id, now: platform.now() }))) {
+      if (!(await unsubscribe(platform, { userId, feedId: id }))) {
         return c.json(errorBody("not_found", "feed is not subscribed"), 404);
       }
-      // 付けない設定の購読をやめたら、トリガーがタグの版を上げている（docs/decisions/auto-tagging.md の 9）
-      if (before?.autoTagging === false) await enqueueRejudgeAfterWrite(platform, userId);
       return c.body(null, 204);
     });
 }
