@@ -90,7 +90,9 @@ async function withClock<T>(job: () => Promise<T>, step = 100): Promise<T> {
     const running = job().finally(() => {
       settled = true;
     });
-    for (let i = 0; i < 5_000 && !settled; i++) {
+    // 回数では打ち切らない。打ち切ると、負荷で本物の処理が延びて回数が足りなくなったときに、偽の時計が止まった
+    // まま仕事が待ち続ける。本当に止まったときは、テストの時間の上限で落ちる
+    while (!settled) {
       await new Promise((resolve) => setImmediate(resolve));
       await vi.advanceTimersByTimeAsync(step);
     }

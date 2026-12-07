@@ -191,7 +191,9 @@ async function extractWithClock(platform: Platform, articleId: string) {
     const job = runJob(platform, { type: "extract-page", articleId }).finally(() => {
       settled = true;
     });
-    for (let i = 0; i < 2_000 && !settled; i++) {
+    // 回数では打ち切らない。打ち切ると、負荷で本物の処理が延びて回数が足りなくなったときに、偽の時計が止まった
+    // まま仕事が待ち続ける。本当に止まったときは、テストの時間の上限で落ちる
+    while (!settled) {
       // 抜く処理（Rust）と DB は本物の非同期なので、本物のイベントループにも番を回す
       await new Promise((resolve) => setImmediate(resolve));
       await vi.advanceTimersByTimeAsync(100);
