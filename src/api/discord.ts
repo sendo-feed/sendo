@@ -1,15 +1,8 @@
 import { createRoute, OpenAPIHono, z } from "@hono/zod-openapi";
 import { deleteCookie, getSignedCookie, setSignedCookie } from "hono/cookie";
-import {
-  addDiscordSubscription,
-  connectDiscord,
-  disconnectDiscord,
-  getDiscordConnection,
-  listDiscordSubscriptions,
-} from "../db/discord";
+import { getDiscordConnection, listDiscordSubscriptions } from "../db/discord";
 import { getFolder } from "../db/folders";
 import {
-  DISCORD_CURSOR_START,
   DISCORD_INTEGRATION_PATH,
   discordAuthorizeUrl,
   discordChannelUrl,
@@ -18,6 +11,11 @@ import {
   identifyDiscordUser,
   parseDiscordChannelUrl,
 } from "../discord/client";
+import {
+  linkDiscordAccount,
+  subscribeDiscordChannel,
+  unlinkDiscordAccount,
+} from "../discord/connections";
 import { FetchFeedError } from "../fetcher/fetch-feed";
 import { randomBase64Url } from "../lib/crypto";
 import {
@@ -276,7 +274,9 @@ export function discordApi(platform: Platform) {
         // 期限で打ち切っていたら、つながず、Discord から取れなかったときと同じにする
         if (signal.aborted) return redirect("provider_error");
         return redirect(
-          (await connectDiscord(db, userId, discordUserId)) ? "connected" : "already_connected",
+          (await linkDiscordAccount(platform, { userId, discordUserId }))
+            ? "connected"
+            : "already_connected",
         );
       } catch (e) {
         if (e instanceof FetchFeedError) return redirect("provider_error");
@@ -339,16 +339,12 @@ export function discordApi(platform: Platform) {
           404,
         );
       }
-      const now = platform.now();
-      const added = await addDiscordSubscription(db, {
+      const added = await subscribeDiscordChannel(platform, {
         userId,
         connectionId: connection.id,
         url: discordChannelUrl(address),
         name: channel.name,
         folderId,
-        now,
-        cursor: DISCORD_CURSOR_START,
-        limit: platform.configValues.subscriptionsPerUserCount,
       });
       // 上限で断ったら、フィードを作らず、取得も積まない（docs/decisions/subscriptions.md の 3）
       if (added === "limit") {
@@ -359,8 +355,6 @@ export function discordApi(platform: Platform) {
       }
       if (!added)
         return c.json(errorBody("discord_not_connected", "Discord connection changed"), 409);
-      if (added.created)
-        await platform.jobs.enqueue([{ type: "fetch-discord", feedId: added.feed.id }]);
       return c.json(
         {
           feedId: added.feed.id,
@@ -371,7 +365,7 @@ export function discordApi(platform: Platform) {
       );
     })
     .openapi(disconnectRoute, async (c) => {
-      await disconnectDiscord(db, c.get("user").id);
+      await unlinkDiscordAccount(platform, { userId: c.get("user").id });
       deleteCookie(c, OAUTH_COOKIE, COOKIE_OPTIONS);
       return c.body(null, 204);
     });

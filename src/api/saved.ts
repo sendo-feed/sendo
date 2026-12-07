@@ -1,14 +1,8 @@
 import { createRoute, OpenAPIHono, z } from "@hono/zod-openapi";
-import {
-  listSavedPages,
-  normalizeSavedUrl,
-  removeSavedPage,
-  SAVED_PAGE_LIMITS,
-  type SavedPage,
-  savePage,
-} from "../db/saved";
+import { listSavedPages, normalizeSavedUrl, SAVED_PAGE_LIMITS, type SavedPage } from "../db/saved";
 import { jsonCursor } from "../lib/cursor";
 import type { Platform } from "../platform";
+import { savePageForLater, unsavePage } from "../saved/saved-pages";
 import type { AuthVariables } from "./auth";
 import { defaultHook } from "./hook";
 import { ErrorSchema, errorBody } from "./schemas";
@@ -98,11 +92,10 @@ export function savedApi(platform: Platform) {
       const { url: raw, title } = c.req.valid("json");
       const url = normalizeSavedUrl(raw);
       if (!url) return c.json(errorBody("invalid_request", "URL must be HTTP or HTTPS"), 400);
-      const page = await savePage(db, {
+      const page = await savePageForLater(platform, {
         userId: c.get("user").id,
         url,
         title: title || null,
-        now: platform.now(),
       });
       if (!page) return c.json(errorBody("saved_limit_reached", "Saved pages limit reached"), 409);
       return c.json({ page: toSavedPageResponse(page) }, 200);
@@ -125,11 +118,7 @@ export function savedApi(platform: Platform) {
       );
     })
     .openapi(removeRoute, async (c) => {
-      await removeSavedPage(db, {
-        userId: c.get("user").id,
-        id: c.req.valid("param").id,
-        now: platform.now(),
-      });
+      await unsavePage(platform, { userId: c.get("user").id, id: c.req.valid("param").id });
       return c.body(null, 204);
     });
 }

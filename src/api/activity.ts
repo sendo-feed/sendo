@@ -1,11 +1,10 @@
 import { createRoute, OpenAPIHono, z } from "@hono/zod-openapi";
+import { recordActivity } from "../activity/record";
 import {
   ACTIVITY_BATCH_LIMIT,
   ACTIVITY_RETENTION_MS,
   type ArticleView,
   type LinkOpen,
-  recordArticleViews,
-  recordLinkOpens,
 } from "../db/activity";
 import type { Platform } from "../platform";
 import { FIXED_VALUES } from "../platform/config-values";
@@ -160,14 +159,12 @@ export function activityApi(platform: Platform) {
         });
       }
     }
-    const userId = c.get("user").id;
-    const recorded =
-      (await recordArticleViews(platform.db, {
-        userId,
-        now,
-        events: views,
-        minViewSeconds: platform.configValues.activityMinViewSeconds,
-      })) + (await recordLinkOpens(platform.db, { userId, now, events: links }));
+    const recorded = await recordActivity(platform, {
+      userId: c.get("user").id,
+      now,
+      views,
+      links,
+    });
     return c.json({ recorded }, 200);
   });
 }

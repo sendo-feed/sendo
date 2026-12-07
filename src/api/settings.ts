@@ -1,8 +1,9 @@
 import { createRoute, OpenAPIHono, z } from "@hono/zod-openapi";
 import { bodyLimit } from "hono/body-limit";
-import { applySettings, DEVICE_TYPES, listSettings, SETTING_LIMITS } from "../db/settings";
+import { DEVICE_TYPES, listSettings, SETTING_LIMITS } from "../db/settings";
 import type { Platform } from "../platform";
 import { FIXED_VALUES } from "../platform/config-values";
+import { updateSettings } from "../settings/settings";
 import type { AuthVariables } from "./auth";
 import { defaultHook } from "./hook";
 import { ErrorSchema, errorBody, SettingValueSchema } from "./schemas";
@@ -164,12 +165,11 @@ export function settingsApi(platform: Platform) {
     .openapi(patchRoute, async (c) => {
       const { deviceType } = c.req.valid("param");
       const body = c.req.valid("json");
-      const result = await applySettings(db, {
+      const result = await updateSettings(platform, {
         userId: c.get("user").id,
         deviceType,
         put: (body.put ?? []).map(({ name, value }) => ({ name, json: JSON.stringify(value) })),
         remove: body.remove ?? [],
-        now: platform.now(),
       });
       if (result === "full") {
         return c.json(errorBody("settings_full", "too many or too large settings"), 409);

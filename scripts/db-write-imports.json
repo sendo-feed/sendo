@@ -1,7 +1,1 @@
-{
-  "src/api/activity.ts": ["recordArticleViews", "recordLinkOpens"],
-  "src/api/discord.ts": ["addDiscordSubscription", "connectDiscord", "disconnectDiscord"],
-  "src/api/saved.ts": ["removeSavedPage", "savePage"],
-  "src/api/settings.ts": ["applySettings"],
-  "src/api/translations.ts": ["cancelTranslating", "startRetranslating", "startTranslating"]
-}
+{}
