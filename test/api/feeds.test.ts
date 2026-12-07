@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { insertArticles } from "../../src/db/articles";
 import { deliverNewArticles } from "../../src/db/inbox";
 import { FETCH_KINDS } from "../../src/fetcher/fetch-kinds";
@@ -47,6 +47,11 @@ function subscribe(platform: Parameters<typeof requestApp>[0], json: unknown) {
 beforeEach(async () => {
   await testDb.exec("DELETE FROM feeds");
   await testDb.exec("DELETE FROM folders");
+});
+
+// 偽の時計を使うテストが途中で止まって（上限の時間で）落ちても、後のテストに偽の時計を残さない
+afterEach(() => {
+  vi.useRealTimers();
 });
 
 describe("POST /api/v1/feeds", () => {
@@ -248,27 +253,27 @@ describe("POST /api/v1/feeds", () => {
       );
       const { platform } = createTestPlatform({ fetch });
 
-      try {
-        const pending = Promise.resolve(subscribe(platform, { url }));
-        // 取りにいかずに返ったときも待ち続けない（そのときは、下の確かめで落ちる）
-        await Promise.race([started, pending]);
-        // 期限のタイマーは、取りにいくときに置かれている。切れるまで 1 秒ずつ進め、期限を超えたら落とす
-        // （期限のタイマーがなければ、ここで決まった回数で落ちる）
-        for (let waited = 0; !aborted; waited += 1000) {
-          expect(waited).toBeLessThan(FETCH_KINDS.feed.timeoutMs);
-          await vi.advanceTimersByTimeAsync(1000);
-        }
-        const res = await pending;
-
-        expect(calls).toHaveLength(1);
-        expect(res.status).toBe(422);
-        const error = await errorOf(res);
-        expect(error.code).toBe("fetch_failed");
-        expect(error.message).toContain("timed out");
-        expect(error.message).toContain(TEMPORARY);
-      } finally {
-        vi.useRealTimers();
+      const pending = Promise.resolve(subscribe(platform, { url }));
+      // 取りにいかずに返ったときも待ち続けない（そのときは、下の確かめで落ちる）
+      await Promise.race([started, pending]);
+      // 期限のタイマーは、取りにいくときに置かれている。切れるまで 1 秒ずつ進め、期限を超えたら落とす
+      // （期限のタイマーがなければ、ここで決まった回数で落ちる）
+      let waited = 0;
+      while (!aborted) {
+        expect(waited).toBeLessThan(FETCH_KINDS.feed.timeoutMs);
+        await vi.advanceTimersByTimeAsync(1000);
+        waited += 1000;
       }
+      // 期限より早く切れてもいない
+      expect(waited).toBeGreaterThan(FETCH_KINDS.feed.timeoutMs - 1000);
+      const res = await pending;
+
+      expect(calls).toHaveLength(1);
+      expect(res.status).toBe(422);
+      const error = await errorOf(res);
+      expect(error.code).toBe("fetch_failed");
+      expect(error.message).toContain("timed out");
+      expect(error.message).toContain(TEMPORARY);
     });
 
     it.each([404, 410, 499])("%i は、時間をおいて試せるとは返さない", async (status) => {
