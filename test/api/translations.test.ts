@@ -50,8 +50,9 @@ useHostGateInterval(0);
  */
 const FEED_HOST = "translation.example";
 /**
- * 記事のページは、設定ごと・記事ごとに別のホストにする（同じホストの順番と間隔に、ほかのテストの取得が混ざらない
- * ように。このファイルでは間隔を待たない）
+ * 記事のページは、準備ごと・記事ごとに別のホストにする（同じホストの順番と間隔に、ほかのテストの取得が混ざらない
+ * ように。このファイルでは間隔を待たない）。準備の状態を使い回すテストどうしは、写した記事の URL のとおり、同じ
+ * ホストを使う（setup の上のコメント）
  */
 let setups = 0;
 const rss = (n: number, body?: string, extraEnglish = 0) => `<?xml version="1.0"?>

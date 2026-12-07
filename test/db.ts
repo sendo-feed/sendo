@@ -79,7 +79,9 @@ function currentClient(): Client {
  * rowid も変わらない）。返すのは写しのファイル。写しの間に、ほかの書き込みを走らせない
  */
 export async function saveTestDatabase(): Promise<string> {
-  await current.client.execute("PRAGMA wal_checkpoint(TRUNCATE)");
+  const { rows } = await current.client.execute("PRAGMA wal_checkpoint(TRUNCATE)");
+  // 書き戻しがほかの接続の読み取りで止まると（busy）、本体のファイルだけでは足りない
+  if (Number(rows[0]?.[0]) !== 0) throw new Error("could not checkpoint the test database");
   const snapshot = path.join(testDatabase.directory, `snapshot-${++copies}.db`);
   await copyFile(current.file, snapshot);
   return snapshot;
