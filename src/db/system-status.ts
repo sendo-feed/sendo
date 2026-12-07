@@ -64,18 +64,6 @@ export interface JobRunCursor {
   id: string;
 }
 
-export function encodeJobRunCursor(cursor: JobRunCursor): string {
-  return `${cursor.finishedAt}.${cursor.id}`;
-}
-
-/** 読めなければ null */
-export function decodeJobRunCursor(text: string): JobRunCursor | null {
-  const match = /^(\d{1,15})\.([0-9a-f-]{36})$/.exec(text);
-  const [, finishedAt, id] = match ?? [];
-  if (finishedAt === undefined || id === undefined) return null;
-  return { finishedAt: Number(finishedAt), id };
-}
-
 export interface JobRunFilter {
   type?: string | undefined;
   result?: JobRunResult | undefined;

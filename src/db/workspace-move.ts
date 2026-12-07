@@ -1,4 +1,5 @@
 import { and, asc, count, eq, gt, inArray, isNull, type SQL, sql } from "drizzle-orm";
+import { idCursor } from "../lib/cursor";
 import { FIXED_VALUES } from "../platform/config-values";
 import { type Database, getRow } from ".";
 import { feeds, folders, subscriptions, workspaces } from "./schema";
@@ -87,7 +88,9 @@ export async function previewWorkspaceMove(
     .where(
       and(
         conditions.matches,
-        input.cursor === undefined ? undefined : gt(subscriptions.id, input.cursor),
+        input.cursor === undefined
+          ? undefined
+          : gt(subscriptions.id, idCursor.decode(input.cursor)),
       ),
     )
     .orderBy(asc(subscriptions.id))
@@ -97,12 +100,10 @@ export async function previewWorkspaceMove(
     const error = await moveScopeError(db, conditions);
     if (error) return error;
   }
+  const last = rows.length > MAX_WORKSPACE_MOVE_IDS ? rows[MAX_WORKSPACE_MOVE_IDS - 1] : undefined;
   return {
     subscriptions: rows.slice(0, MAX_WORKSPACE_MOVE_IDS),
-    nextCursor:
-      rows.length > MAX_WORKSPACE_MOVE_IDS
-        ? (rows[MAX_WORKSPACE_MOVE_IDS - 1]?.subscriptionId ?? null)
-        : null,
+    nextCursor: last === undefined ? null : idCursor.encode(last.subscriptionId),
   };
 }
 

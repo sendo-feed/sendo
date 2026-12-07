@@ -173,18 +173,6 @@ export interface HealthEventCursor {
   id: string;
 }
 
-export function encodeHealthEventCursor(cursor: HealthEventCursor): string {
-  return `${cursor.startedAt}.${cursor.id}`;
-}
-
-/** 読めなければ null */
-export function decodeHealthEventCursor(text: string): HealthEventCursor | null {
-  const match = /^(\d{1,15})\.([0-9a-f-]{36})$/.exec(text);
-  const [, startedAt, id] = match ?? [];
-  if (startedAt === undefined || id === undefined) return null;
-  return { startedAt: Number(startedAt), id };
-}
-
 /**
  * 記録を、新しい順（始めた時刻、記録の ID の降順）に limit 行まで読む。索引で上限の行数だけを読むので、主の
  * 接続で読む（決定の 10）。次のページがあれば、その位置も返す

@@ -9,6 +9,7 @@ import {
   type SyncCursor,
   type SyncPosition,
 } from "../db/sync";
+import { jsonCursor } from "../lib/cursor";
 import type { Platform } from "../platform";
 import type { AuthVariables } from "./auth";
 import { defaultHook } from "./hook";
@@ -67,7 +68,7 @@ const CursorSchema = z.object({
   b: PositionSchema.optional(),
 });
 
-const toTuple = (p: SyncPosition) => [p.seq, p.id, p.upTo, p.done] as const;
+const toTuple = (p: SyncPosition): z.infer<typeof PositionSchema> => [p.seq, p.id, p.upTo, p.done];
 const fromTuple = ([seq, id, upTo, done]: z.infer<typeof PositionSchema>): SyncPosition => ({
   seq,
   id,
@@ -75,9 +76,11 @@ const fromTuple = ([seq, id, upTo, done]: z.infer<typeof PositionSchema>): SyncP
   done,
 });
 
+const syncCursor = jsonCursor(CursorSchema, "base64-utf8");
+
 /** カーソルを、URL にそのまま載せられる文字列にする（中身に意味を持たせない） */
 export function encodeSyncCursor(cursor: SyncCursor): string {
-  const json = JSON.stringify({
+  return syncCursor.encode({
     v: CURSOR_VERSION,
     f: toTuple(cursor.folders),
     s: toTuple(cursor.subscriptions),
@@ -89,34 +92,23 @@ export function encodeSyncCursor(cursor: SyncCursor): string {
     ...(cursor.tags && { t: toTuple(cursor.tags) }),
     ...(cursor.articleTags && { g: toTuple(cursor.articleTags) }),
   });
-  const bytes = new TextEncoder().encode(json);
-  return btoa(String.fromCharCode(...bytes))
-    .replaceAll("+", "-")
-    .replaceAll("/", "_")
-    .replace(/=+$/, "");
 }
 
 /** 文字列からカーソルに戻す。読めなければ null */
 export function decodeSyncCursor(value: string): SyncCursor | null {
-  try {
-    const binary = atob(value.replaceAll("-", "+").replaceAll("_", "/"));
-    const json = new TextDecoder().decode(Uint8Array.from(binary, (c) => c.charCodeAt(0)));
-    const parsed = CursorSchema.safeParse(JSON.parse(json));
-    if (!parsed.success) return null;
-    return {
-      folders: fromTuple(parsed.data.f),
-      subscriptions: fromTuple(parsed.data.s),
-      articles: fromTuple(parsed.data.a),
-      settings: parsed.data.c ? fromTuple(parsed.data.c) : INITIAL_POSITION,
-      ...(parsed.data.p && { savedPages: fromTuple(parsed.data.p) }),
-      ...(parsed.data.w && { workspaces: fromTuple(parsed.data.w) }),
-      ...(parsed.data.b && { bells: fromTuple(parsed.data.b) }),
-      ...(parsed.data.t && { tags: fromTuple(parsed.data.t) }),
-      ...(parsed.data.g && { articleTags: fromTuple(parsed.data.g) }),
-    };
-  } catch {
-    return null;
-  }
+  const parsed = syncCursor.decode(value);
+  if (parsed === null) return null;
+  return {
+    folders: fromTuple(parsed.f),
+    subscriptions: fromTuple(parsed.s),
+    articles: fromTuple(parsed.a),
+    settings: parsed.c ? fromTuple(parsed.c) : INITIAL_POSITION,
+    ...(parsed.p && { savedPages: fromTuple(parsed.p) }),
+    ...(parsed.w && { workspaces: fromTuple(parsed.w) }),
+    ...(parsed.b && { bells: fromTuple(parsed.b) }),
+    ...(parsed.t && { tags: fromTuple(parsed.t) }),
+    ...(parsed.g && { articleTags: fromTuple(parsed.g) }),
+  };
 }
 
 const deleted = z.boolean().openapi({

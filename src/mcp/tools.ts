@@ -59,7 +59,8 @@ import { DiscoverError } from "../fetcher/discover";
 import { htmlToText } from "../fetcher/parse-feed";
 import { UrlNotAllowedError } from "../fetcher/url-guard";
 import { enqueueRejudgeAfterWrite } from "../jobs/tag-judging";
-import { base64UrlDecode, base64UrlEncode, sha256Hex } from "../lib/crypto";
+import { sha256Hex } from "../lib/crypto";
+import { jsonCursor } from "../lib/cursor";
 import { notifySync } from "../lib/sync-notify";
 import {
   BELL_WORDS_PROBLEMS,
@@ -204,10 +205,6 @@ function failure(message: string) {
   return { content: [{ type: "text" as const, text: message }], isError: true };
 }
 
-function encodeCursor(cursor: Record<string, string | number>): string {
-  return base64UrlEncode(new TextEncoder().encode(JSON.stringify(cursor)));
-}
-
 const CursorIdSchema = z.string().min(1).max(64);
 const UnreadCursorSchema = z.object({ publishedAt: z.number().int(), id: CursorIdSchema });
 const ListCursorSchema = z.object({
@@ -243,16 +240,10 @@ const SearchCursorSchema = z.object({
 });
 const ActivityCursorSchema = z.object({ at: z.int(), id: z.uuid() });
 
-function decodeCursor<T>(value: string, schema: z.ZodType<T>): T | undefined {
-  const bytes = base64UrlDecode(value);
-  if (!bytes) return undefined;
-  try {
-    const parsed = schema.safeParse(JSON.parse(new TextDecoder().decode(bytes)));
-    return parsed.success ? parsed.data : undefined;
-  } catch {
-    return undefined;
-  }
-}
+const unreadCursor = jsonCursor(UnreadCursorSchema, "base64url");
+const listCursor = jsonCursor(ListCursorSchema, "base64url");
+const searchCursor = jsonCursor(SearchCursorSchema, "base64url");
+const activityCursor = jsonCursor(ActivityCursorSchema, "base64url");
 
 /** 認証の結果から、ユーザーの ID を取り出す（mcp/index.ts が extra に入れる） */
 function userIdOf(authInfo: AuthInfo | undefined): string {
@@ -349,7 +340,7 @@ export function createMcpServer(
     const { items, next, titles } = await readPage({ ...query, state: "unread" }, cursor);
     return {
       articles: items.map((a) => toArticle(a, titles.get(a.feedId) ?? null)),
-      nextCursor: next === null ? null : encodeCursor({ publishedAt: next.at, id: next.id }),
+      nextCursor: next === null ? null : unreadCursor.encode({ publishedAt: next.at, id: next.id }),
     };
   };
 
@@ -452,8 +443,8 @@ export function createMcpServer(
     },
     async (query) => {
       if (query.cursor === undefined) return result(await readUnread(query));
-      const cursor = decodeCursor(query.cursor, UnreadCursorSchema);
-      if (cursor === undefined) return failure("cursor is invalid");
+      const cursor = unreadCursor.decode(query.cursor);
+      if (cursor === null) return failure("cursor is invalid");
       return result(await readUnread(query, { at: cursor.publishedAt, id: cursor.id }));
     },
   );
@@ -473,7 +464,7 @@ export function createMcpServer(
     async (query) => {
       const dateBy = query.dateBy ?? "publishedAt";
       const cursor =
-        query.cursor === undefined ? undefined : decodeCursor(query.cursor, ListCursorSchema);
+        query.cursor === undefined ? undefined : (listCursor.decode(query.cursor) ?? undefined);
       if (query.cursor !== undefined && cursor?.dateBy !== dateBy)
         return failure("cursor is invalid");
       const { items, next, titles } = await readPage(query, cursor);
@@ -481,7 +472,7 @@ export function createMcpServer(
         articles: items.map((article) =>
           toListedArticle(article, titles.get(article.feedId) ?? null),
         ),
-        nextCursor: next === null ? null : encodeCursor({ dateBy, ...next }),
+        nextCursor: next === null ? null : listCursor.encode({ dateBy, ...next }),
       });
     },
   );
@@ -511,7 +502,7 @@ export function createMcpServer(
           limit: undefined,
         }),
       );
-      const cursor = raw === undefined ? undefined : decodeCursor(raw, SearchCursorSchema);
+      const cursor = raw === undefined ? undefined : (searchCursor.decode(raw) ?? undefined);
       if (raw !== undefined && cursor?.filter !== filter) return failure("cursor is invalid");
       const { items, next } = await platform.articleSearch.find({ ...input, keyword, cursor });
       const titles = await feedTitles();
@@ -520,7 +511,7 @@ export function createMcpServer(
           ...toListedArticle(article, titles.get(article.feedId) ?? null),
           snippet: article.snippet,
         })),
-        nextCursor: next ? encodeCursor({ ...next, filter }) : null,
+        nextCursor: next ? searchCursor.encode({ ...next, filter }) : null,
       });
     },
   );
@@ -622,7 +613,7 @@ export function createMcpServer(
     },
     async (query) => {
       const cursor =
-        query.cursor === undefined ? undefined : decodeCursor(query.cursor, ActivityCursorSchema);
+        query.cursor === undefined ? undefined : (activityCursor.decode(query.cursor) ?? undefined);
       if (query.cursor !== undefined && cursor === undefined) return failure("cursor is invalid");
       const { events, next } = await listActivity(db, {
         userId,
@@ -649,7 +640,7 @@ export function createMcpServer(
               ? null
               : { kind: event.linkKind, url: event.linkUrl },
         })),
-        nextCursor: next ? encodeCursor(next) : null,
+        nextCursor: next ? activityCursor.encode(next) : null,
       });
     },
   );

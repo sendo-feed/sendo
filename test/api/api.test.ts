@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import spec from "../../spec/openapi.json";
 import { insertArticles } from "../../src/db/articles";
 import { deliverNewArticles } from "../../src/db/inbox";
+import { articlesCursor, standardBase64 } from "../cursor-formats";
 import { testDb } from "../db";
 import { createTestPlatform, requestApp, subscribeFeed } from "../helpers";
 
@@ -165,6 +166,55 @@ describe("GET /api/v1/articles", () => {
     expect(second.status).toBe(200);
     const body = (await json(second)) as { items: { id: string }[] };
     expect(body.items.map((item) => item.id)).toEqual(["old1", "old2"]);
+  });
+
+  it("まとめる前と同じ形のカーソルを返し、標準の base64 で送られたカーソルも読む（#765）", async () => {
+    await testDb.exec("DELETE FROM feeds");
+    const { platform } = createTestPlatform();
+    const feed = await subscribeFeed(platform, {});
+    await insertArticles(
+      platform.db,
+      ["1965-01-01", "1960-01-01", "1955-01-01"].map((date, i) => ({
+        id: `old${i}`,
+        feedId: feed.id,
+        guid: `old${i}`,
+        url: null,
+        title: null,
+        summary: null,
+        author: null,
+        publishedAt: new Date(`${date}T00:00:00Z`),
+        createdAt: new Date(Date.now() - 1000),
+      })),
+    );
+    await deliverNewArticles(platform.db, { feedId: feed.id });
+
+    const first = (await json(await requestApp(platform, "/api/v1/articles?limit=1"))) as {
+      nextCursor: string;
+    };
+    const cursor = articlesCursor({ p: Date.parse("1965-01-01T00:00:00Z"), i: "old0" });
+    expect(first.nextCursor).toBe(cursor);
+    for (const given of [cursor, standardBase64(cursor)]) {
+      const res = await requestApp(
+        platform,
+        `/api/v1/articles?limit=2&cursor=${encodeURIComponent(given)}`,
+      );
+      expect(res.status).toBe(200);
+      const body = (await json(res)) as { items: { id: string }[] };
+      expect(body.items.map((item) => item.id)).toEqual(["old1", "old2"]);
+    }
+  });
+
+  it.each([
+    ["空の文字列", ""],
+    ["base64 でない", "!!!"],
+    ["JSON でない", btoa("not json")],
+    ["鍵が欠ける", articlesCursor({ p: 0 } as { p: number; i: string })],
+  ])("カーソルが%sなら 400", async (_label, cursor) => {
+    const { platform } = createTestPlatform();
+    const res = await requestApp(platform, `/api/v1/articles?cursor=${encodeURIComponent(cursor)}`);
+
+    expect(res.status).toBe(400);
+    expect(await json(res)).toMatchObject({ error: { code: "invalid_request" } });
   });
 
   it("フィードで絞り込める", async () => {

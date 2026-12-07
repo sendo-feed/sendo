@@ -1,6 +1,9 @@
 /*
  * 秘密の文字列（トークン、セッション、ログインの state など）を作る ／ ハッシュにする。
  * Web Crypto だけを使う（docs/decisions/tech-stack.md）。
+ *
+ * base64 の関数（base64UrlEncode、base64UrlDecode、decodeBase64）を読み込めるモジュールは、
+ * test/lib/cursor.test.ts の一覧で縛る。ページ送りのカーソルは src/lib/cursor.ts で作る
  */
 
 /** Web Crypto の鍵。lib に DOM を入れていないので、グローバルの CryptoKey から型を取る */
@@ -23,6 +26,11 @@ export function base64UrlDecode(text: string): Uint8Array | undefined {
   } catch {
     return undefined;
   }
+}
+
+/** 標準の base64 をバイト列に戻す。atob と同じ形を受け、読めなければ例外を投げる */
+export function decodeBase64(text: string): Uint8Array<ArrayBuffer> {
+  return Uint8Array.from(atob(text), (char) => char.charCodeAt(0));
 }
 
 /** 推測できない乱数を base64url にした文字列 */

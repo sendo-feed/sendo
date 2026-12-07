@@ -7,6 +7,7 @@ import { collectRemovals, raiseRemovalHorizons } from "../../src/db/retention";
 import { assignFolderIfMissing, subscribeMany } from "../../src/db/subscriptions";
 import { SYNC_LIMITS } from "../../src/db/sync";
 import { runFetchFeed } from "../../src/jobs/fetch-feed";
+import { readSyncCursor, standardBase64, syncCursor } from "../cursor-formats";
 import { testDb } from "../db";
 import {
   addToInbox,
@@ -548,6 +549,52 @@ describe("差分", () => {
       expect(res.status).toBe(400);
       expect(await res.json()).toMatchObject({ error: { code: "invalid_cursor" } });
     }
+  });
+});
+
+describe("カーソルの形（#765）", () => {
+  it("まとめる前と同じ形のカーソルを返し、標準の base64 で送られたカーソルも読む", async () => {
+    const { platform } = createTestPlatform();
+    const feed = await subscribeFeed(platform, {});
+    const recent = new Date(Date.now() - 1000);
+    await seedArticles(platform, feed.id, [
+      { id: "c1", receivedAt: recent },
+      { id: "c2", receivedAt: recent },
+    ]);
+    const first = await requestApp(platform, "/api/v1/sync");
+    const { cursor } = (await first.json()) as { cursor: string };
+    // まとめる前の読み方で読め、まとめる前の作り方で同じ文字に戻る
+    expect(syncCursor(readSyncCursor(cursor))).toBe(cursor);
+
+    await requestApp(platform, "/api/v1/articles/c1", { method: "PATCH", json: { read: true } });
+    const bodies: unknown[] = [];
+    for (const given of [cursor, standardBase64(cursor)]) {
+      const res = await requestApp(platform, `/api/v1/sync?cursor=${encodeURIComponent(given)}`);
+      expect(res.status).toBe(200);
+      bodies.push(await res.json());
+    }
+    expect(bodies[0]).toMatchObject({
+      articles: [expect.objectContaining({ id: "c1", readAt: expect.any(String) })],
+    });
+    expect(bodies[1]).toEqual(bodies[0]);
+
+    const marked = await requestApp(platform, "/api/v1/articles/mark-read", {
+      method: "POST",
+      json: { all: true, cursor: standardBase64(cursor) },
+    });
+    expect(await marked.json()).toEqual({ updated: 1 });
+  });
+
+  it.each([
+    ["空の文字列", ""],
+    ["base64 でない", "!!!"],
+    ["JSON でない", btoa("not json")],
+    ["鍵が欠ける", syncCursor({ v: 1, f: [0, null, null, false] })],
+  ])("カーソルが%sなら 400", async (_label, cursor) => {
+    const { platform } = createTestPlatform();
+    const res = await requestApp(platform, `/api/v1/sync?cursor=${encodeURIComponent(cursor)}`);
+    expect(res.status).toBe(400);
+    expect(await res.json()).toMatchObject({ error: { code: "invalid_cursor" } });
   });
 });
 

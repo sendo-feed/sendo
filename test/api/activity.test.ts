@@ -6,6 +6,7 @@ import { createAccessToken } from "../../src/db/tokens";
 import { runCleanUp } from "../../src/jobs/clean-up";
 import type { Platform } from "../../src/platform";
 import { defaultConfigValues } from "../../src/platform/resolve-config-values";
+import { jsonBase64UrlCursor } from "../cursor-formats";
 import { testDb } from "../db";
 import {
   addToInbox,
@@ -940,5 +941,59 @@ describe("記事の閲覧の記録（docs/decisions/activity.md）", () => {
       ]),
     ).toBe(0);
     expect(await typeOf(shortView)).toBeNull();
+  });
+});
+
+describe("list_activity のカーソルの形（#765）", () => {
+  it("まとめる前と同じ形のカーソルを返し、それで続きを返す。読めないカーソルは今の誤りの文", async () => {
+    const now = new Date("2026-11-18T02:00:00Z");
+    const { platform } = createTestPlatform({ now: () => now });
+    const user = await createUser();
+    const { articles } = await inboxArticles(platform, user, ["記事"], now);
+    const own = articles[0];
+    if (!own) throw new Error("article missing");
+    const ids = [crypto.randomUUID(), crypto.randomUUID()] as const;
+    expect(
+      await recorded(platform, user, [
+        view(own.id, {
+          id: ids[0],
+          startedAt: "2026-11-18T00:00:00Z",
+          activeSeconds: 60,
+          depth: 50,
+        }),
+        view(own.id, {
+          id: ids[1],
+          startedAt: "2026-11-18T01:00:00Z",
+          activeSeconds: 60,
+          depth: 50,
+        }),
+      ]),
+    ).toBe(2);
+    const client = await connect(platform, user.id, now);
+    type Page = {
+      structuredContent?: {
+        events: { id: string; occurredAt: string }[];
+        nextCursor: string | null;
+      };
+      content?: unknown;
+      isError?: boolean;
+    };
+    const list = async (args: Record<string, unknown>) =>
+      (await client.callTool({ name: "list_activity", arguments: args })) as Page;
+
+    const first = await list({ limit: 1 });
+    const newest = first.structuredContent?.events[0];
+    expect(newest?.id).toBe(ids[1]);
+    const cursor = jsonBase64UrlCursor({ at: Date.parse(newest?.occurredAt ?? ""), id: ids[1] });
+    expect(first.structuredContent?.nextCursor).toBe(cursor);
+    const second = await list({ limit: 1, cursor });
+    expect(second.structuredContent?.events.map((event) => event.id)).toEqual([ids[0]]);
+    expect(second.structuredContent?.nextCursor).toBeNull();
+
+    for (const bad of ["", "!!!", btoa("not json"), jsonBase64UrlCursor({ at: 0 })]) {
+      const res = await list({ cursor: bad });
+      expect(res.isError).toBe(true);
+      expect(res.content).toEqual([{ type: "text", text: "cursor is invalid" }]);
+    }
   });
 });
