@@ -130,7 +130,7 @@ sendo/
 │   └── openapi.json           # 生成物
 ├── src/
 │   ├── api/                   # REST API
-│   ├── auth/                  # ログイン（OpenID Connect の提供元）
+│   ├── auth/                  # ログイン（OpenID Connect の提供元）と、セッション・アクセストークンの書き込みの手続き
 │   ├── feeds/                 # 購読の手続きと、購読の変更・解除（REST API や MCP で共通）
 │   ├── bells/                 # ベルの書き込みの手続き（REST API や MCP で共通）
 │   ├── folders/               # フォルダの書き込みの手続き（REST API や MCP で共通）
@@ -138,12 +138,12 @@ sendo/
 │   ├── inbox/                 # 既読・スターの書き込みの手続き（REST API や MCP の入口）
 │   ├── tags/                  # タグの候補の一覧と、タグ・記事のタグ・却下の書き込みの手続き（REST API や MCP で共通）
 │   ├── mcp/                   # ツール・リソース
-│   ├── oauth/                 # MCP 用の OAuth の認可サーバー
+│   ├── oauth/                 # MCP 用の OAuth の認可サーバーと、許可の書き込みの手続き
 │   ├── jobs/                  # 定期実行・仕事の表で動く処理
 │   ├── fetcher/               # 取得・解析・全文抽出
 │   ├── search/                # FTS5・意味検索
 │   ├── llm/                   # 要約・分類（任意）
-│   ├── notify/                # Web Push
+│   ├── notify/                # Web Push と、端末の登録の書き込みの手続き
 │   ├── db/                    # Drizzle スキーマ
 │   ├── platform/              # 緩衝層（実行環境の入出力）のインターフェース
 │   │   └── node/              # 緩衝層の実装と入口（SQLite・ジョブの表・ファイル。Rust のモジュールを読み込み、PDF の文字を抜く子のプロセスを起こす）

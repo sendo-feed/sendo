@@ -10,8 +10,7 @@ import {
   verifyIdToken,
 } from "../auth/oidc";
 import { PROVIDERS, type ProviderId } from "../auth/providers";
-import { createSession, deleteSession } from "../db/sessions";
-import { resolveLoginUser } from "../db/users";
+import { signIn, signOut } from "../auth/sessions";
 import { base64UrlDecode, base64UrlEncode, randomBase64Url } from "../lib/crypto";
 import type { Platform } from "../platform";
 import {
@@ -164,8 +163,6 @@ const logoutRoute = createRoute({
 });
 
 export function loginApi(platform: Platform) {
-  const { db } = platform;
-
   const fail = (c: Context, code: LoginErrorCode, detail: string) => {
     // 理由はログに残す。ブラウザには code だけを伝える
     console.warn("login failed", { code, detail });
@@ -243,18 +240,14 @@ export function loginApi(platform: Platform) {
           nonce: stored.n,
           now,
         });
-        const user = await resolveLoginUser(db, {
+        // 前のセッションのクッキーがあれば、その行は消して入れ替える
+        const session = await signIn(platform, {
           login,
-          isAllowed: (email) => platform.auth.allowedEmails.has(email),
+          previousSessionToken: getSessionCookie(c),
           now,
         });
-        if (!user) return fail(c, "not_allowed", "email is not allowed");
-
-        // 前のセッションのクッキーがあれば、その行は消して入れ替える
-        const previous = getSessionCookie(c);
-        if (previous !== undefined) await deleteSession(db, previous);
-        const { token } = await createSession(db, { userId: user.id, now });
-        setSessionCookie(c, token);
+        if (session === "not_allowed") return fail(c, "not_allowed", "email is not allowed");
+        setSessionCookie(c, session.token);
         // クッキーの値は自分で置いたものだが、念のため戻る先をもう一度確かめる
         return c.redirect(safeReturnTo(stored.r), 302);
       } catch (e) {
@@ -268,7 +261,7 @@ export function loginApi(platform: Platform) {
         if (!isSameOriginRequest(c)) {
           return c.json(errorBody("forbidden", "cross-site requests are not allowed"), 403);
         }
-        await deleteSession(db, token);
+        await signOut(platform, token);
         deleteSessionCookie(c);
       }
       return c.body(null, 204);

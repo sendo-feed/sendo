@@ -1,7 +1,7 @@
 import { createRoute, OpenAPIHono, z } from "@hono/zod-openapi";
 import type { Context } from "hono";
-import { deletePushRegistration, putPushRegistration } from "../db/push-registrations";
-import { MAX_ENDPOINT_LENGTH, parsePushRegistration } from "../notify/registration";
+import { registerPush, unregisterPush } from "../notify/push-registrations";
+import { MAX_ENDPOINT_LENGTH } from "../notify/registration";
 import { getVapidPublicKey } from "../notify/vapid";
 import type { Platform } from "../platform";
 import type { AuthVariables } from "./auth";
@@ -118,22 +118,20 @@ export function pushApi(platform: Platform) {
       if (!platform.push) {
         return c.json(errorBody("feature_unavailable", "Web Push is not configured"), 501);
       }
-      const registration = await parsePushRegistration(c.req.valid("json"));
-      if ("invalid" in registration) {
-        return c.json(errorBody("invalid_request", `${registration.invalid}: invalid`), 400);
-      }
-      await putPushRegistration(db, {
+      const result = await registerPush(platform, {
         userId: c.get("user").id,
         sessionId: auth.sessionId,
-        now: platform.now(),
-        ...registration,
+        registration: c.req.valid("json"),
       });
+      if ("invalid" in result) {
+        return c.json(errorBody("invalid_request", `${result.invalid}: invalid`), 400);
+      }
       return c.body(null, 204);
     })
     .openapi(unregisterRoute, async (c) => {
       const auth = c.get("auth");
       if (auth.kind !== "session") return denySession(c);
-      await deletePushRegistration(db, { userId: c.get("user").id, sessionId: auth.sessionId });
+      await unregisterPush(platform, { userId: c.get("user").id, sessionId: auth.sessionId });
       return c.body(null, 204);
     });
 }

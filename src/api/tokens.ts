@@ -1,14 +1,8 @@
 import { createRoute, OpenAPIHono, z } from "@hono/zod-openapi";
 import type { Context } from "hono";
+import { issueAccessToken, revokeAccessToken } from "../auth/tokens";
 import type { AccessToken } from "../db/schema";
-import {
-  createAccessToken,
-  deleteAccessToken,
-  listAccessTokens,
-  MAX_TOKEN_NAME_LENGTH,
-  normalizeTokenName,
-  parseScopes,
-} from "../db/tokens";
+import { listAccessTokens, MAX_TOKEN_NAME_LENGTH, parseScopes } from "../db/tokens";
 import type { Platform } from "../platform";
 import type { AuthVariables } from "./auth";
 import { defaultHook } from "./hook";
@@ -178,31 +172,29 @@ export function tokensApi(platform: Platform) {
       const denied = requireSession(c);
       if (denied) return denied;
       const body = c.req.valid("json");
-      const name = normalizeTokenName(body.name);
-      if (name === null) {
-        return c.json(
-          errorBody("invalid_request", `name: 1-${MAX_TOKEN_NAME_LENGTH} characters`),
-          400,
-        );
-      }
-      const purpose = body.purpose ?? "reader";
-      if (purpose === "reader" && body.scopes !== undefined) {
-        return c.json(errorBody("invalid_request", "scopes: only for purpose mcp"), 400);
-      }
-      const { token, record } = await createAccessToken(db, {
+      const issued = await issueAccessToken(platform, {
         userId: c.get("user").id,
-        name,
-        now: platform.now(),
-        purpose,
+        name: body.name,
+        purpose: body.purpose,
         scopes: body.scopes,
       });
-      return c.json({ token, accessToken: toAccessTokenResponse(record) }, 201);
+      if ("invalid" in issued) {
+        const message =
+          issued.invalid === "name"
+            ? `name: 1-${MAX_TOKEN_NAME_LENGTH} characters`
+            : "scopes: only for purpose mcp";
+        return c.json(errorBody("invalid_request", message), 400);
+      }
+      return c.json(
+        { token: issued.token, accessToken: toAccessTokenResponse(issued.record) },
+        201,
+      );
     })
     .openapi(deleteRoute, async (c) => {
       const denied = requireSession(c);
       if (denied) return denied;
       const { id } = c.req.valid("param");
-      if (!(await deleteAccessToken(db, { userId: c.get("user").id, id }))) {
+      if (!(await revokeAccessToken(platform, { userId: c.get("user").id, id }))) {
         return c.json(errorBody("not_found", "access token does not exist"), 404);
       }
       return c.body(null, 204);
