@@ -25,6 +25,7 @@ import {
   subscribeFeed,
   unusedReadArticlePage,
 } from "../helpers";
+import { timeoutAfterWaiting } from "../timeouts";
 
 /*
  * 裏の仕事を内と外に分け、外へ取りにいく仕事をメモリの予算で動かす（docs/decisions/jobs.md の 2）。
@@ -586,7 +587,10 @@ describe("取り出しの順", () => {
     expect(ran).toContainEqual({ type: "clean-up-job-runs" });
   });
 
-  it("1 周が積み直しの長さより長くかかり、先頭の行の時期がまた来ても、読んだ位置の続きから読んで後ろに届く", async () => {
+  // 実の時間で、積み直した行の時期が来るのを（1 秒ごとに）待つ
+  it("1 周が積み直しの長さより長くかかり、先頭の行の時期がまた来ても、読んだ位置の続きから読んで後ろに届く", {
+    timeout: timeoutAfterWaiting(15_000),
+  }, async () => {
     const { platform } = createTestPlatform();
     let clock = START;
     const queue = createSqliteJobQueue(platform.db, {
@@ -615,7 +619,7 @@ describe("取り出しの順", () => {
     // 起きるたび（積み直した行の時期が来て起こすのは、1 秒ごと）に、続きを読む
     await vi.waitFor(
       () => expect(ran).toContainEqual({ type: "extract-page", articleId: "other" }),
-      { timeout: 15_000 },
+      { timeout: timeoutAfterWaiting(15_000) },
     );
     // ループが回っている間に積んだ内の仕事も動く
     await queue.enqueue([{ type: "clean-up-job-runs" }]);

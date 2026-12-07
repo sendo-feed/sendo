@@ -1351,7 +1351,7 @@ describe("Discord の取得ジョブ", () => {
     expect(await t.stored()).toContainEqual({ guid: next });
   });
 
-  // 識別し直す前に、実の時間で識別の間（5 秒）を待つ
+  // 識別し直す前に、実の時間で識別の間（5 秒）を待つ。中で待つ長さ（vi.waitFor）も、同じく負荷の分を足す
   it("Gateway の新着と再接続を起点に受信箱と差分同期に配る", {
     timeout: timeoutAfterWaiting(6_000),
   }, async () => {
@@ -1374,7 +1374,9 @@ describe("Discord の取得ジョブ", () => {
     const clock = FIXED_NOW.getTime();
     const runNext = async (offset: number) => {
       t.advanceTo(clock + offset);
-      await vi.waitFor(async () => expect(await t.runDue()).toBe(1), { timeout: 2_500 });
+      await vi.waitFor(async () => expect(await t.runDue()).toBe(1), {
+        timeout: timeoutAfterWaiting(2_500),
+      });
     };
 
     const initial = await vi.waitFor(() => fake.socket());
@@ -1396,7 +1398,9 @@ describe("Discord の取得ジョブ", () => {
     expect(notify).toHaveBeenCalledOnce();
 
     initial.receive(9, false);
-    const reconnected = await vi.waitFor(() => fake.socket(1), { timeout: 6_000 });
+    const reconnected = await vi.waitFor(() => fake.socket(1), {
+      timeout: timeoutAfterWaiting(6_000),
+    });
     reconnected.hello();
     expect(reconnected.sent[0]).toMatchObject({ op: 2 });
     const missed = Array.from({ length: 31 }, (_, index) => messageIdAt(clock + index + 102));
@@ -1416,7 +1420,8 @@ describe("Discord の取得ジョブ", () => {
     expect(t.messageCalls()).toBe(5);
   });
 
-  // 実の時間で、つなぎ直す間（1 秒）と、キュー投入の再試行の間（1・2・4 秒）を待つ
+  // 実の時間で、つなぎ直す間（1 秒）と、キュー投入の再試行の間（1・2・4 秒）を待つ。中で待つ長さ（vi.waitFor）も、
+  // 同じく負荷の分を足す
   it("再送された投稿を、キュー投入に 3 回失敗しても DB の復旧後に取り込む", {
     timeout: timeoutAfterWaiting(8_000),
   }, async () => {
@@ -1434,7 +1439,7 @@ describe("Discord の取得ジョブ", () => {
     await vi.waitFor(async () => expect(await t.runDue()).toBe(1));
 
     first.receive(7, null);
-    const resumed = await vi.waitFor(() => fake.socket(1), { timeout: 2_500 });
+    const resumed = await vi.waitFor(() => fake.socket(1), { timeout: timeoutAfterWaiting(2_500) });
     resumed.hello();
     expect(resumed.sent[0]).toMatchObject({ op: 6, d: { seq: 1 } });
     const posted = messageIdAt(clock + 101);
@@ -1447,7 +1452,9 @@ describe("Discord の取得ジョブ", () => {
     resumed.receive(0, { guild_id: "201", channel_id: "301" }, { s: 2, t: "MESSAGE_CREATE" });
     resumed.receive(0, null, { s: 3, t: "RESUMED" });
 
-    await vi.waitFor(async () => expect(await t.runDue()).toBe(1), { timeout: 8_000 });
+    await vi.waitFor(async () => expect(await t.runDue()).toBe(1), {
+      timeout: timeoutAfterWaiting(8_000),
+    });
     expect(withoutAnalysis(enqueue.mock.calls)).toHaveLength(4);
     expect(await t.stored()).toContainEqual({ guid: posted });
   });
