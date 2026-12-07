@@ -1,5 +1,5 @@
 import { eq } from "drizzle-orm";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { MAX_CONTENT_BYTES } from "../../src/db/content";
 import { getPageContent } from "../../src/db/page-contents";
 import { articles } from "../../src/db/schema";
@@ -176,6 +176,13 @@ async function setUp(options: {
  */
 let clock = Date.now();
 
+// テストが時間の上限で落ちて extractWithClock の finally が走らなくても、偽の時計と差し替えを残さない。
+// 残すと、取り残されたループが次のテストの偽の時計まで進める
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
 /** 抜く仕事を、時計を進めながら動かす（同じホストへの 1 秒の間隔と、取得の期限を待たない） */
 async function extractWithClock(platform: Platform, articleId: string) {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
@@ -191,7 +198,9 @@ async function extractWithClock(platform: Platform, articleId: string) {
     const job = runJob(platform, { type: "extract-page", articleId }).finally(() => {
       settled = true;
     });
-    for (let i = 0; i < 2_000 && !settled; i++) {
+    // 回数では打ち切らない。打ち切ると、負荷で本物の処理が延びて回数が足りなくなったときに、偽の時計が止まった
+    // まま仕事が待ち続ける。本当に止まったときは、テストの時間の上限で落ちる
+    while (!settled) {
       // 抜く処理（Rust）と DB は本物の非同期なので、本物のイベントループにも番を回す
       await new Promise((resolve) => setImmediate(resolve));
       await vi.advanceTimersByTimeAsync(100);

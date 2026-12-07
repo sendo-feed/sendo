@@ -1,11 +1,13 @@
 import { gzipSync } from "node:zlib";
 import { describe, expect, it, vi } from "vitest";
+import { FETCH_KINDS } from "../../src/fetcher/fetch-kinds";
 import { GateTicket } from "../../src/fetcher/host-gate";
 import { hostGate } from "../../src/fetcher/polite-fetch";
 import { FIXED_VALUES } from "../../src/platform/config-values";
 import { createPageFeedReader, loadNativeModule } from "../../src/platform/node/native";
 import { NATIVE_MODULE, testDb } from "../db";
 import { createTestPlatform, createUser, fakeFetch, requestApp } from "../helpers";
+import { timeoutAfterWaiting } from "../timeouts";
 
 /*
  * 購読する前のプレビュー（docs/decisions/page-feed-discovery.md の 2〜4、7、11、12）。
@@ -577,10 +579,11 @@ describe("GET /api/v1/feeds/preview", () => {
 /*
  * サイトマップの区切りの候補（docs/decisions/page-feed-sitemaps.md の 2、4、13）。サイトマップの読み方の細かい
  * 規則（`<loc>` の数え方、実体、lastmod）は、crates/page-feed のテストで確かめる。同じホストへの取得は 1 秒ずつ
- * 空けるので、ファイルを何個か読むテストは時間の上限を延ばす
+ * 空けるので、ファイルを何個か読むテストは、待つ長さの分、時間の上限を延ばす。待つ長さは、長いもので、1 つの
+ * ファイルの上限（FETCH_KINDS.sitemap.timeoutMs、10 秒）と間の 1 秒
  */
 
-const SLOW = 20_000;
+const SLOW = timeoutAfterWaiting(FETCH_KINDS.sitemap.timeoutMs + 1_000);
 
 const xmlResponse = (body: string | Uint8Array, type = "application/xml") =>
   new Response(body, { headers: { "content-type": type } });
@@ -1006,7 +1009,8 @@ describe("GET /api/v1/feeds/preview（サイトマップ）", () => {
 
       expect(res.status).toBe(422);
       expect(await res.json()).toMatchObject({ error: { code: "sitemap_too_large" } });
-      expect(performance.now() - started).toBeLessThan(SLOW);
+      // 伸ばしきる前、取りきる前に止める。時間の上限（SLOW）とは別に、前からの 20 秒で確かめる
+      expect(performance.now() - started).toBeLessThan(20_000);
     },
     SLOW,
   );

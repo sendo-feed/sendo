@@ -11,6 +11,7 @@ import { politeFetchPage } from "../../src/fetcher/polite-fetch";
 import { readSitemapFile } from "../../src/fetcher/sitemap";
 import { fetchYoutubeOembed } from "../../src/fetcher/youtube-oembed";
 import { createTestPlatform } from "../helpers";
+import { timeoutAfterWaiting } from "../timeouts";
 
 /*
  * 応答を 1 秒に 1 バイトずつ返す手元のサーバーへの取得が、種類ごとの期限で止まり、決めた扱いになる
@@ -81,7 +82,9 @@ function expectStoppedAt(ms: number, timeoutMs: number) {
 const platformOf = () => createTestPlatform({ fetch: localFetch }).platform;
 
 describe("応答を 1 秒に 1 バイトずつ返すサーバーへの取得", () => {
-  it.concurrent("記事のページは 10 秒で止まり、timeout の失敗になる。かかった時間は、取得のもとの予算に数える", async () => {
+  it.concurrent("記事のページは 10 秒で止まり、timeout の失敗になる。かかった時間は、取得のもとの予算に数える", {
+    timeout: timeoutAfterWaiting(FETCH_KINDS.page.timeoutMs),
+  }, async () => {
     const budget = new FetchTimeBudget();
     const platform = withFetchSource(platformOf(), "feed-page", budget);
     const host = `${crypto.randomUUID()}.example.com`;
@@ -97,9 +100,11 @@ describe("応答を 1 秒に 1 バイトずつ返すサーバーへの取得", (
     const counted = budget.total("feed-page", Date.now());
     expect(counted).toBeGreaterThanOrEqual(FETCH_KINDS.page.timeoutMs - 50);
     expect(counted).toBeLessThan(ms + 50);
-  }, 20_000);
+  });
 
-  it.concurrent("記事のページとして取りにいった PDF は、要求を送ってから 60 秒で止まり、timeout の失敗になる", async () => {
+  it.concurrent("記事のページとして取りにいった PDF は、要求を送ってから 60 秒で止まり、timeout の失敗になる", {
+    timeout: timeoutAfterWaiting(FETCH_KINDS.pdf.timeoutMs),
+  }, async () => {
     const platform = platformOf();
     const host = `${crypto.randomUUID()}.example.com`;
     const { result, ms } = await timed(() =>
@@ -110,9 +115,11 @@ describe("応答を 1 秒に 1 バイトずつ返すサーバーへの取得", (
     expect(result).toBeInstanceOf(FetchPageError);
     expect((result as FetchPageError).code).toBe("timeout");
     expectStoppedAt(ms, FETCH_KINDS.pdf.timeoutMs);
-  }, 75_000);
+  });
 
-  it.concurrent("画像の中継の画像は 15 秒で止まり、timeout の失敗になる", async () => {
+  it.concurrent("画像の中継の画像は 15 秒で止まり、timeout の失敗になる", {
+    timeout: timeoutAfterWaiting(FETCH_KINDS.image.timeoutMs),
+  }, async () => {
     const { result, ms } = await timed(() =>
       fetchImage(`https://${crypto.randomUUID()}.example.com/image.png`, {
         fetch: localFetch,
@@ -121,17 +128,21 @@ describe("応答を 1 秒に 1 バイトずつ返すサーバーへの取得", (
     expect(result).toBeInstanceOf(FetchImageError);
     expect((result as FetchImageError).code).toBe("timeout");
     expectStoppedAt(ms, FETCH_KINDS.image.timeoutMs);
-  }, 30_000);
+  });
 
-  it.concurrent("YouTube の oEmbed は 10 秒で止まり、一時的な timeout の失敗になる", async () => {
+  it.concurrent("YouTube の oEmbed は 10 秒で止まり、一時的な timeout の失敗になる", {
+    timeout: timeoutAfterWaiting(FETCH_KINDS.oembed.timeoutMs),
+  }, async () => {
     const { result, ms } = await timed(() =>
       fetchYoutubeOembed(platformOf(), "dQw4w9WgXcQ", new GateTicket("background")),
     );
     expect(result).toEqual({ ok: false, code: "timeout", transient: true });
     expectStoppedAt(ms, FETCH_KINDS.oembed.timeoutMs);
-  }, 20_000);
+  });
 
-  it.concurrent("サイトマップのファイルは 10 秒で止まり、timeout になる", async () => {
+  it.concurrent("サイトマップのファイルは 10 秒で止まり、timeout になる", {
+    timeout: timeoutAfterWaiting(FETCH_KINDS.sitemap.timeoutMs),
+  }, async () => {
     const host = `${crypto.randomUUID()}.example.com`;
     const { result, ms } = await timed(() =>
       readSitemapFile(platformOf(), `https://${host}/sitemap.xml`, {
@@ -141,5 +152,5 @@ describe("応答を 1 秒に 1 バイトずつ返すサーバーへの取得", (
     );
     expect(result).toEqual({ status: "timeout" });
     expectStoppedAt(ms, FETCH_KINDS.sitemap.timeoutMs);
-  }, 20_000);
+  });
 });
