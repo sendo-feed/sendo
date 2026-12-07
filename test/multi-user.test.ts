@@ -1,3 +1,4 @@
+import { getTableName } from "drizzle-orm";
 import { beforeEach, describe, expect, it } from "vitest";
 import { insertArticles } from "../src/db/articles";
 import { deleteFolder } from "../src/db/folders";
@@ -13,6 +14,7 @@ import {
   unsubscribe,
   updateSubscription,
 } from "../src/db/subscriptions";
+import { type SyncTableName, syncTables } from "../src/db/sync-tables";
 import { runFetchFeed } from "../src/jobs/fetch-feed";
 import { testDb } from "./db";
 import {
@@ -361,19 +363,24 @@ describe("最近の記事の補充（#21 のレビュー）", () => {
   });
 });
 
-describe("次の変更番号を振る速さ（#21 のレビュー）", () => {
-  it.each(["folders", "subscriptions", "user_articles"])(
-    "%s の最大の番号は、インデックスで 1 行だけ読んで取る",
-    async (table) => {
-      const plan = await testDb.prepare(`EXPLAIN QUERY PLAN SELECT max(seq) FROM ${table}`).all<{
-        detail: string;
-      }>();
+/** seq だけのインデックスを持たず、次の速さのテストで確かめない同期する表と、その理由 */
+const WITHOUT_SEQ_INDEX: Partial<Record<SyncTableName, string>> = {
+  client_settings:
+    "seq だけのインデックスがなく、max(seq) が (user_id, seq) のインデックスを全部たどる（既知の穴。一覧から作る前から、この表は確かめていない）",
+};
 
-      expect(plan.results.map((row) => row.detail).join("\n")).toMatch(
-        new RegExp(`SEARCH ${table} USING COVERING INDEX ${table}_seq_idx`),
-      );
-    },
-  );
+describe("次の変更番号を振る速さ（#21 のレビュー）", () => {
+  it.each(
+    syncTables.map((table) => getTableName(table)).filter((name) => !(name in WITHOUT_SEQ_INDEX)),
+  )("%s の最大の番号は、インデックスで 1 行だけ読んで取る", async (table) => {
+    const plan = await testDb.prepare(`EXPLAIN QUERY PLAN SELECT max(seq) FROM ${table}`).all<{
+      detail: string;
+    }>();
+
+    expect(plan.results.map((row) => row.detail).join("\n")).toMatch(
+      new RegExp(`SEARCH ${table} USING COVERING INDEX ${table}_seq_idx`),
+    );
+  });
 });
 
 describe("並行して動いたとき（#21 のレビュー）", () => {
