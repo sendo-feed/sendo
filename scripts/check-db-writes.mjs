@@ -11,7 +11,7 @@
 // - 書き込みの宣言を呼ぶ宣言も書き込みとする（同じファイルの宣言と、src/db/ のほかのファイルから
 //   読み込んだもの。決まるまで繰り返す）
 // - 型だけの読み込み（import type、{ type X }）は数えない
-// - api と mcp から読み込んだ db の名前の宣言をたどれないとき（読み込みの書き方を拾えないとき）と、
+// - api と mcp と db の中で読み込んだ db の名前の宣言をたどれないとき（読み込みの書き方を拾えないとき）と、
 //   db の中でほかの db のファイルをまるごと（import * as）読み込んだときは、書き込みかどうかを
 //   決められないので落とす
 //
@@ -216,7 +216,7 @@ function parseImports(code) {
     result.push({ kind: match[1], specifier: match[5], names, namespace: false });
   }
   for (const match of code.matchAll(
-    /\bimport\s+(type\s+)?\*\s+as\s+([A-Za-z_$][\w$]*)\s+from\s*["']([^"']+)["']/g,
+    /\bimport\s+(type\s+)?(?:[A-Za-z_$][\w$]*\s*,\s*)?\*\s+as\s+([A-Za-z_$][\w$]*)\s+from\s*["']([^"']+)["']/g,
   )) {
     if (match[1]) continue;
     result.push({ kind: "import", specifier: match[3], names: [], namespace: true });
@@ -352,6 +352,17 @@ function analyzeDb(root, errors) {
     }
     return null;
   };
+
+  // db の中の読み込みも、たどれなければ書き込みかどうかを決められないので落とす
+  for (const [file, mod] of modules) {
+    for (const [local, target] of mod.imports) {
+      if (!lookup(target.file, target.name)) {
+        errors.push(
+          `${file}: ${target.file} の ${target.name}（${local}）の宣言をたどれない。名前を付けて宣言し、名前を書いて読み込む`,
+        );
+      }
+    }
+  }
 
   const isWrite = (ref) => (ref ? (modules.get(ref.file)?.writes.get(ref.name) ?? false) : false);
 

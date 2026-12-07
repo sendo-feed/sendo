@@ -210,6 +210,38 @@ export const readScratch = folders.createFolder;
     expect(result.stderr).toContain("src/db/scratch.ts: ./folders をまるごと読み込んでいる");
   });
 
+  it("既定の書き出しが名前のない値なら、db の中で読み込んでも落ちる", () => {
+    const result = checkChange((root) => {
+      write(root, {
+        "src/db/scratch-a.ts": `import { createFolder } from "./folders";
+
+export default { createFolder };
+`,
+        "src/db/scratch-b.ts": `import scratch from "./scratch-a";
+
+export const readScratch = () => scratch.createFolder;
+`,
+      });
+    });
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain(
+      "src/db/scratch-b.ts: src/db/scratch-a.ts の default（scratch）の宣言をたどれない",
+    );
+  });
+
+  it("既定とまるごとを一緒に読み込んでも、まるごとの読み込みとして落ちる", () => {
+    const result = checkChange((root) => {
+      write(root, {
+        "src/mcp/scratch.ts": `import d, * as folders from "../db/folders";
+
+export const scratch = [d, folders];
+`,
+      });
+    });
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("src/mcp/scratch.ts: ../db/folders をまるごと読み込んでいる");
+  });
+
   it("api から読み込んだ db の名前の宣言をたどれなければ落ちる", () => {
     const result = checkChange((root) => {
       write(root, {
