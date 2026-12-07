@@ -379,7 +379,7 @@ describe("本番で動く順番（src/fetcher/polite-fetch.ts の hostGate。src
     });
   });
 
-  it("useHostGateInterval を呼んだ範囲を出たら、後片付けで 1 秒に戻る（テストのファイルを分けて読み込まなくても、次のファイルに漏れない）", () => {
+  it("useHostGateInterval を呼んだ範囲を出たら、後片付け（afterAll）で 1 秒に戻る", () => {
     expect(hostGate.intervalMs).toBe(1000);
   });
 });

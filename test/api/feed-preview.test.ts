@@ -1534,11 +1534,14 @@ describe("GET /api/v1/feeds/preview（サイトマップ）", () => {
   it(
     "ファイルを取っている途中で、30 秒の残りに届いたら、途中までの数と途中であることを返す",
     async () => {
-      // 2 つ目のファイルは、本番と同じ 1 秒の間隔を待ってから、締め切りの残りの中で取りにいく
+      // 2 つ目のファイルの順番を待つ間に、本番と同じ 1 秒の間隔を実際に待っても、締め切りの残り（2.5 秒）の中なので
+      // 待つのをやめずに取りにいく（取得の上限は差し替えた時計の残りで決まり、間隔の分は縮まない）
       const restoreInterval = hostGate.overrideInterval(SAME_HOST_INTERVAL_MS);
       onTestFinished(restoreInterval);
       const clock = virtualClock();
+      const fetchedAt: Record<string, number> = {};
       const s = twoRootSite((path, origin, init) => {
+        fetchedAt[path] ??= Date.now();
         if (path === "/sitemap-1.xml") {
           // 残りを 2.5 秒にする（同じホストへの 1 秒の間隔より長く、1 つのファイルの上限の 10 秒より短い）
           clock.advance(30_000 - 2_500);
@@ -1556,6 +1559,9 @@ describe("GET /api/v1/feeds/preview（サイトマップ）", () => {
         page: { sitemap: { partial: true, groups: [{ prefix: "/inside/", count: 3 }] } },
       });
       expect(paths(s.calls)).toContain("/sitemap-2.xml");
+      // 2 つ目は、1 つ目を取りにいってから間隔より後に取りにいった（タイマーと Date.now の刻みの差の分だけ緩める）
+      const gap = (fetchedAt["/sitemap-2.xml"] ?? 0) - (fetchedAt["/sitemap-1.xml"] ?? 0);
+      expect(gap).toBeGreaterThanOrEqual(SAME_HOST_INTERVAL_MS - 5);
     },
     SLOW,
   );
