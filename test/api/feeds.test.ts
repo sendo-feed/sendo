@@ -519,6 +519,55 @@ describe("PATCH ／ DELETE /api/v1/feeds/{id}", () => {
     ).toBe(404);
   });
 
+  it("ないフォルダへ移すと 400 folder_not_found で、購読は変わらない", async () => {
+    const { platform, feed } = await setup();
+
+    const res = await requestApp(platform, `/api/v1/feeds/${feed.id}`, {
+      method: "PATCH",
+      json: { folderId: "nope" },
+    });
+
+    expect(res.status).toBe(400);
+    expect(await res.json()).toMatchObject({ error: { code: "folder_not_found" } });
+    const list = (await (await requestApp(platform, "/api/v1/feeds")).json()) as {
+      items: FeedJson[];
+    };
+    expect(list.items).toMatchObject([{ id: feed.id, folderId: null }]);
+  });
+
+  it("自動のタグを付けない設定の購読をやめると、タグの版が上がり、判定し直しの仕事を積む（auto-tagging.md の 9）", async () => {
+    const { platform, enqueued } = createTestPlatform({ fetch: blogSite().fetch });
+    const { feed } = (await (
+      await subscribe(platform, { url: "https://blog.example/feed.xml" })
+    ).json()) as { feed: FeedJson };
+    // タグを作り（人ごとのタグの版の行ができる）、購読を付けない設定にする
+    expect(
+      (await requestApp(platform, "/api/v1/tags", { method: "POST", json: { name: "Rust" } }))
+        .status,
+    ).toBe(201);
+    expect(
+      (
+        await requestApp(platform, `/api/v1/feeds/${feed.id}`, {
+          method: "PATCH",
+          json: { autoTagging: false },
+        })
+      ).status,
+    ).toBe(200);
+    const revision = async () =>
+      (await testDb
+        .prepare("SELECT revision FROM tag_judging WHERE user_id = ?")
+        .bind(TEST_USER.id)
+        .first<number>("revision")) ?? 0;
+    const before = await revision();
+    enqueued.length = 0;
+
+    const res = await requestApp(platform, `/api/v1/feeds/${feed.id}`, { method: "DELETE" });
+
+    expect(res.status).toBe(204);
+    expect(await revision()).toBe(before + 1);
+    expect(enqueued).toContainEqual({ type: "rejudge-tags", userId: TEST_USER.id });
+  });
+
   it("購読をやめたフィードを、もう一度購読できる", async () => {
     const { platform, feed } = await setup();
     await requestApp(platform, `/api/v1/feeds/${feed.id}`, { method: "DELETE" });

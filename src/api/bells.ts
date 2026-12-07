@@ -1,11 +1,7 @@
 import { createRoute, OpenAPIHono, z } from "@hono/zod-openapi";
-import { addBell, listBells, MAX_BELLS, removeBell } from "../db/bells";
-import {
-  BELL_WORDS_PROBLEMS,
-  MAX_BELL_WORDS,
-  MAX_BELL_WORDS_LENGTH,
-  parseBellTarget,
-} from "../notify/words";
+import { addBell, removeBell } from "../bells/bells";
+import { listBells, MAX_BELLS } from "../db/bells";
+import { BELL_WORDS_PROBLEMS, MAX_BELL_WORDS, MAX_BELL_WORDS_LENGTH } from "../notify/words";
 import type { Platform } from "../platform";
 import type { AuthVariables } from "./auth";
 import { defaultHook } from "./hook";
@@ -108,14 +104,10 @@ export function bellsApi(platform: Platform) {
     })
     .openapi(addRoute, async (c) => {
       const { id = crypto.randomUUID(), ...input } = c.req.valid("json");
-      const target = parseBellTarget(input);
-      if (target === "missing") {
+      const result = await addBell(platform, { userId: c.get("user").id, id, ...input });
+      if (result === "missing") {
         return c.json(errorBody("invalid_request", "feedId or words is required"), 400);
       }
-      if (typeof target === "string") {
-        return c.json(errorBody("invalid_request", BELL_WORDS_PROBLEMS[target]), 400);
-      }
-      const result = await addBell(db, { userId: c.get("user").id, id, ...target });
       if (result === "feed_not_found") {
         return c.json(errorBody("not_found", "feed is not subscribed"), 404);
       }
@@ -125,13 +117,15 @@ export function bellsApi(platform: Platform) {
       if (result === "bell_id_taken") {
         return c.json(errorBody("bell_id_taken", "bell id is unavailable"), 409);
       }
+      if ("invalidWords" in result) {
+        return c.json(errorBody("invalid_request", BELL_WORDS_PROBLEMS[result.invalidWords]), 400);
+      }
       return c.json({ bell: toBellResponse(result.bell) }, result.created ? 201 : 200);
     })
     .openapi(removeRoute, async (c) => {
-      const removed = await removeBell(db, {
+      const removed = await removeBell(platform, {
         userId: c.get("user").id,
         id: c.req.valid("param").id,
-        now: platform.now(),
       });
       if (removed === "not_found")
         return c.json(errorBody("not_found", "bell does not exist"), 404);

@@ -1,20 +1,15 @@
 import { z } from "zod";
 import { getFolder } from "../db/folders";
 import { countUnread } from "../db/inbox";
-import {
-  getSubscription,
-  listSubscriptions,
-  unsubscribe,
-  updateSubscription,
-} from "../db/subscriptions";
+import { getSubscription, listSubscriptions } from "../db/subscriptions";
 import { WorkspaceNotFoundError } from "../db/workspaces";
 import { FeedDisplayNameInput } from "../feeds/display-name";
 import { PreviewError, previewSubscription, toPreviewResponse } from "../feeds/preview";
 import { SitemapPrefixesInput } from "../feeds/sitemap-prefixes";
 import { subscribeToUrl } from "../feeds/subscribe";
+import { unsubscribe, updateSubscription } from "../feeds/subscriptions";
 import { DiscoverError } from "../fetcher/discover";
 import { UrlNotAllowedError } from "../fetcher/url-guard";
-import { enqueueRejudgeAfterWrite } from "../jobs/tag-judging";
 import { failure, result, type ToolContext, UNTRUSTED, writeScope } from "./tool-kit";
 
 /*
@@ -210,11 +205,9 @@ export function registerSubscriptionTools(ctx: ToolContext) {
       scopeChallenge: writeScope,
     },
     async ({ feedId, folderId }) => {
-      const updated = await updateSubscription(db, { userId, feedId, folderId });
-      if (!updated && folderId !== null && !(await getFolder(db, { userId, id: folderId }))) {
-        return failure("folder not found");
-      }
-      const subscription = updated && (await getSubscription(db, { userId, feedId }));
+      const moved = await updateSubscription(platform, { userId, feedId, folderId });
+      if (moved === "folder_not_found") return failure("folder not found");
+      const subscription = moved !== "not_found" && (await getSubscription(db, { userId, feedId }));
       if (!subscription) return failure("feed is not subscribed");
       await changed();
       return result({
@@ -240,16 +233,16 @@ export function registerSubscriptionTools(ctx: ToolContext) {
       scopeChallenge: writeScope,
     },
     async ({ feedId, displayName }) => {
-      const updated = await updateSubscription(db, { userId, feedId, displayName });
-      if (!updated) return failure("feed is not subscribed");
+      const renamed = await updateSubscription(platform, { userId, feedId, displayName });
+      if (typeof renamed === "string") return failure("feed is not subscribed");
       await changed();
-      return result({ feed: { id: feedId, displayName: updated.displayName } });
+      return result({ feed: { id: feedId, displayName: renamed.updated.displayName } });
     },
   );
 }
 
 /** unsubscribe */
-export function registerUnsubscribe({ server, platform, db, userId, changed }: ToolContext) {
+export function registerUnsubscribe({ server, platform, userId, changed }: ToolContext) {
   server.registerTool(
     "unsubscribe",
     {
@@ -262,13 +255,8 @@ export function registerUnsubscribe({ server, platform, db, userId, changed }: T
       scopeChallenge: writeScope,
     },
     async ({ feedId }) => {
-      const before = await getSubscription(db, { userId, feedId });
-      const unsubscribed = await unsubscribe(db, { userId, feedId, now: platform.now() });
-      if (unsubscribed) {
-        // 付けない設定の購読をやめたら、トリガーがタグの版を上げている（docs/decisions/auto-tagging.md の 9）
-        if (before?.autoTagging === false) await enqueueRejudgeAfterWrite(platform, userId);
-        await changed();
-      }
+      const unsubscribed = await unsubscribe(platform, { userId, feedId });
+      if (unsubscribed) await changed();
       return result({ unsubscribed });
     },
   );
