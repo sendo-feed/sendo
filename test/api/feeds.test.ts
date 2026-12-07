@@ -229,27 +229,38 @@ describe("POST /api/v1/feeds", () => {
     it("時間切れも一時的なエラーとして返す", async () => {
       // 15 秒を待たないよう、取得の期限（共通の取得の仕組みのタイマー）の時計だけを進める
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-      const { fetch } = fakeFetch(
+      // 時計を進めるのは、取りにいってから期限で切れるまでだけにする。その前後の実の処理（購読の手続きの準備、
+      // 失敗を返すまで）のあいだに時計を進めると、CI が遅いときに期限と関係なく進めた時間が延びる
+      let fetchStarted!: () => void;
+      const started = new Promise<void>((resolve) => {
+        fetchStarted = resolve;
+      });
+      let aborted = false;
+      const { fetch, calls } = fakeFetch(
         (_url, init) =>
           new Promise<Response>((_resolve, reject) => {
-            init?.signal?.addEventListener("abort", () => reject(init.signal?.reason));
+            init?.signal?.addEventListener("abort", () => {
+              aborted = true;
+              reject(init.signal?.reason);
+            });
+            fetchStarted();
           }),
       );
       const { platform } = createTestPlatform({ fetch });
 
       try {
-        let res: Response | undefined;
-        const pending = Promise.resolve(subscribe(platform, { url })).then((response) => {
-          res = response;
-        });
-        // 期限のタイマーを置くのは、購読の手続きが取りにいくとき。返るまで、1 秒ずつ進める
-        for (let waited = 0; res === undefined; waited += 1000) {
-          expect(waited).toBeLessThanOrEqual(FETCH_KINDS.feed.timeoutMs + 5000);
+        const pending = Promise.resolve(subscribe(platform, { url }));
+        // 取りにいかずに返ったときも待ち続けない（そのときは、下の確かめで落ちる）
+        await Promise.race([started, pending]);
+        // 期限のタイマーは、取りにいくときに置かれている。切れるまで 1 秒ずつ進め、期限を超えたら落とす
+        // （期限のタイマーがなければ、ここで決まった回数で落ちる）
+        for (let waited = 0; !aborted; waited += 1000) {
+          expect(waited).toBeLessThan(FETCH_KINDS.feed.timeoutMs);
           await vi.advanceTimersByTimeAsync(1000);
         }
-        await pending;
-        if (res === undefined) throw new Error("no response");
+        const res = await pending;
 
+        expect(calls).toHaveLength(1);
         expect(res.status).toBe(422);
         const error = await errorOf(res);
         expect(error.code).toBe("fetch_failed");
