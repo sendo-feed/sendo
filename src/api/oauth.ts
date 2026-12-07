@@ -1,13 +1,10 @@
 import { createRoute, OpenAPIHono, z } from "@hono/zod-openapi";
 import type { Context } from "hono";
-import { createGrant, deleteGrant, type GrantWithUsage, listGrants } from "../db/oauth";
+import { type GrantWithUsage, listGrants } from "../db/oauth";
 import { parseScopes } from "../db/tokens";
-import {
-  type AuthorizationError,
-  authorizationResponseUrl,
-  parseAuthorizationRequest,
-} from "../oauth/authorize";
+import { type AuthorizationError, parseAuthorizationRequest } from "../oauth/authorize";
 import { isLoopbackRedirectUri, isMetadataDocumentClientId } from "../oauth/clients";
+import { decideAuthorization, revokeUserGrant } from "../oauth/grants";
 import type { Platform } from "../platform";
 import type { AuthVariables } from "./auth";
 import { defaultHook } from "./hook";
@@ -253,29 +250,10 @@ export function oauthApi(platform: Platform) {
       // 画面を出したあとにクライアントが変わっていないかも含め、もう一度すべて確かめる
       const result = await parseAuthorizationRequest(platform, config, body.query);
       if (!result.ok) return c.json(authorizationErrorBody(result.error), 400);
-      const request = result.request;
-
-      if (!body.approved) {
-        const redirectTo = authorizationResponseUrl(request.redirectUri, config, {
-          error: "access_denied",
-          error_description: "the user denied the request",
-          state: request.state,
-        });
-        return c.json({ redirectTo }, 200);
-      }
-      const { code } = await createGrant(db, {
+      const redirectTo = await decideAuthorization(platform, config, {
         userId: c.get("user").id,
-        clientId: request.client.id,
-        clientName: request.client.name,
-        scopes: request.scopes,
-        resource: request.resource,
-        redirectUri: request.redirectUri,
-        codeChallenge: request.codeChallenge,
-        now: platform.now(),
-      });
-      const redirectTo = authorizationResponseUrl(request.redirectUri, config, {
-        code,
-        state: request.state,
+        request: result.request,
+        approved: body.approved,
       });
       return c.json({ redirectTo }, 200);
     })
@@ -289,7 +267,7 @@ export function oauthApi(platform: Platform) {
       const denied = requireSession(c);
       if (denied) return denied;
       const { id } = c.req.valid("param");
-      if (!(await deleteGrant(db, { userId: c.get("user").id, id }))) {
+      if (!(await revokeUserGrant(platform, { userId: c.get("user").id, id }))) {
         return c.json(errorBody("not_found", "grant does not exist"), 404);
       }
       return c.body(null, 204);
