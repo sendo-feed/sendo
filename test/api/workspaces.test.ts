@@ -2,7 +2,14 @@ import { expect, it } from "vitest";
 import { insertArticles } from "../../src/db/articles";
 import { deliverNewArticles, setArticleState } from "../../src/db/inbox";
 import { getSubscription } from "../../src/db/subscriptions";
-import { createTestPlatform, createUser, fakeFetch, requestApp, uniqueUrl } from "../helpers";
+import {
+  createTestPlatform,
+  createUser,
+  fakeFetch,
+  recordingSyncUpdates,
+  requestApp,
+  uniqueUrl,
+} from "../helpers";
 
 const rss = `<rss version="2.0"><channel><title>Blog</title>
 <link>https://example.com/</link><item><title>Post</title></item></channel></rss>`;
@@ -58,6 +65,26 @@ it("新規アカウントのデフォルトは改名でき、切り替えると�
   expect((await request(`/workspaces/${initial.id}`, "DELETE")).status).toBe(204);
   expect((await request(`/workspaces/${initial.id}`, "DELETE")).status).toBe(204);
   expect(await list()).toMatchObject([{ id, isDefault: true }]);
+});
+
+it("ないワークスペースの削除は 404 で、消したものをもう一度消すと 204 を返して知らせる", async () => {
+  const user = await createUser();
+  const recording = recordingSyncUpdates();
+  const { platform } = createTestPlatform({ syncUpdates: recording.syncUpdates });
+  const request = (path: string, method = "GET", json?: unknown) =>
+    requestApp(platform, `/api/v1${path}`, { method, json, token: user.token });
+
+  const missing = await request(`/workspaces/${crypto.randomUUID()}`, "DELETE");
+  expect(missing.status).toBe(404);
+  expect(await missing.json()).toMatchObject({ error: { code: "not_found" } });
+  expect(recording.notified).toEqual([]);
+
+  const created = await request("/workspaces", "POST", { name: "Personal" });
+  const { workspace } = (await created.json()) as { workspace: Workspace };
+  expect(recording.notified).toEqual([user.id]);
+  expect((await request(`/workspaces/${workspace.id}`, "DELETE")).status).toBe(204);
+  expect((await request(`/workspaces/${workspace.id}`, "DELETE")).status).toBe(204);
+  expect(recording.notified).toEqual([user.id, user.id, user.id]);
 });
 
 it("購読の移動は記事・既読とスターを保ち、空のワークスペースだけ削除できる", async () => {

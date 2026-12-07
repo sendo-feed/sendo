@@ -1,14 +1,6 @@
 import { createRoute, OpenAPIHono, z } from "@hono/zod-openapi";
-import {
-  createFolder,
-  deleteFolder,
-  FolderIdTakenError,
-  FolderNameTakenError,
-  listFolders,
-  MAX_FOLDER_NAME_LENGTH,
-  normalizeFolderName,
-  renameFolder,
-} from "../db/folders";
+import { listFolders, MAX_FOLDER_NAME_LENGTH } from "../db/folders";
+import { createFolder, deleteFolder, renameFolder } from "../folders/folders";
 import type { Platform } from "../platform";
 import type { AuthVariables } from "./auth";
 import { defaultHook } from "./hook";
@@ -122,44 +114,39 @@ export function foldersApi(platform: Platform) {
     })
     .openapi(createFolderRoute, async (c) => {
       const body = c.req.valid("json");
-      const name = normalizeFolderName(body.name);
-      if (name === null) return c.json(errorBody("invalid_request", "name: empty"), 400);
-      try {
-        const { folder, created } = await createFolder(db, {
-          userId: c.get("user").id,
-          id: body.id ?? crypto.randomUUID(),
-          name,
-          now: platform.now(),
-        });
-        return c.json({ folder: toFolderResponse(folder) }, created ? 201 : 200);
-      } catch (e) {
-        if (e instanceof FolderNameTakenError) {
-          return c.json(errorBody("folder_exists", "a folder with this name exists"), 409);
-        }
-        if (e instanceof FolderIdTakenError) {
-          return c.json(errorBody("folder_id_taken", "this folder id cannot be used"), 409);
-        }
-        throw e;
+      const result = await createFolder(platform, {
+        userId: c.get("user").id,
+        id: body.id ?? crypto.randomUUID(),
+        name: body.name,
+      });
+      if (result === "empty_name") return c.json(errorBody("invalid_request", "name: empty"), 400);
+      if (result === "name_taken") {
+        return c.json(errorBody("folder_exists", "a folder with this name exists"), 409);
       }
+      if (result === "id_taken") {
+        return c.json(errorBody("folder_id_taken", "this folder id cannot be used"), 409);
+      }
+      return c.json({ folder: toFolderResponse(result.folder) }, result.created ? 201 : 200);
     })
     .openapi(renameRoute, async (c) => {
       const { id } = c.req.valid("param");
-      const name = normalizeFolderName(c.req.valid("json").name);
-      if (name === null) return c.json(errorBody("invalid_request", "name: empty"), 400);
-      try {
-        const folder = await renameFolder(db, { userId: c.get("user").id, id, name });
-        if (!folder) return c.json(errorBody("not_found", "folder does not exist"), 404);
-        return c.json({ folder: toFolderResponse(folder) }, 200);
-      } catch (e) {
-        if (e instanceof FolderNameTakenError) {
-          return c.json(errorBody("folder_exists", "a folder with this name exists"), 409);
-        }
-        throw e;
+      const result = await renameFolder(platform, {
+        userId: c.get("user").id,
+        id,
+        name: c.req.valid("json").name,
+      });
+      if (result === "empty_name") return c.json(errorBody("invalid_request", "name: empty"), 400);
+      if (result === "not_found") {
+        return c.json(errorBody("not_found", "folder does not exist"), 404);
       }
+      if (result === "name_taken") {
+        return c.json(errorBody("folder_exists", "a folder with this name exists"), 409);
+      }
+      return c.json({ folder: toFolderResponse(result.folder) }, 200);
     })
     .openapi(deleteRoute, async (c) => {
       const { id } = c.req.valid("param");
-      if (!(await deleteFolder(db, { userId: c.get("user").id, id, now: platform.now() }))) {
+      if (!(await deleteFolder(platform, { userId: c.get("user").id, id }))) {
         return c.json(errorBody("not_found", "folder does not exist"), 404);
       }
       return c.body(null, 204);

@@ -1,0 +1,26 @@
+{
+  "src/api/activity.ts": ["recordArticleViews", "recordLinkOpens"],
+  "src/api/article-tags.ts": ["clearArticleTag", "setArticleTag"],
+  "src/api/articles.ts": ["markArticlesRead", "setArticleState"],
+  "src/api/bells.ts": ["addBell", "removeBell"],
+  "src/api/discord.ts": ["addDiscordSubscription", "connectDiscord", "disconnectDiscord"],
+  "src/api/feeds.ts": ["unsubscribe", "updateSubscription"],
+  "src/api/login.ts": ["createSession", "deleteSession", "resolveLoginUser"],
+  "src/api/oauth.ts": ["createGrant", "deleteGrant"],
+  "src/api/push.ts": ["deletePushRegistration", "putPushRegistration"],
+  "src/api/saved.ts": ["removeSavedPage", "savePage"],
+  "src/api/settings.ts": ["applySettings"],
+  "src/api/tags.ts": [
+    "createTag",
+    "rejectTagCandidate",
+    "removeTag",
+    "restoreTagCandidate",
+    "updateTag"
+  ],
+  "src/api/tokens.ts": ["createAccessToken", "deleteAccessToken"],
+  "src/api/translations.ts": ["cancelTranslating", "startRetranslating", "startTranslating"],
+  "src/mcp/articles.ts": ["setArticlesState"],
+  "src/mcp/bells.ts": ["addBell", "removeBell"],
+  "src/mcp/subscriptions.ts": ["unsubscribe", "updateSubscription"],
+  "src/mcp/tags.ts": ["rejectTagCandidate", "restoreTagCandidate"]
+}

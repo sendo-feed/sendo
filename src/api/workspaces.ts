@@ -1,13 +1,12 @@
 import { createRoute, OpenAPIHono, z } from "@hono/zod-openapi";
+import { listWorkspaces, MAX_WORKSPACE_NAME_LENGTH } from "../db/workspaces";
+import type { Platform } from "../platform";
 import {
   createWorkspace,
   deleteWorkspace,
-  listWorkspaces,
-  MAX_WORKSPACE_NAME_LENGTH,
   renameWorkspace,
   setDefaultWorkspace,
-} from "../db/workspaces";
-import type { Platform } from "../platform";
+} from "../workspaces/workspaces";
 import type { AuthVariables } from "./auth";
 import { defaultHook } from "./hook";
 import { ErrorSchema, errorBody, toWorkspaceResponse, WorkspaceSchema } from "./schemas";
@@ -111,12 +110,7 @@ export function workspacesApi(platform: Platform) {
     })
     .openapi(createWorkspaceRoute, async (c) => {
       const { name, id = crypto.randomUUID() } = c.req.valid("json");
-      const result = await createWorkspace(db, {
-        userId: c.get("user").id,
-        id,
-        name,
-        now: platform.now(),
-      });
+      const result = await createWorkspace(platform, { userId: c.get("user").id, id, name });
       if (result === "name_taken") {
         return c.json(errorBody("workspace_exists", "workspace name is already used"), 409);
       }
@@ -133,13 +127,13 @@ export function workspacesApi(platform: Platform) {
       const body = c.req.valid("json");
       const userId = c.get("user").id;
       if ("isDefault" in body) {
-        const workspace = await setDefaultWorkspace(db, { userId, id });
+        const workspace = await setDefaultWorkspace(platform, { userId, id });
         if (!workspace) {
           return c.json(errorBody("not_found", "workspace does not exist"), 404);
         }
         return c.json({ workspace: toWorkspaceResponse(workspace) }, 200);
       }
-      const result = await renameWorkspace(db, { userId, id, name: body.name });
+      const result = await renameWorkspace(platform, { userId, id, name: body.name });
       if (result === "name_taken") {
         return c.json(errorBody("workspace_exists", "workspace name is already used"), 409);
       }
@@ -150,11 +144,7 @@ export function workspacesApi(platform: Platform) {
     })
     .openapi(deleteRoute, async (c) => {
       const { id } = c.req.valid("param");
-      const result = await deleteWorkspace(db, {
-        userId: c.get("user").id,
-        id,
-        now: platform.now(),
-      });
+      const result = await deleteWorkspace(platform, { userId: c.get("user").id, id });
       if (result === "is_default") {
         return c.json(errorBody("workspace_is_default", "workspace is the default"), 409);
       }

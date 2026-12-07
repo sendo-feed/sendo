@@ -673,6 +673,20 @@ describe("フォルダの API", () => {
       expect(await res.json()).toMatchObject({ error: { code: "folder_exists" } });
     });
 
+    it("同じ名前のフォルダを 2 つのリクエストで同時に作っても、1 つだけ残り、もう一方は 409", async () => {
+      const { platform } = createTestPlatform();
+
+      const responses = await Promise.all(
+        [1, 2].map(() => createWithId(platform, { id: crypto.randomUUID(), name: "Tech" })),
+      );
+
+      expect(responses.map((res) => res.status).sort()).toEqual([201, 409]);
+      const list = (await (await requestApp(platform, "/api/v1/folders")).json()) as {
+        items: FolderJson[];
+      };
+      expect(list.items.map((item) => item.name)).toEqual(["Tech"]);
+    });
+
     it("ID が小文字の UUID でなければ 400", async () => {
       const { platform } = createTestPlatform();
 

@@ -132,6 +132,8 @@ sendo/
 │   ├── api/                   # REST API
 │   ├── auth/                  # ログイン（OpenID Connect の提供元）
 │   ├── feeds/                 # 購読の手続き（REST API や MCP で共通）
+│   ├── folders/               # フォルダの書き込みの手続き（REST API や MCP で共通）
+│   ├── workspaces/            # ワークスペースの書き込みと購読の移動の手続き（REST API や MCP で共通）
 │   ├── tags/                  # タグの候補の一覧（REST API や MCP で共通）
 │   ├── mcp/                   # ツール・リソース
 │   ├── oauth/                 # MCP 用の OAuth の認可サーバー
@@ -154,7 +156,7 @@ sendo/
 └── README.md
 ```
 
-> 入口は `platform/node/main.ts` で、HTTP、タイマー、ジョブの表を 1 つのプロセスで動かす。`src/` は機能ごとに分ける。`node:*` と `process` を使ってよいのは `platform/node/` だけ。
+> 入口は `platform/node/main.ts` で、HTTP、タイマー、ジョブの表を 1 つのプロセスで動かす。`src/` は機能ごとに分ける。REST API（`api/`）と MCP（`mcp/`）の書き込みの入口は、機能ごとのモジュール（`feeds/`、`folders/`、`workspaces/` など）で、`api/` と `mcp/` は `db/` の書き込みの関数を直に呼ばない（`scripts/check-db-writes.mjs`）。両方にある操作は手続きを 1 つにし、応答の形、誤りのコード、同期の知らせ、ID を誰が決めるかといった入口ごとの違いは入口に残す。`node:*` と `process` を使ってよいのは `platform/node/` だけ。
 
 ---
 
