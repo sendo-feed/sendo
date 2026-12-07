@@ -26,7 +26,7 @@ Sendo のサーバー本体。REST API、MCP、フィードの取得ジョブを
 - `pnpm build`：バンドルを作る
 - `pnpm config:docs`：`src/platform/config-values.ts` を変えたら、`.env.example` と手引きの表を作り直して一緒にコミットする
 - `pnpm openapi:generate`：API（`src/api/`）を変えたら `spec/openapi.json` を書き出して一緒にコミットする
-- `pnpm db:generate`：`src/db/schema.ts` を変えたらマイグレーションを作り、`pnpm db:schema` で `spec/db-schema.sql` を書き出して一緒にコミットする（マイグレーションを手で足したときも）。作ったものは手で直さない。マージ済みのマイグレーションは書き換えず、直すときは新しいマイグレーションを足す（`scripts/check-migrations.mjs` が CI で止める）
+- `pnpm db:generate`：スキーマ（`src/db/schema.ts` と、それが読み出し直す分野ごとのファイル）を変えたらマイグレーションを作り、`pnpm db:schema` で `spec/db-schema.sql` を書き出して一緒にコミットする（マイグレーションを手で足したときも）。作ったものは手で直さない。マージ済みのマイグレーションは書き換えず、直すときは新しいマイグレーションを足す（`scripts/check-migrations.mjs` が CI で止める）
 - `pnpm dev`：手元で動かす。準備は `scripts/dev.mjs` の先頭のコメント
 
 ## ディレクトリ
@@ -37,7 +37,7 @@ Sendo のサーバー本体。REST API、MCP、フィードの取得ジョブを
 - `src/api/`：REST API（zod で検証し、OpenAPI も同じスキーマから作る）。入口は `src/api/index.ts`、認証は `src/api/auth.ts`。返す画像の URL は `imageSigner` で中継の URL にする
   - 状態を変えたら `src/api/notify-changes.ts` が知らせる。それを通らない MCP のツールとジョブで人ごとのデータを変えたら、`src/lib/sync-notify.ts` の `notifySync` で知らせる（docs/decisions/sync.md の 9）
 - `src/auth/`：ログイン（OpenID Connect）と ID トークンの確認（docs/decisions/accounts.md）
-- `src/db/`：スキーマ（`src/db/schema.ts`）とデータの読み書き。共有のデータ（フィード、記事）と人ごとのデータ。1 行を読むときは `getRow`、重い集計は `platform.heavyRead` で流す
+- `src/db/`：スキーマ（入口は `src/db/schema.ts`。表は分野ごとのファイルに分け、ほかからは入口だけを読む）とデータの読み書き。共有のデータ（フィード、記事）と人ごとのデータ。1 行を読むときは `getRow`、重い集計は `platform.heavyRead` で流す
   - 人ごとのデータの行を作る ／ 変えるときは、`src/db/seq.ts` の `nextSeq` で変更番号を振る（docs/decisions/sync.md）
 - `src/system-status/`：裏の仕事の実行状況と健全性（docs/decisions/system-status.md）
   - ジョブの表の外に待ちを持つ裏の仕組みを足すときは、同じ PR で `src/db/backlogs.ts` に口を足し、1 回に拾える数と遅れとみなす長さを決め、`src/system-status/health-words.ts` に言葉を足す
