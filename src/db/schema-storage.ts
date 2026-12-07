@@ -1,11 +1,11 @@
 /**
- * 保存容量の表（docs/decisions/retention.md の 1〜4、8）。src/db/schema.ts が読み出し直すので、ほかからは schema.ts を
- * 読む。フィードごとの使用量（feed_storage_usage）は、フィードの表を参照するので schema.ts に置く
+ * 保存容量の表（docs/decisions/retention.md の 1〜4、8）。フィードごとの使用量（feed_storage_usage）もここに置く。
+ * src/db/schema.ts が読み出し直すので、ほかからは schema.ts を読む。分け方の理由は schema.ts の先頭のコメント
  */
 import { sql } from "drizzle-orm";
 import { index, integer, primaryKey, sqliteTable, text } from "drizzle-orm/sqlite-core";
-// 参照は関数の中でだけ読むので、schema.ts が読み出し直す循環でも動く
-import { articles, feeds } from "./schema";
+import { articles } from "./schema-articles";
+import { feeds } from "./schema-subscriptions";
 
 /** 本文を置く前の容量の確保。実際に消し終えるまで残す。null は既存本文の未集計 */
 export const contentSizes = sqliteTable(
@@ -131,4 +131,15 @@ export const pageArticleBudgetDeferrals = sqliteTable("page_article_budget_defer
   feedId: text("feed_id")
     .primaryKey()
     .references(() => feeds.id, { onDelete: "cascade" }),
+});
+
+/**
+ * フィードごとの保存容量の使用量（docs/decisions/retention.md の 8）。フィードの記事に付くものを、DB のトリガーが
+ * 書き込みと同時に数える。スター付きの記事の分は数えない。行はフィードを作るトリガーが作る
+ */
+export const feedStorageUsage = sqliteTable("feed_storage_usage", {
+  feedId: text("feed_id")
+    .primaryKey()
+    .references(() => feeds.id, { onDelete: "cascade" }),
+  bytes: integer("bytes").notNull().default(0),
 });
