@@ -18,6 +18,8 @@ import type { Platform } from "../platform";
  * - ID は入口が決める（REST はクライアントが決めてよい、MCP はいつもサーバーが作る）
  * - 同期の知らせは入口が出す（REST は 2xx ならいつも、MCP は変わったときだけ）
  * - 同じ名前があったときに今のフォルダを返すか（MCP の create_folder）は入口が決める
+ *
+ * db の書き込みの関数を、名前だけ付け替えて書き出さない（scripts/check-db-writes.mjs をすり抜けるだけになる）。
  */
 
 /**

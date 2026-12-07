@@ -20,6 +20,8 @@ import type { Platform } from "../platform";
  * - 同期の知らせは入口が出す（REST は 2xx ならいつも、MCP は変わったときだけ。そのために、変わったか
  *   どうか（created、renamed、deleted と already_deleted、moved の数）を返す）
  * - 名前の空白の除き方と長さは、入口の入力のスキーマが確かめる
+ *
+ * db の書き込みの関数を、名前だけ付け替えて書き出さない（scripts/check-db-writes.mjs をすり抜けるだけになる）。
  */
 
 /** ワークスペースを作る。同じ ID の自分のワークスペースがあれば、作らずにそれを返す（created: false） */

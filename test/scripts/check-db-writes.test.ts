@@ -43,14 +43,21 @@ function check(args: string[]) {
   return { status: result.status, stdout: result.stdout, stderr: result.stderr };
 }
 
-/** このリポジトリの src/ と残りの一覧を写した git のリポジトリを作り、change を 2 つ目のコミットで当てる */
-function repositoryWith(change: (root: string) => void): string {
+/**
+ * このリポジトリの src/ と残りの一覧を写し、before を当てて 1 つ目のコミットにした git のリポジトリを作り、
+ * change を 2 つ目のコミットで当てる
+ */
+function repositoryWith(
+  change: (root: string) => void,
+  before: (root: string) => void = () => {},
+): string {
   const root = mkdtempSync(join(tmpdir(), "check-db-writes-"));
   directories.push(root);
   git(root, ["init", "-q"]);
   cpSync(join(repository, "src"), join(root, "src"), { recursive: true });
   mkdirSync(join(root, "scripts"));
   cpSync(join(repository, REMAINING), join(root, REMAINING));
+  before(root);
   git(root, ["add", "-A"]);
   git(root, ["commit", "-q", "-m", "merged"]);
   change(root);
@@ -60,8 +67,8 @@ function repositoryWith(change: (root: string) => void): string {
 }
 
 // CI と同じく、1 つ前のコミット（マージ先）と比べる
-const checkChange = (change: (root: string) => void) =>
-  check(["--root", repositoryWith(change), "--base", "HEAD^1"]);
+const checkChange = (change: (root: string) => void, before?: (root: string) => void) =>
+  check(["--root", repositoryWith(change, before), "--base", "HEAD^1"]);
 
 function edit(root: string, file: string, replace: (text: string) => string) {
   const path = join(root, file);
@@ -146,6 +153,78 @@ export const scratch = [getScratch, readOnly];
     expect(result.stderr).not.toContain("readOnly");
   });
 
+  it.each([
+    ["update or ignore", "update or ignore folders set name = name"],
+    ["replace into", "replace into folders (id) values (1)"],
+    ["引用符で囲んだ表の名前", 'update "folders" set name = name'],
+  ])("SQL の %s も書き込みとする", (_, statement) => {
+    const result = checkChange((root) => {
+      write(root, {
+        "src/db/scratch.ts": `import { sql } from "drizzle-orm";
+import { type Database, getRow } from ".";
+
+export function readScratch(db: Database) {
+  return getRow(db, sql\`${statement}\`);
+}
+`,
+        "src/api/scratch.ts": `import { readScratch } from "../db/scratch";
+
+export const scratch = readScratch;
+`,
+      });
+    });
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("src/api/scratch.ts: db の書き込みの関数 readScratch");
+  });
+
+  it("from のない書き出しと既定の書き出しで名前を付け替えても、書き込みとする", () => {
+    const result = checkChange((root) => {
+      write(root, {
+        "src/db/scratch.ts": `import { createFolder } from "./folders";
+
+export { createFolder as readAlias };
+export default createFolder;
+`,
+        "src/api/scratch.ts": `import readDefault, { readAlias } from "../db/scratch";
+import other from "../db/scratch";
+
+export const scratch = [readDefault, readAlias, other];
+`,
+      });
+    });
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("src/api/scratch.ts: db の書き込みの関数 readAlias");
+    expect(result.stderr).toContain("src/api/scratch.ts: db の書き込みの関数 default");
+  });
+
+  it("db の中でほかの db のファイルをまるごと読み込むと落ちる", () => {
+    const result = checkChange((root) => {
+      write(root, {
+        "src/db/scratch.ts": `import * as folders from "./folders";
+
+export const readScratch = folders.createFolder;
+`,
+      });
+    });
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("src/db/scratch.ts: ./folders をまるごと読み込んでいる");
+  });
+
+  it("api から読み込んだ db の名前の宣言をたどれなければ落ちる", () => {
+    const result = checkChange((root) => {
+      write(root, {
+        "src/api/scratch.ts": `import { missingName } from "../db/folders";
+
+export const scratch = missingName;
+`,
+      });
+    });
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain(
+      "src/api/scratch.ts: ../db/folders の missingName の宣言をたどれない",
+    );
+  });
+
   it("型だけの読み込みと、例外に書いた関数は数えない", () => {
     const result = checkChange((root) => {
       write(root, {
@@ -195,29 +274,39 @@ export const _insert = insertFolder;\n`,
   });
 
   it("移し終えた項目が一覧に残っていれば落ち、一覧から消せば通る", () => {
-    // 一覧の項目の読み込みを、機能のモジュールに移したことにする
-    const [file, names] = Object.entries(
-      JSON.parse(readFileSync(join(repository, REMAINING), "utf8")) as Record<string, string[]>,
-    )[0] ?? ["", []];
-    const [name] = names;
-    if (!name) throw new Error("残りの一覧が空");
-    // 名前を変えて、db の書き込みの関数を読み込まないようにする（この検査は型を見ない）
+    // マージ先で、一覧に載せた読み込みが 1 つある（src/api/scratch.ts の createFolder）
+    const before = (root: string) => {
+      write(root, {
+        "src/api/scratch.ts": `import { createFolder } from "../db/folders";
+
+export const scratch = createFolder;
+`,
+      });
+      const list = remaining(root);
+      list["src/api/scratch.ts"] = ["createFolder"];
+      write(root, { [REMAINING]: `${JSON.stringify(list, null, 2)}\n` });
+    };
+    // 読み込みを機能のモジュールに移した
     const moveAway = (root: string) =>
-      edit(root, file, (text) => text.replace(new RegExp(`\\b${name}\\b`, "g"), `${name}Moved`));
-    const stale = checkChange(moveAway);
+      write(root, {
+        "src/api/scratch.ts": `import { createFolder } from "../folders/folders";
+
+export const scratch = createFolder;
+`,
+      });
+
+    const stale = checkChange(moveAway, before);
     expect(stale.status).toBe(1);
     expect(stale.stderr).toContain(
-      `${file}: ${name} はもう db の書き込みの関数として読み込んでいない`,
+      "src/api/scratch.ts: createFolder はもう db の書き込みの関数として読み込んでいない",
     );
 
     const removed = checkChange((root) => {
       moveAway(root);
       const list = remaining(root);
-      const rest = (list[file] ?? []).filter((item) => item !== name);
-      if (rest.length === 0) delete list[file];
-      else list[file] = rest;
+      delete list["src/api/scratch.ts"];
       write(root, { [REMAINING]: `${JSON.stringify(list, null, 2)}\n` });
-    });
+    }, before);
     expect(removed.stderr).toBe("");
     expect(removed.status).toBe(0);
   });
