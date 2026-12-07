@@ -1,8 +1,8 @@
 import { gzipSync } from "node:zlib";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { FETCH_KINDS } from "../../src/fetcher/fetch-kinds";
 import { GateTicket } from "../../src/fetcher/host-gate";
-import { hostGate } from "../../src/fetcher/polite-fetch";
+import { hostGate, SAME_HOST_INTERVAL_MS } from "../../src/fetcher/polite-fetch";
 import { FIXED_VALUES } from "../../src/platform/config-values";
 import { createPageFeedReader, loadNativeModule } from "../../src/platform/node/native";
 import { NATIVE_MODULE, testDb } from "../db";
@@ -588,7 +588,7 @@ describe("GET /api/v1/feeds/preview", () => {
 /*
  * サイトマップの区切りの候補（docs/decisions/page-feed-sitemaps.md の 2、4、13）。サイトマップの読み方の細かい
  * 規則（`<loc>` の数え方、実体、lastmod）は、crates/page-feed のテストで確かめる。このファイルでは同じホストへの
- * 取得の間隔を待たない（useHostGateInterval）。実の時間を待つテストは、待つ長さの分、時間の上限を延ばす。待つ長さは、
+ * 取得の間隔を待たない（useHostGateInterval。間隔が締め切りに食い込むことを確かめるテストだけ 1 秒に戻す）。実の時間を待つテストは、待つ長さの分、時間の上限を延ばす。待つ長さは、
  * 長いもので、1 つのファイルの上限（FETCH_KINDS.sitemap.timeoutMs、10 秒）
  */
 
@@ -1534,6 +1534,9 @@ describe("GET /api/v1/feeds/preview（サイトマップ）", () => {
   it(
     "ファイルを取っている途中で、30 秒の残りに届いたら、途中までの数と途中であることを返す",
     async () => {
+      // 2 つ目のファイルは、本番と同じ 1 秒の間隔を待ってから、締め切りの残りの中で取りにいく
+      const restoreInterval = hostGate.overrideInterval(SAME_HOST_INTERVAL_MS);
+      onTestFinished(restoreInterval);
       const clock = virtualClock();
       const s = twoRootSite((path, origin, init) => {
         if (path === "/sitemap-1.xml") {

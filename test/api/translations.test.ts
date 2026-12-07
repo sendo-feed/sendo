@@ -50,8 +50,8 @@ useHostGateInterval(0);
  */
 const FEED_HOST = "translation.example";
 /**
- * 記事のページは、設定ごと・記事ごとに別のホストにする。同じホストへは 1 秒空けて取りにいく
- * （docs/decisions/content.md の 17）ので、同じホストだとテストが遅くなる
+ * 記事のページは、設定ごと・記事ごとに別のホストにする（同じホストの順番と間隔に、ほかのテストの取得が混ざらない
+ * ように。このファイルでは間隔を待たない）
  */
 let setups = 0;
 const rss = (n: number, body?: string, extraEnglish = 0) => `<?xml version="1.0"?>
