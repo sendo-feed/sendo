@@ -13,11 +13,11 @@ import { createTestPlatform, createUser, fakeFetch, requestApp, uniqueUrl } from
  *
  * 確かめる表は、同期する表の一覧（src/db/sync-tables.ts）から作る。CREATORS は一覧の表ごとに、本番の操作
  * （REST）で行を作る手順を持つ（一覧にあって手順がない表は型で落ちる）。マイグレーションを当てた DB で seq の
- * 列を持つ表は、一覧と EXCEPTIONS にちょうど分かれる。seq の列を持つ表を足したら、一覧に足すか、同期しない
+ * 列を持つ表は、一覧と EXCEPTIONS にちょうど分かれる。seq の列を持つ表を足したら、一覧に足すか、自分では番号を振らない
  * 理由を EXCEPTIONS に書く。どちらにもなければ、その表の名前を出して落ちる。
  */
 
-/** seq の列を持つが、同期せず自分の下限を持たない表と、その理由 */
+/** seq の列を持つが、nextSeq で自分の番号を振らず、自分の下限も持たない表と、その理由 */
 const EXCEPTIONS: Record<string, string> = {
   user_article_removals:
     "受信箱の消した記録。番号は受信箱（user_articles）の続きから振り、下限も受信箱の下限を使う",

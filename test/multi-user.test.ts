@@ -366,7 +366,7 @@ describe("最近の記事の補充（#21 のレビュー）", () => {
 /** seq だけのインデックスを持たず、次の速さのテストで確かめない同期する表と、その理由 */
 const WITHOUT_SEQ_INDEX: Partial<Record<SyncTableName, string>> = {
   client_settings:
-    "seq だけのインデックスがなく、(user_id, seq) のインデックスで探す。一覧から作る前から、この表は確かめていない",
+    "seq だけのインデックスがなく、max(seq) が (user_id, seq) のインデックスを全部たどる（既知の穴。一覧から作る前から、この表は確かめていない）",
 };
 
 describe("次の変更番号を振る速さ（#21 のレビュー）", () => {
