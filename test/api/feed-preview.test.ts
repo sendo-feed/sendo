@@ -6,6 +6,7 @@ import { FIXED_VALUES } from "../../src/platform/config-values";
 import { createPageFeedReader, loadNativeModule } from "../../src/platform/node/native";
 import { NATIVE_MODULE, testDb } from "../db";
 import { createTestPlatform, createUser, fakeFetch, requestApp } from "../helpers";
+import { timeoutAfterWaiting } from "../timeouts";
 
 /*
  * 購読する前のプレビュー（docs/decisions/page-feed-discovery.md の 2〜4、7、11、12）。
@@ -577,10 +578,11 @@ describe("GET /api/v1/feeds/preview", () => {
 /*
  * サイトマップの区切りの候補（docs/decisions/page-feed-sitemaps.md の 2、4、13）。サイトマップの読み方の細かい
  * 規則（`<loc>` の数え方、実体、lastmod）は、crates/page-feed のテストで確かめる。同じホストへの取得は 1 秒ずつ
- * 空けるので、ファイルを何個か読むテストは時間の上限を延ばす
+ * 空けるので、ファイルを何個か読むテストは、待つ長さ（長いもので、1 つのファイルの上限の 10 秒と間の 1 秒）の分
+ * 時間の上限を延ばす
  */
 
-const SLOW = 20_000;
+const SLOW = timeoutAfterWaiting(15_000);
 
 const xmlResponse = (body: string | Uint8Array, type = "application/xml") =>
   new Response(body, { headers: { "content-type": type } });

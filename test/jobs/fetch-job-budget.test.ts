@@ -621,7 +621,7 @@ describe("取り出しの順", () => {
     await queue.enqueue([{ type: "clean-up-job-runs" }]);
     await vi.waitFor(() => expect(ran).toContainEqual({ type: "clean-up-job-runs" }));
     expect(ran.filter((job) => job.type === "extract-page")).toHaveLength(1);
-  }, 20_000);
+  });
 
   it("候補を読む回数で区切ったあとは寝て、フィードを出す側が積ませた行の数だけ確かめを続けない", async () => {
     const { platform } = createTestPlatform();

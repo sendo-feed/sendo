@@ -202,9 +202,6 @@ type Setup = Awaited<ReturnType<typeof setUp>>;
  */
 let clock = Date.now();
 
-// 偽の時計を進めながら、本物の抜く処理（Rust）と DB の番も回すので、重いときは 5 秒を超えることがある
-vi.setConfig({ testTimeout: 30_000 });
-
 afterEach(() => {
   vi.restoreAllMocks();
 });

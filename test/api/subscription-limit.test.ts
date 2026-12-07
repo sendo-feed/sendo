@@ -253,7 +253,7 @@ describe("購読の数の上限（REST）", () => {
     expect(await refused.json()).toMatchObject({ error: { code: "subscription_limit_reached" } });
     expect(await feedRows(`https://${host}/news`)).toBe(0);
     expect(enqueued).toEqual([]);
-  }, 20_000);
+  });
 });
 
 function opml(urls: readonly string[]) {

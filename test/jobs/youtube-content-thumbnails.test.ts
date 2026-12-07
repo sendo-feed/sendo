@@ -154,11 +154,6 @@ async function setUp(options: {
  */
 let clock = Date.now();
 
-// 偽の時計を進めながら、本物の抜く処理（Rust）と DB の番も回すので、ほかのテストファイルと並んで重いときは 5 秒を
-// 超えることがある。時計の上の長さ（期限など）は偽の時計で決まるので、本物の時間の上限だけを延ばす。
-// 単独では 1 件 1 秒もかからない
-vi.setConfig({ testTimeout: 30_000 });
-
 afterEach(() => {
   vi.restoreAllMocks();
 });

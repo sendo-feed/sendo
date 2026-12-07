@@ -913,7 +913,7 @@ describe.each<Era>(["legacy", "2026-07-28"])("MCP サーバー（/mcp、%s の�
         },
       },
     });
-  }, 20_000);
+  });
 
   it("subscribe はフィードのないサイトを一覧のページのフィードとして購読し、記事が見つからなければツールのエラーにする", async () => {
     const { token } = await setup(["read", "write"]);
@@ -1020,7 +1020,7 @@ describe.each<Era>(["legacy", "2026-07-28"])("MCP サーバー（/mcp、%s の�
       arguments: { url: `https://${host}/news`, sitemapPrefixes: ["/inside"] },
     });
     expect(invalid).toMatchObject({ isError: true });
-  }, 20_000);
+  });
 
   it("subscribe は、新しい購読で利用者の購読の数が上限に達していれば subscription_limit_reached でツールのエラーにし、フィードも取得も作らない。すでに購読しているフィードは失敗しない", async () => {
     const { token, feed } = await setup(["read", "write"]);
@@ -2453,9 +2453,7 @@ describe("MCP 用のトークンの発行", () => {
   });
 });
 
-it("一括移動のプレビューは 90 件でページを分け、確認した各ページを実行できる", {
-  timeout: 30_000,
-}, async () => {
+it("一括移動のプレビューは 90 件でページを分け、確認した各ページを実行できる", async () => {
   const { scope, tech, newSubscription, preview, move } = await setupWorkspaceMove("legacy");
   const subscribed = await Promise.all(
     Array.from({ length: 91 }, () => newSubscription(scope.fromWorkspaceId, tech.id)),

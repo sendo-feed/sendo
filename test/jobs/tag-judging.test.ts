@@ -649,9 +649,7 @@ describe("判定し直し", () => {
     ]);
   });
 
-  it(`1 つの仕事で ${CONFIG_VALUES.tagRejudgePerJobCount.default} 件まで判定し、続きを積む。途中の残りの数は位置よりあとの記事の数`, {
-    timeout: 30_000,
-  }, async () => {
+  it(`1 つの仕事で ${CONFIG_VALUES.tagRejudgePerJobCount.default} 件まで判定し、続きを積む。途中の残りの数は位置よりあとの記事の数`, async () => {
     const t = await setup();
     const articles = [
       ...standardArticles(),
@@ -945,9 +943,7 @@ describe("判定し直しの待ちと積み方", () => {
     for (const t of grown) expect(await t.state()).toMatchObject({ stats_pending: 1 });
   });
 
-  it(`受信箱がちょうど ${CONFIG_VALUES.tagRejudgePerJobCount.default} 件なら、続きの仕事が空のページを見て終える`, {
-    timeout: 30_000,
-  }, async () => {
+  it(`受信箱がちょうど ${CONFIG_VALUES.tagRejudgePerJobCount.default} 件なら、続きの仕事が空のページを見て終える`, async () => {
     const t = await setup();
     const articles = [
       ...standardArticles(),
@@ -1029,9 +1025,7 @@ describe("統計の記事", () => {
 });
 
 describe("判定し直しの重なり（続き）", () => {
-  it("生き返らせる文・印を付ける文・ベクトルを書く文の直前に版が上がっても書かない", {
-    timeout: 30_000,
-  }, async () => {
+  it("生き返らせる文・印を付ける文・ベクトルを書く文の直前に版が上がっても書かない", async () => {
     for (const [pattern, prepare] of [
       [/update article_tags set kind = 'auto'/i, "revive"],
       [/update article_tags set deleted_at/i, "detach"],
@@ -1752,9 +1746,7 @@ describe("判定待ちの表で新しい記事を判定する（#445）", () => 
     expect(await t.queue()).toEqual([]);
   });
 
-  it(`1 つの仕事で ${CONFIG_VALUES.tagJudgePerJobCount.default} 行まで処理し、続きを積む`, {
-    timeout: 30_000,
-  }, async () => {
+  it(`1 つの仕事で ${CONFIG_VALUES.tagJudgePerJobCount.default} 行まで処理し、続きを積む`, async () => {
     const t = await judged();
     const more = Array.from({ length: CONFIG_VALUES.tagJudgePerJobCount.default + 1 }, (_, i) => ({
       title: i === 0 ? "rust-queued" : `queued-${i}`,

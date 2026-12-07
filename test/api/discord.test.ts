@@ -46,6 +46,7 @@ import {
   unusedReadArticlePage,
 } from "../helpers";
 import { createDevice, createPushService } from "../push-service";
+import { timeoutAfterWaiting } from "../timeouts";
 
 const BASE = "/api/v1/integrations/discord";
 const ORIGIN = "https://reader.example.com";
@@ -1350,7 +1351,10 @@ describe("Discord の取得ジョブ", () => {
     expect(await t.stored()).toContainEqual({ guid: next });
   });
 
-  it("Gateway の新着と再接続を起点に受信箱と差分同期に配る", async () => {
+  // 識別し直す前に、実の時間で識別の間（5 秒）を待つ
+  it("Gateway の新着と再接続を起点に受信箱と差分同期に配る", {
+    timeout: timeoutAfterWaiting(6_000),
+  }, async () => {
     const t = await subscribeWithQueue();
     expect(await t.runDue()).toBe(1);
     const sync = async (cursor?: string) => {
@@ -1410,9 +1414,12 @@ describe("Discord の取得ジョブ", () => {
     await runNext(300);
     expect(await t.stored()).toEqual([]);
     expect(t.messageCalls()).toBe(5);
-  }, 10_000);
+  });
 
-  it("再送された投稿を、キュー投入に 3 回失敗しても DB の復旧後に取り込む", async () => {
+  // 実の時間で、つなぎ直す間（1 秒）と、キュー投入の再試行の間（1・2・4 秒）を待つ
+  it("再送された投稿を、キュー投入に 3 回失敗しても DB の復旧後に取り込む", {
+    timeout: timeoutAfterWaiting(8_000),
+  }, async () => {
     const t = await subscribeWithQueue();
     expect(await t.runDue()).toBe(1);
     const fake = fakeDiscordGateway();
@@ -1443,7 +1450,7 @@ describe("Discord の取得ジョブ", () => {
     await vi.waitFor(async () => expect(await t.runDue()).toBe(1), { timeout: 8_000 });
     expect(withoutAnalysis(enqueue.mock.calls)).toHaveLength(4);
     expect(await t.stored()).toContainEqual({ guid: posted });
-  }, 12_000);
+  });
 
   it("Gateway の新着は購読中の該当チャンネルだけを起こす", async () => {
     const t = await subscribeWithQueue();
