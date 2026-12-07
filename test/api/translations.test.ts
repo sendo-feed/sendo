@@ -25,7 +25,7 @@ import {
   SYSTEM_PROMPT,
 } from "../../src/translation/claude";
 import { splitBody } from "../../src/translation/segments";
-import { testDb } from "../db";
+import { restoreTestDatabase, saveTestDatabase, testDb } from "../db";
 import { ARTICLE_BODY } from "../fixtures/translation-article";
 import {
   clockedDatabase,
@@ -348,24 +348,125 @@ interface Setup {
   notified: string[];
 }
 
-async function setup(
-  options: {
-    translator?: boolean;
-    callTimeoutMs?: number;
-    subscribers?: string[];
-    /** 英語の項目の本文（content:encoded） */
-    body?: string;
-    /** 翻訳の設定の環境変数（ANTHROPIC_API_KEY のほか） */
-    env?: TranslationEnv;
-    /** Models API の最初の答え */
-    models?: () => Response;
-    /** 英語の項目をこれだけ足す（guid は en-0、en-1…） */
-    extraEnglish?: number;
-    /** ほかのフィード（パス → RSS）。購読だけして、取得は deliver で行う */
-    feeds?: Record<string, () => string>;
-  } = {},
-): Promise<Setup> {
-  const n = ++setups;
+interface SetupOptions {
+  translator?: boolean;
+  callTimeoutMs?: number;
+  subscribers?: string[];
+  /** 英語の項目の本文（content:encoded） */
+  body?: string;
+  /** 翻訳の設定の環境変数（ANTHROPIC_API_KEY のほか） */
+  env?: TranslationEnv;
+  /** Models API の最初の答え */
+  models?: () => Response;
+  /** 英語の項目をこれだけ足す（guid は en-0、en-1…） */
+  extraEnglish?: number;
+  /** ほかのフィード（パス → RSS）。購読だけして、取得は deliver で行う */
+  feeds?: Record<string, () => string>;
+}
+
+/**
+ * 準備の状態の使い回し。
+ *
+ * 準備（購読、取得の仕事、抜き取りの仕事、言語の判定の仕事）は、ほぼ全部のテストが最初に呼ぶ。毎回作ると時間の半分近くを
+ * 占めるので、同じ形の準備は、本番の道で 1 回だけ作り、DB をファイルに写しておく（saveTestDatabase）。次からのテストは、
+ * DB をその写しに入れ替えて始める（restoreTestDatabase）。写しから毎回入れ替えるので、前のテストが記事を消したり
+ * 翻訳を書いたりしても、次のテストには残らない。DB の外にある記事の本文（置き場のファイル）は、作ったときの中身を
+ * 覚えておき、入れ替えるたびに置き直す。
+ *
+ * 使い回すのは、テストの最初の準備で、テストがそれまでに DB に書いていないときだけ（利用者を作ってから購読させる
+ * subscribers も、使い回さない）。2 回目の準備や、先に書いたテストは、その場で本番の道で作る（入れ替えると、書いた
+ * ものが消えるため）。どちらも、platform（偽の fetch、Claude の答え、実行の記録）は毎回作る
+ */
+interface SetupTemplate {
+  /** DB の写し */
+  snapshot: string;
+  /** 記事のページのホストを分ける番号（写した記事の URL に入っている） */
+  n: number;
+  feedId: string;
+  feedIds: Record<string, string>;
+  /** 作ったときの、記事の本文の置き場の中身（名前 → 中身） */
+  contents: [string, Uint8Array][];
+}
+const templates = new Map<string, SetupTemplate>();
+/** このテストで、もう準備を呼んだか */
+let setupCalled = false;
+/** beforeEach を終えたときの、DB に書いた行の数（これより増えていれば、テストが準備の前に書いた） */
+let changesAtStart = 0;
+
+/**
+ * このファイルの DB の接続は、書くたびにディスクへの書き出しを待たない（synchronous = OFF。接続ごとの設定なので、
+ * 入れ替えるたびに付け直す）。変わるのは、OS やマシンが落ちたときの耐久性だけで、読み書きの結果は変わらない
+ */
+const withoutSync = () => testDb.exec("PRAGMA synchronous = OFF");
+
+const totalChanges = async () =>
+  (await testDb.prepare("SELECT total_changes() AS n").first<number>("n")) ?? 0;
+
+/**
+ * 使い回せる準備の鍵。準備で DB に書くものを変える指定（フィードの中身、購読するフィード）と、翻訳器のあるなしで
+ * 決める。翻訳の設定（env、models、callTimeoutMs）は、準備では訳さないので、DB の状態を変えない（翻訳器は毎回、
+ * そのテストの指定で作る）。使い回せないときは undefined
+ */
+function templateKey(options: SetupOptions): string | undefined {
+  if (options.subscribers !== undefined) return undefined;
+  return JSON.stringify([
+    options.body ?? null,
+    options.extraEnglish ?? 0,
+    Object.keys(options.feeds ?? {}),
+    options.translator !== false,
+  ]);
+}
+
+async function setup(options: SetupOptions = {}): Promise<Setup> {
+  const key = templateKey(options);
+  const reuse = key !== undefined && !setupCalled && (await totalChanges()) === changesAtStart;
+  setupCalled = true;
+  if (!reuse) {
+    const fresh = createSetup(++setups, options);
+    await prepareState(fresh, options);
+    return fresh;
+  }
+  const template = templates.get(key);
+  if (template === undefined) {
+    const n = ++setups;
+    const built = createSetup(n, options);
+    await prepareState(built, options);
+    // 準備では訳さない（翻訳器が作られたときに取りにいくモデルの一覧は、使い回したテストの翻訳器も同じく取りにいく）
+    if (built.claude.length > 0) throw new Error("setup must not call the Messages API");
+    const contents: [string, Uint8Array][] = [];
+    const { results } = await testDb
+      .prepare("SELECT key FROM content_sizes")
+      .all<{ key: string }>();
+    for (const { key: name } of results) {
+      const data = await built.platform.content.getBytes(name);
+      if (data !== null) contents.push([name, data]);
+    }
+    templates.set(key, {
+      snapshot: await saveTestDatabase(),
+      n,
+      feedId: built.feedId,
+      feedIds: built.feedIds,
+      contents,
+    });
+    // 作った DB をそのまま使う。platform は、使い回すときと同じく作り直す（準備で動かした記録を残さない）
+    return withState(createSetup(n, options), built);
+  }
+  await restoreTestDatabase(template.snapshot);
+  await withoutSync();
+  const s = createSetup(template.n, options);
+  for (const [name, data] of template.contents) await s.platform.content.put(name, data);
+  return withState(s, template);
+}
+
+/** 準備で作ったフィードの ID を入れる */
+function withState(s: Setup, state: Pick<Setup, "feedId" | "feedIds">): Setup {
+  s.feedId = state.feedId;
+  s.feedIds = { ...state.feedIds };
+  return s;
+}
+
+/** 偽の fetch と platform を作る。n は記事のページのホストを分ける番号 */
+function createSetup(n: number, options: SetupOptions): Setup {
   const replies: Reply[] = [];
   const claude: Setup["claude"] = [];
   const models: Setup["models"] = {
@@ -484,28 +585,6 @@ async function setup(
       }),
     }),
   };
-  const feed = await subscribeFeed(platform, { url: `https://${FEED_HOST}/feed.xml` });
-  const feedIds: Record<string, string> = {};
-  for (const path of Object.keys(options.feeds ?? {})) {
-    feedIds[path] = (await subscribeFeed(platform, { url: `https://${FEED_HOST}${path}` })).id;
-  }
-  for (const userId of options.subscribers ?? []) {
-    await subscribeFeed(platform, { feedId: feed.id, url: feed.url, userId });
-  }
-  await runFetchFeed(platform, feed.id);
-  // 取得の仕事が積んだ、ページの抜き取りを動かす（ページは 404 で、抜けなかったと記録される）
-  for (const job of created.enqueued.splice(0)) {
-    if (job.type === "extract-page") await runJob(platform, job);
-  }
-  await runJob(platform, { type: "detect-article-languages" });
-  // 判定は 1 回の仕事で決まった数までなので、積まれた続きも動かす
-  for (let job = created.enqueued.find((j) => j.type === "detect-article-languages"); job; ) {
-    created.enqueued.splice(created.enqueued.indexOf(job), 1);
-    await runJob(platform, job);
-    job = created.enqueued.find((j) => j.type === "detect-article-languages");
-  }
-  created.enqueued.length = 0;
-  recording.notified.length = 0;
   return {
     platform,
     batches,
@@ -514,10 +593,37 @@ async function setup(
     enqueued: created.enqueued,
     claude,
     replies,
-    feedId: feed.id,
-    feedIds,
+    feedId: "",
+    feedIds: {},
     notified: recording.notified,
   };
+}
+
+/** 準備の状態を、本番の道（購読、取得の仕事、抜き取りの仕事、言語の判定の仕事）で作る */
+async function prepareState(s: Setup, options: SetupOptions): Promise<void> {
+  const { platform, enqueued } = s;
+  const feed = await subscribeFeed(platform, { url: `https://${FEED_HOST}/feed.xml` });
+  for (const path of Object.keys(options.feeds ?? {})) {
+    s.feedIds[path] = (await subscribeFeed(platform, { url: `https://${FEED_HOST}${path}` })).id;
+  }
+  for (const userId of options.subscribers ?? []) {
+    await subscribeFeed(platform, { feedId: feed.id, url: feed.url, userId });
+  }
+  await runFetchFeed(platform, feed.id);
+  // 取得の仕事が積んだ、ページの抜き取りを動かす（ページは 404 で、抜けなかったと記録される）
+  for (const job of enqueued.splice(0)) {
+    if (job.type === "extract-page") await runJob(platform, job);
+  }
+  await runJob(platform, { type: "detect-article-languages" });
+  // 判定は 1 回の仕事で決まった数までなので、積まれた続きも動かす
+  for (let job = enqueued.find((j) => j.type === "detect-article-languages"); job; ) {
+    enqueued.splice(enqueued.indexOf(job), 1);
+    await runJob(platform, job);
+    job = enqueued.find((j) => j.type === "detect-article-languages");
+  }
+  enqueued.length = 0;
+  s.notified.length = 0;
+  s.feedId = feed.id;
 }
 
 async function articleId(platform: Platform, guid: string): Promise<string> {
@@ -605,14 +711,20 @@ async function retranslate(s: Setup, id: string, platform: Platform = s.platform
   return { response, body: (await response.json()) as Body };
 }
 
-beforeEach(async () => {
+/** テストの始め（beforeEach）。前のテストのフィードと保存容量の記録を消し、準備の使い回しの記録を始め直す */
+async function startTest() {
+  await withoutSync();
   await testDb.exec("DELETE FROM feeds");
   await testDb.exec("DELETE FROM content_notes");
   await testDb.exec("DELETE FROM content_sizes");
   await testDb.exec(
     "UPDATE storage_usage SET limit_bytes = 268435456, feed_limit_bytes = 268435456 WHERE id = 1",
   );
-});
+  setupCalled = false;
+  changesAtStart = await totalChanges();
+}
+
+beforeEach(startTest);
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -623,6 +735,79 @@ function bodySegmentLogs(calls: unknown[][]): unknown[] {
     .filter(([message]) => message === "saved article translation body segment counts")
     .map(([, json]) => JSON.parse(String(json)));
 }
+
+describe("準備の使い回し", () => {
+  /** 準備で書く表と、テストが書く訳文の表の、すべての行 */
+  async function rows() {
+    const tables = [
+      "feeds",
+      "subscriptions",
+      "articles",
+      "user_articles",
+      "page_contents",
+      "article_languages",
+      "article_translations",
+      "content_sizes",
+      "storage_usage",
+      "feed_storage_usage",
+    ];
+    const out: Record<string, unknown[]> = {};
+    for (const table of tables) {
+      out[table] = (await testDb.prepare(`SELECT * FROM ${table} ORDER BY 1`).all()).results;
+    }
+    return out;
+  }
+
+  it("前のテストが記事を消し、訳文を書き、本文を消し、Claude の答えを積んでも、次の準備は作りたての状態から始まる", async () => {
+    const body = "<p>Codemods rewrite every call site.</p>";
+    const s = await setup({ body });
+    const fresh = await rows();
+    const keys = (
+      await testDb.prepare("SELECT key FROM content_sizes").all<{ key: string }>()
+    ).results.map(({ key }) => key);
+    expect(keys).toHaveLength(1);
+    const content = await s.platform.content.get(keys[0] ?? "");
+    expect(content).toContain("Codemods rewrite every call site.");
+
+    // テストが状態を変える：訳文を書き、記事を消し、本文の置き場から消し、Claude の答えを積む
+    const en = await translatedArticle(s);
+    expect(await translationOf(s.platform, en)).toMatchObject({ status: "translated" });
+    await testDb.exec("DELETE FROM articles WHERE guid = 'ja'");
+    await s.platform.content.delete(keys);
+    s.replies.push({ status: 500 });
+
+    // 次のテストの始めと同じにしてから、同じ形の準備を呼ぶ
+    await startTest();
+    const t = await setup({ body });
+    // 使い回した（同じフィード）うえで、行も本文も作ったときのまま
+    expect(t.feedId).toBe(s.feedId);
+    expect(await rows()).toEqual(fresh);
+    expect(await translationOf(t.platform, en)).toBeUndefined();
+    expect(await t.platform.content.get(keys[0] ?? "")).toBe(content);
+    expect(t.replies).toEqual([]);
+    expect(t.claude).toEqual([]);
+    expect(t.enqueued).toEqual([]);
+  });
+
+  it("テストが準備の前に DB に書いていれば使い回さず、その上に本番の道で作る", async () => {
+    const other = await createUser();
+    const s = await setup();
+    // 準備の前に作った利用者が残っている
+    expect(
+      await testDb.prepare("SELECT id FROM users WHERE id = ?").bind(other.id).first("id"),
+    ).toBe(other.id);
+    expect(await articleId(s.platform, "en")).toBeTypeOf("string");
+  });
+
+  it("同じテストの 2 回目の準備は使い回さず、1 回目のあとに書いたものを残したまま作る", async () => {
+    const s = await setup();
+    const en = await translatedArticle(s);
+    const t = await setup();
+    // 同じ URL のフィードなので、2 回目も同じフィードを購読する。巻き戻していないので、訳文が残る
+    expect(t.feedId).toBe(s.feedId);
+    expect(await translationOf(t.platform, en)).toMatchObject({ status: "translated" });
+  });
+});
 
 describe("保存された訳文の本文断片のログ", () => {
   const body = [
