@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { insertArticles } from "../../src/db/articles";
 import { deliverNewArticles } from "../../src/db/inbox";
 import { FETCH_KINDS } from "../../src/fetcher/fetch-kinds";
@@ -47,6 +47,11 @@ function subscribe(platform: Parameters<typeof requestApp>[0], json: unknown) {
 beforeEach(async () => {
   await testDb.exec("DELETE FROM feeds");
   await testDb.exec("DELETE FROM folders");
+});
+
+// 偽の時計を使うテストが途中で止まって（上限の時間で）落ちても、後のテストに偽の時計を残さない
+afterEach(() => {
+  vi.useRealTimers();
 });
 
 describe("POST /api/v1/feeds", () => {
@@ -229,35 +234,46 @@ describe("POST /api/v1/feeds", () => {
     it("時間切れも一時的なエラーとして返す", async () => {
       // 15 秒を待たないよう、取得の期限（共通の取得の仕組みのタイマー）の時計だけを進める
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-      const { fetch } = fakeFetch(
+      // 時計を進めるのは、取りにいってから期限で切れるまでだけにする。その前後の実の処理（購読の手続きの準備、
+      // 失敗を返すまで）のあいだに時計を進めると、CI が遅いときに期限と関係なく進めた時間が延びる
+      let fetchStarted!: () => void;
+      const started = new Promise<void>((resolve) => {
+        fetchStarted = resolve;
+      });
+      let aborted = false;
+      const { fetch, calls } = fakeFetch(
         (_url, init) =>
           new Promise<Response>((_resolve, reject) => {
-            init?.signal?.addEventListener("abort", () => reject(init.signal?.reason));
+            init?.signal?.addEventListener("abort", () => {
+              aborted = true;
+              reject(init.signal?.reason);
+            });
+            fetchStarted();
           }),
       );
       const { platform } = createTestPlatform({ fetch });
 
-      try {
-        let res: Response | undefined;
-        const pending = Promise.resolve(subscribe(platform, { url })).then((response) => {
-          res = response;
-        });
-        // 期限のタイマーを置くのは、購読の手続きが取りにいくとき。返るまで、1 秒ずつ進める
-        for (let waited = 0; res === undefined; waited += 1000) {
-          expect(waited).toBeLessThanOrEqual(FETCH_KINDS.feed.timeoutMs + 5000);
-          await vi.advanceTimersByTimeAsync(1000);
-        }
-        await pending;
-        if (res === undefined) throw new Error("no response");
-
-        expect(res.status).toBe(422);
-        const error = await errorOf(res);
-        expect(error.code).toBe("fetch_failed");
-        expect(error.message).toContain("timed out");
-        expect(error.message).toContain(TEMPORARY);
-      } finally {
-        vi.useRealTimers();
+      const pending = Promise.resolve(subscribe(platform, { url }));
+      // 取りにいかずに返ったときも待ち続けない（そのときは、下の確かめで落ちる）
+      await Promise.race([started, pending]);
+      // 期限のタイマーは、取りにいくときに置かれている。切れるまで 1 秒ずつ進め、期限を超えたら落とす
+      // （期限のタイマーがなければ、ここで決まった回数で落ちる）
+      let waited = 0;
+      while (!aborted) {
+        expect(waited).toBeLessThan(FETCH_KINDS.feed.timeoutMs);
+        await vi.advanceTimersByTimeAsync(1000);
+        waited += 1000;
       }
+      // 期限より早く切れてもいない
+      expect(waited).toBeGreaterThan(FETCH_KINDS.feed.timeoutMs - 1000);
+      const res = await pending;
+
+      expect(calls).toHaveLength(1);
+      expect(res.status).toBe(422);
+      const error = await errorOf(res);
+      expect(error.code).toBe("fetch_failed");
+      expect(error.message).toContain("timed out");
+      expect(error.message).toContain(TEMPORARY);
     });
 
     it.each([404, 410, 499])("%i は、時間をおいて試せるとは返さない", async (status) => {
