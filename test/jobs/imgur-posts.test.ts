@@ -1,5 +1,5 @@
 import { eq } from "drizzle-orm";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { MAX_CONTENT_BYTES } from "../../src/db/content";
 import { getPageContent } from "../../src/db/page-contents";
 import { articles } from "../../src/db/schema";
@@ -175,6 +175,13 @@ async function setUp(options: {
  * またいで時計が戻らないようにする
  */
 let clock = Date.now();
+
+// テストが時間の上限で落ちて extractWithClock の finally が走らなくても、偽の時計と差し替えを残さない。
+// 残すと、取り残されたループが次のテストの偽の時計まで進める
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
 
 /** 抜く仕事を、時計を進めながら動かす（同じホストへの 1 秒の間隔と、取得の期限を待たない） */
 async function extractWithClock(platform: Platform, articleId: string) {
