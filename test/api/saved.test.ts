@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { SAVED_PAGE_LIMITS } from "../../src/db/saved";
 import { runCleanUp } from "../../src/jobs/clean-up";
+import { jsonBase64UrlCursor } from "../cursor-formats";
 import { testDb } from "../db";
 import { createTestPlatform, createUser, fakeFetch, requestApp } from "../helpers";
 
@@ -116,5 +117,47 @@ describe("あとで読むページ", () => {
     const kept = (await success?.json()) as { page: Page };
     const name = new URL(kept.page.url).pathname.slice(1);
     expect(await (await save(name)).json()).toEqual(kept);
+  });
+});
+
+describe("保存したページのカーソルの形（#765）", () => {
+  it("まとめる前と同じ形のカーソルを返し、それで続きを返す", async () => {
+    const { platform } = createTestPlatform();
+    // 同じファイルのほかのテストが保存したページと混ざらないように、別の利用者で確かめる
+    const { token } = await createUser();
+    const save = async (url: string) =>
+      (
+        (await (
+          await requestApp(platform, "/api/v1/saved", { method: "PUT", json: { url }, token })
+        ).json()) as { page: Page }
+      ).page;
+    const older = await save("https://example.com/older");
+    const newer = await save("https://example.com/newer");
+    const [first, second] = [newer, older].sort(
+      (a, b) => Date.parse(b.savedAt) - Date.parse(a.savedAt) || (a.id < b.id ? 1 : -1),
+    ) as [Page, Page];
+
+    const page = (await (
+      await requestApp(platform, "/api/v1/saved?limit=1", { token })
+    ).json()) as { items: Page[]; nextCursor: string };
+    expect(page.items.map((p) => p.id)).toEqual([first.id]);
+    const cursor = jsonBase64UrlCursor({ at: Date.parse(first.savedAt), id: first.id });
+    expect(page.nextCursor).toBe(cursor);
+    const next = (await (
+      await requestApp(platform, `/api/v1/saved?limit=1&cursor=${cursor}`, { token })
+    ).json()) as { items: Page[]; nextCursor: string | null };
+    expect(next).toEqual({ items: [second], nextCursor: null });
+  });
+
+  it.each([
+    ["空の文字列", ""],
+    ["base64 でない", "!!!"],
+    ["JSON でない", btoa("not json")],
+    ["鍵が欠ける", jsonBase64UrlCursor({ at: 0 })],
+  ])("カーソルが%sなら 400", async (_label, cursor) => {
+    const { platform } = createTestPlatform();
+    const res = await requestApp(platform, `/api/v1/saved?cursor=${encodeURIComponent(cursor)}`);
+    expect(res.status).toBe(400);
+    expect(await res.json()).toMatchObject({ error: { code: "invalid_request" } });
   });
 });

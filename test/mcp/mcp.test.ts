@@ -14,6 +14,7 @@ import { runFetchFeed } from "../../src/jobs/fetch-feed";
 import type { Platform } from "../../src/platform";
 import { createPageFeedReader, loadNativeModule } from "../../src/platform/node/native";
 import { defaultConfigValues } from "../../src/platform/resolve-config-values";
+import { jsonBase64UrlCursor } from "../cursor-formats";
 import { NATIVE_MODULE, testDb } from "../db";
 import {
   addToInbox,
@@ -2610,4 +2611,51 @@ describe("タグの候補と却下（docs/decisions/mcp.md の 12）", () => {
     }
     expect((await t.call("list_tag_rejections")).structuredContent).toEqual({ rejections: [] });
   });
+});
+
+describe("ページ送りのカーソルの形（#765）", () => {
+  type Page = Structured<{
+    articles: { id: string; publishedAt: string }[];
+    nextCursor: string | null;
+  }> & { content?: { type: string; text: string }[] };
+
+  it("get_unread と list_articles は、まとめる前と同じ形のカーソルを返し、それで続きを返す", async () => {
+    const { platform, token, a1, a2 } = await setup();
+    const { client } = await connect(platform, token);
+    const call = async (name: string, args: Record<string, unknown>) =>
+      (await client.callTool({ name, arguments: args })) as Page;
+
+    const unread = await call("get_unread", { limit: 1 });
+    const first = unread.structuredContent?.articles[0];
+    expect(first?.id).toBe(a1);
+    const at = Date.parse(first?.publishedAt ?? "");
+    const unreadCursor = jsonBase64UrlCursor({ publishedAt: at, id: a1 });
+    expect(unread.structuredContent?.nextCursor).toBe(unreadCursor);
+    const unreadNext = await call("get_unread", { limit: 1, cursor: unreadCursor });
+    expect(unreadNext.structuredContent?.articles.map((a) => a.id)).toEqual([a2]);
+
+    const listed = await call("list_articles", { limit: 1 });
+    const listCursor = jsonBase64UrlCursor({ dateBy: "publishedAt", at, id: a1 });
+    expect(listed.structuredContent?.nextCursor).toBe(listCursor);
+    const listedNext = await call("list_articles", { limit: 1, cursor: listCursor });
+    expect(listedNext.structuredContent?.articles.map((a) => a.id)).toEqual([a2]);
+  });
+
+  it.each([
+    ["空の文字列", ""],
+    ["base64 でない", "!!!"],
+    ["JSON でない", btoa("not json")],
+    ["鍵が欠ける", jsonBase64UrlCursor({ id: "x" })],
+  ])(
+    "get_unread と list_articles は、カーソルが%sなら今の誤りの文を返す",
+    async (_label, cursor) => {
+      const { platform, token } = await setup();
+      const { client } = await connect(platform, token);
+      for (const name of ["get_unread", "list_articles"]) {
+        const res = (await client.callTool({ name, arguments: { cursor } })) as Page;
+        expect(res.isError).toBe(true);
+        expect(res.content).toEqual([{ type: "text", text: "cursor is invalid" }]);
+      }
+    },
+  );
 });

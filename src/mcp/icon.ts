@@ -1,3 +1,5 @@
+import { decodeBase64 } from "../lib/crypto";
+
 /** sendo-reader の apps/web/public/favicon.png と同じロゴ */
 const PNG_BASE64 = [
   "iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAAABGdBTUEAALGPC/xhBQAAACBjSFJNAAB6JgAAgIQAAPoAAACA",
@@ -35,4 +37,4 @@ const PNG_BASE64 = [
 export const MCP_ICON_PATH = "/mcp-icon.png";
 export const MCP_ICON_TYPE = "image/png";
 export const MCP_ICON_SIZE = "32x32";
-export const MCP_ICON_PNG = Uint8Array.from(atob(PNG_BASE64), (byte) => byte.charCodeAt(0));
+export const MCP_ICON_PNG = decodeBase64(PNG_BASE64);

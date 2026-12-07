@@ -12,17 +12,11 @@
 import { createRoute, OpenAPIHono, z } from "@hono/zod-openapi";
 import type { MiddlewareHandler } from "hono";
 import { BACKLOG_NAMES, BACKLOG_STATES, type SampledBacklog } from "../db/backlogs";
-import {
-  decodeHealthEventCursor,
-  encodeHealthEventCursor,
-  listHealthEvents,
-} from "../db/health-events";
+import { listHealthEvents } from "../db/health-events";
 import { HEALTH_STATES, JOB_RUN_RESULTS, type User } from "../db/schema";
 import { readStorageUsage } from "../db/storage";
 import {
   countJobQueue,
-  decodeJobRunCursor,
-  encodeJobRunCursor,
   type FeedActivity,
   type JobQueueTypeCounts,
   listJobRuns,
@@ -30,6 +24,7 @@ import {
   readLastSampleAt,
   summarizeJobRuns,
 } from "../db/system-status";
+import { timeIdCursor } from "../lib/cursor";
 import type { AuthConfig, Platform } from "../platform";
 import { FIXED_VALUES } from "../platform/config-values";
 import { collectReusedStatus, type ReusedStatus } from "../system-status/collect";
@@ -816,15 +811,15 @@ export function adminApi(platform: Platform) {
     })
     .openapi(jobRunsRoute, async (c) => {
       const query = c.req.valid("query");
-      const cursor = query.cursor === undefined ? undefined : decodeJobRunCursor(query.cursor);
-      if (cursor === null) return c.json(errorBody("invalid_cursor", "cursor is invalid"), 400);
+      const position = query.cursor === undefined ? undefined : timeIdCursor.decode(query.cursor);
+      if (position === null) return c.json(errorBody("invalid_cursor", "cursor is invalid"), 400);
       const { runs, next } = await listJobRuns(platform.db, {
         type: query.type,
         result: query.result,
         jobId: query.jobId,
         since: query.since === undefined ? undefined : new Date(query.since),
         until: query.until === undefined ? undefined : new Date(query.until),
-        cursor,
+        cursor: position && { finishedAt: position.at, id: position.id },
         limit: query.limit ?? JOB_RUN_PAGE_DEFAULT,
       });
       return c.json(
@@ -839,17 +834,18 @@ export function adminApi(platform: Platform) {
             startedAt: run.startedAt.toISOString(),
             finishedAt: run.finishedAt.toISOString(),
           })),
-          nextCursor: next === null ? null : encodeJobRunCursor(next),
+          nextCursor:
+            next === null ? null : timeIdCursor.encode({ at: next.finishedAt, id: next.id }),
         },
         200,
       );
     })
     .openapi(healthEventsRoute, async (c) => {
       const query = c.req.valid("query");
-      const cursor = query.cursor === undefined ? undefined : decodeHealthEventCursor(query.cursor);
-      if (cursor === null) return c.json(errorBody("invalid_cursor", "cursor is invalid"), 400);
+      const position = query.cursor === undefined ? undefined : timeIdCursor.decode(query.cursor);
+      if (position === null) return c.json(errorBody("invalid_cursor", "cursor is invalid"), 400);
       const { events, next } = await listHealthEvents(platform.db, {
-        cursor,
+        cursor: position && { startedAt: position.at, id: position.id },
         limit: query.limit ?? HEALTH_EVENT_PAGE_DEFAULT,
       });
       return c.json(
@@ -867,7 +863,8 @@ export function adminApi(platform: Platform) {
             unit: event.unit,
             description: describeHealth(event.metric, event.target, event.state),
           })),
-          nextCursor: next === null ? null : encodeHealthEventCursor(next),
+          nextCursor:
+            next === null ? null : timeIdCursor.encode({ at: next.startedAt, id: next.id }),
         },
         200,
       );

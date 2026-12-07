@@ -16,6 +16,7 @@ import {
   RETRY_DELAY_MS,
   type SqliteJobQueue,
 } from "../../src/platform/node/job-queue";
+import { timeIdCursor } from "../cursor-formats";
 import { testDb } from "../db";
 import { TEST_USER } from "../fixtures/user";
 import { createSessionHeaders, createTestPlatform, createUser, requestApp } from "../helpers";
@@ -253,6 +254,43 @@ describe("実行の記録の一覧（docs/decisions/system-status.md の 6）", 
     expect(new Set(seen).size).toBe(5);
     const all = (await get<{ runs: JobRunJson[] }>(platform, "/api/v1/admin/job-runs")).body.runs;
     expect(seen).toEqual(all.map((r) => r.id));
+  });
+
+  it("まとめる前と同じ「時刻.ID」のカーソルを返し、それで続きを返す。読めない位置は 400（#765）", async () => {
+    const { platform, queue, advance } = setup();
+    for (let i = 0; i < 2; i++) {
+      await run(queue, { type: "clean-up" }, async () => {});
+      advance(MINUTE);
+    }
+    const all = (await get<{ runs: JobRunJson[] }>(platform, "/api/v1/admin/job-runs")).body.runs;
+    const [newer, older] = all as [JobRunJson, JobRunJson];
+    const first = await get<{ runs: JobRunJson[]; nextCursor: string | null }>(
+      platform,
+      "/api/v1/admin/job-runs?limit=1",
+    );
+    const cursor = timeIdCursor(Date.parse(newer.finishedAt), newer.id);
+    expect(first.body).toEqual({ runs: [newer], nextCursor: cursor });
+    const second = await get<{ runs: JobRunJson[]; nextCursor: string | null }>(
+      platform,
+      `/api/v1/admin/job-runs?limit=1&cursor=${cursor}`,
+    );
+    expect(second.body).toEqual({ runs: [older], nextCursor: null });
+
+    for (const bad of [
+      "",
+      "x",
+      `${Date.parse(newer.finishedAt)}.`,
+      `1234567890123456.${newer.id}`,
+    ]) {
+      const res = await get<{ error: { code: string } }>(
+        platform,
+        `/api/v1/admin/job-runs?cursor=${encodeURIComponent(bad)}`,
+      );
+      expect(res).toEqual({
+        status: 400,
+        body: { error: expect.objectContaining({ code: "invalid_cursor" }) },
+      });
+    }
   });
 
   it("件数の上限ちょうどは受け、超えるか、読めない位置は 400", async () => {

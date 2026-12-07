@@ -7,7 +7,7 @@ import {
   type SavedPage,
   savePage,
 } from "../db/saved";
-import { base64UrlDecode, base64UrlEncode } from "../lib/crypto";
+import { jsonCursor } from "../lib/cursor";
 import type { Platform } from "../platform";
 import type { AuthVariables } from "./auth";
 import { defaultHook } from "./hook";
@@ -89,18 +89,7 @@ const removeRoute = createRoute({
   responses: { 204: { description: "保存を解除した" } },
 });
 
-const CursorSchema = z.object({ at: z.int(), id: SavedPageIdSchema });
-
-function decodeCursor(cursor: string): z.infer<typeof CursorSchema> | null {
-  const bytes = base64UrlDecode(cursor);
-  if (!bytes) return null;
-  try {
-    const parsed = CursorSchema.safeParse(JSON.parse(new TextDecoder().decode(bytes)));
-    return parsed.success ? parsed.data : null;
-  } catch {
-    return null;
-  }
-}
+const savedCursor = jsonCursor(z.object({ at: z.int(), id: SavedPageIdSchema }), "base64url");
 
 export function savedApi(platform: Platform) {
   const { db } = platform;
@@ -120,7 +109,7 @@ export function savedApi(platform: Platform) {
     })
     .openapi(listRoute, async (c) => {
       const query = c.req.valid("query");
-      const cursor = query.cursor === undefined ? undefined : decodeCursor(query.cursor);
+      const cursor = query.cursor === undefined ? undefined : savedCursor.decode(query.cursor);
       if (cursor === null) return c.json(errorBody("invalid_request", "cursor is invalid"), 400);
       const { items, next } = await listSavedPages(db, {
         userId: c.get("user").id,
@@ -130,7 +119,7 @@ export function savedApi(platform: Platform) {
       return c.json(
         {
           items: items.map(toSavedPageResponse),
-          nextCursor: next ? base64UrlEncode(new TextEncoder().encode(JSON.stringify(next))) : null,
+          nextCursor: next ? savedCursor.encode(next) : null,
         },
         200,
       );

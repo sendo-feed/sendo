@@ -2,6 +2,7 @@ import { type AuthMetadataOptions, oauthMetadataResponse } from "@modelcontextpr
 import { type Context, Hono } from "hono";
 import { z } from "zod";
 import { registerClient } from "../db/oauth";
+import { decodeBase64 } from "../lib/crypto";
 import { readLimited, TooLargeError } from "../lib/read-limited";
 import type { OAuthServerConfig, Platform } from "../platform";
 import { mcpResource } from "./authorize";
@@ -93,7 +94,7 @@ function basicClientId(header: string | undefined): string | undefined {
   const encoded = /^Basic\s+(\S+)\s*$/i.exec(header ?? "")?.[1];
   if (encoded === undefined) return undefined;
   try {
-    const decoded = atob(encoded);
+    const decoded = Array.from(decodeBase64(encoded), (byte) => String.fromCharCode(byte)).join("");
     const end = decoded.indexOf(":");
     return decodeURIComponent(end < 0 ? decoded : decoded.slice(0, end));
   } catch {

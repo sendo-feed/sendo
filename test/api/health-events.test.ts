@@ -15,6 +15,7 @@ import {
   type SamplerOptions,
   takeSystemSample,
 } from "../../src/system-status/sampler";
+import { timeIdCursor } from "../cursor-formats";
 import { testDb } from "../db";
 import { TEST_USER } from "../fixtures/user";
 import { createTestPlatform, requestApp, statementHook } from "../helpers";
@@ -715,6 +716,43 @@ describe("健全性の記録の API（docs/decisions/system-status.md の 10）"
 
     for (const query of ["limit=0", `limit=${HEALTH_EVENT_PAGE_MAX + 1}`, "cursor=nope"]) {
       expect((await requestApp(platform, `/api/v1/admin/health-events?${query}`)).status).toBe(400);
+    }
+  });
+
+  it("まとめる前と同じ「時刻.ID」のカーソルを返し、それで続きを返す。読めない位置は 400（#765）", async () => {
+    const { platform } = admin();
+    const ids = ["00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002"];
+    for (const [i, id] of ids.entries()) {
+      await testDb
+        .prepare(
+          `INSERT INTO health_events (id, metric, target, state, last_state, started_at, last_bad_at,
+            ended_at, worst_value, unit, critical_streak)
+          VALUES (?, 'backlog-delay', ?, 'warning', 'warning', ?, ?, ?, NULL, NULL, 0)`,
+        )
+        .bind(id, `t${i}`, i * SLOT_MS, i * SLOT_MS, i * SLOT_MS + SLOT_MS)
+        .run();
+    }
+    const first = (await (
+      await requestApp(platform, "/api/v1/admin/health-events?limit=1")
+    ).json()) as EventsJson;
+    expect(first.events.map((event) => event.id)).toEqual([ids[1]]);
+    expect(first.nextCursor).toBe(timeIdCursor(SLOT_MS, ids[1] as string));
+    const second = (await (
+      await requestApp(
+        platform,
+        `/api/v1/admin/health-events?limit=1&cursor=${timeIdCursor(SLOT_MS, ids[1] as string)}`,
+      )
+    ).json()) as EventsJson;
+    expect(second.events.map((event) => event.id)).toEqual([ids[0]]);
+    expect(second.nextCursor).toBeNull();
+
+    for (const cursor of ["", "nope", `${SLOT_MS}.`, `1234567890123456.${ids[0]}`]) {
+      const res = await requestApp(
+        platform,
+        `/api/v1/admin/health-events?cursor=${encodeURIComponent(cursor)}`,
+      );
+      expect(res.status).toBe(400);
+      expect(await res.json()).toMatchObject({ error: { code: "invalid_cursor" } });
     }
   });
 });

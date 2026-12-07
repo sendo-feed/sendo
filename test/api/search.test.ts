@@ -5,6 +5,7 @@ import { insertArticles } from "../../src/db/articles";
 import { setArticlesState } from "../../src/db/inbox";
 import { createAccessToken } from "../../src/db/tokens";
 import { indexArticleSearch } from "../../src/jobs/article-search";
+import { jsonBase64UrlCursor, readJsonBase64UrlCursor } from "../cursor-formats";
 import { testDb } from "../db";
 import { addToInbox, createTestPlatform, createUser, subscribeFeed } from "../helpers";
 
@@ -123,5 +124,81 @@ describe("MCP の記事検索", () => {
       articles: [],
       nextCursor: null,
     });
+  });
+
+  it("まとめる前と同じ形のカーソルを返し、それで続きを返す。読めないカーソルは今の誤りの文（#765）", async () => {
+    const { platform } = createTestPlatform();
+    const user = await createUser();
+    const feed = await subscribeFeed(platform, { userId: user.id });
+    const records = [0, 1].map((i) => ({
+      id: crypto.randomUUID(),
+      guid: crypto.randomUUID(),
+      feedId: feed.id,
+      title: `Sendo cursor ${i}`,
+      url: "https://example.com/article",
+      summary: null,
+      author: null,
+      publishedAt: new Date(Date.UTC(2026, 8, 1 + i)),
+      createdAt: new Date(Date.UTC(2026, 8, 1 + i)),
+    }));
+    await insertArticles(platform.db, records);
+    await addToInbox(
+      platform,
+      records.map((a) => ({
+        articleId: a.id,
+        userId: user.id,
+        feedId: feed.id,
+        publishedAt: a.publishedAt,
+        receivedAt: a.publishedAt,
+      })),
+    );
+    await indexArticleSearch(platform);
+    const { token } = await createAccessToken(platform.db, {
+      userId: user.id,
+      name: "search cursor test",
+      now: new Date(),
+      purpose: "mcp",
+      scopes: ["read"],
+    });
+    const client = new Client({ name: "search cursor test", version: "0.0.0" });
+    await client.connect(
+      new StreamableHTTPClientTransport(new URL("https://sendo.example.com/mcp"), {
+        fetch: async (input, init) =>
+          createApp(platform).request(input instanceof Request ? input : String(input), init),
+        requestInit: { headers: { authorization: `Bearer ${token}` } },
+      }),
+    );
+    const search = async (args: Record<string, unknown>) =>
+      (await client.callTool({ name: "search_articles", arguments: args })) as {
+        structuredContent?: { articles: { id: string }[]; nextCursor: string | null };
+        content?: unknown;
+        isError?: boolean;
+      };
+    const [older, newer] = records as [(typeof records)[0], (typeof records)[0]];
+
+    const first = await search({ keyword: "Sendo", limit: 1 });
+    expect(first.structuredContent?.articles.map((a) => a.id)).toEqual([newer.id]);
+    const cursor = first.structuredContent?.nextCursor ?? "";
+    // まとめる前の読み方で読め、鍵の並びも中身も変わらない（絞り込みは、条件のハッシュ）
+    const decoded = readJsonBase64UrlCursor(cursor);
+    expect(decoded).toEqual({
+      at: newer.publishedAt.getTime(),
+      id: newer.id,
+      filter: expect.stringMatching(/^[0-9a-f]{64}$/),
+    });
+    expect(Object.keys(decoded as object)).toEqual(["at", "id", "filter"]);
+    expect(jsonBase64UrlCursor(decoded)).toBe(cursor);
+    const second = await search({
+      keyword: "Sendo",
+      limit: 1,
+      cursor: jsonBase64UrlCursor(decoded),
+    });
+    expect(second.structuredContent?.articles.map((a) => a.id)).toEqual([older.id]);
+
+    for (const bad of ["", "!!!", btoa("not json"), jsonBase64UrlCursor({ at: 0, id: "x" })]) {
+      const res = await search({ keyword: "Sendo", cursor: bad });
+      expect(res.isError).toBe(true);
+      expect(res.content).toEqual([{ type: "text", text: "cursor is invalid" }]);
+    }
   });
 });

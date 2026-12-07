@@ -63,6 +63,24 @@
       }
     },
     {
+      "includes": ["src/**", "!src/lib/crypto.ts", "!src/lib/cursor.ts"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedGlobals": {
+              "level": "error",
+              "options": {
+                "deniedGlobals": {
+                  "btoa": "base64 は src/lib/crypto.ts の関数を使う。ページ送りのカーソルは src/lib/cursor.ts で作る",
+                  "atob": "base64 は src/lib/crypto.ts の関数を使う。ページ送りのカーソルは src/lib/cursor.ts で作る"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
       "includes": ["src/**", "!src/jobs/after-ingest.ts"],
       "linter": {
         "rules": {

@@ -18,6 +18,7 @@ import { imageSigner } from "../db/secrets";
 import { listSubscriptions } from "../db/subscriptions";
 import { loadPageContent } from "../fetcher/page-content";
 import { pageContentHooks } from "../jobs/after-extract";
+import { jsonCursor } from "../lib/cursor";
 import {
   guardResponseBody,
   LONG_RESPONSE_RETRY_AFTER_SECONDS,
@@ -590,20 +591,14 @@ export function articlesApi(platform: Platform) {
 }
 
 // 公開日時は 1970 年より前（負の値）もありうるので、符号は問わない
-const CursorSchema = z.object({ p: z.int(), i: z.string().min(1) });
+const articleCursor = jsonCursor(z.object({ p: z.int(), i: z.string().min(1) }), "base64-latin1");
 
 /** ページ送りの位置を、URL にそのまま載せられる文字列にする（中身に意味を持たせない） */
 function encodeCursor(cursor: ArticleCursor): string {
-  const json = JSON.stringify({ p: cursor.at, i: cursor.id });
-  return btoa(json).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
+  return articleCursor.encode({ p: cursor.at, i: cursor.id });
 }
 
 function decodeCursor(value: string): ArticleCursor | null {
-  try {
-    const base64 = value.replaceAll("-", "+").replaceAll("_", "/");
-    const parsed = CursorSchema.safeParse(JSON.parse(atob(base64)));
-    return parsed.success ? { at: parsed.data.p, id: parsed.data.i } : null;
-  } catch {
-    return null;
-  }
+  const parsed = articleCursor.decode(value);
+  return parsed === null ? null : { at: parsed.p, id: parsed.i };
 }
