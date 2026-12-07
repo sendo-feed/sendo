@@ -37,8 +37,12 @@ import {
   statementHook,
   subscribeFeed,
   TEST_USER,
+  useHostGateInterval,
   withStorageLimitBytes,
 } from "../helpers";
+
+// 同じホストへの取得の間隔は確かめないので、1 秒を待たない（間隔は test/jobs/page-content.test.ts などで確かめる）
+useHostGateInterval(0);
 
 /**
  * 実在の英語のフィード（martinfowler.com）の項目の形と、日本語の項目、短くて判定できない項目。

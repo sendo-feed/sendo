@@ -6,13 +6,22 @@ import { hostGate } from "../../src/fetcher/polite-fetch";
 import { FIXED_VALUES } from "../../src/platform/config-values";
 import { createPageFeedReader, loadNativeModule } from "../../src/platform/node/native";
 import { NATIVE_MODULE, testDb } from "../db";
-import { createTestPlatform, createUser, fakeFetch, requestApp } from "../helpers";
+import {
+  createTestPlatform,
+  createUser,
+  fakeFetch,
+  requestApp,
+  useHostGateInterval,
+} from "../helpers";
 import { timeoutAfterWaiting } from "../timeouts";
 
 /*
  * 購読する前のプレビュー（docs/decisions/page-feed-discovery.md の 2〜4、7、11、12）。
  * カードの見つけ方の細かい規則は、crates/page-feed のテストで確かめる。
  */
+
+// 同じホストへの取得の間隔は確かめないので、1 秒を待たない（間隔は test/jobs/page-content.test.ts などで確かめる）
+useHostGateInterval(0);
 
 const pageFeed = createPageFeedReader(loadNativeModule(NATIVE_MODULE));
 
@@ -578,12 +587,12 @@ describe("GET /api/v1/feeds/preview", () => {
 
 /*
  * サイトマップの区切りの候補（docs/decisions/page-feed-sitemaps.md の 2、4、13）。サイトマップの読み方の細かい
- * 規則（`<loc>` の数え方、実体、lastmod）は、crates/page-feed のテストで確かめる。同じホストへの取得は 1 秒ずつ
- * 空けるので、ファイルを何個か読むテストは、待つ長さの分、時間の上限を延ばす。待つ長さは、長いもので、1 つの
- * ファイルの上限（FETCH_KINDS.sitemap.timeoutMs、10 秒）と間の 1 秒
+ * 規則（`<loc>` の数え方、実体、lastmod）は、crates/page-feed のテストで確かめる。このファイルでは同じホストへの
+ * 取得の間隔を待たない（useHostGateInterval）。実の時間を待つテストは、待つ長さの分、時間の上限を延ばす。待つ長さは、
+ * 長いもので、1 つのファイルの上限（FETCH_KINDS.sitemap.timeoutMs、10 秒）
  */
 
-const SLOW = timeoutAfterWaiting(FETCH_KINDS.sitemap.timeoutMs + 1_000);
+const SLOW = timeoutAfterWaiting(FETCH_KINDS.sitemap.timeoutMs);
 
 const xmlResponse = (body: string | Uint8Array, type = "application/xml") =>
   new Response(body, { headers: { "content-type": type } });
