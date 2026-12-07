@@ -89,13 +89,11 @@ jobs:
         if: steps.changes.outputs.docs_only != 'true'
         run: node scripts/check-migrations.mjs --base HEAD^1
 
-      # REST API と MCP が db の書き込みの関数を直に読み込んでいないか、残りの一覧（
-      # scripts/db-write-imports.json）に足していないか。比べる相手は HEAD^1（マイグレーションの検査と
-      # 同じ）。検査の道具が依存を読み込んだらこの PR で落ちるよう、依存を入れる前に Node だけで動かす
-      # （docs/decisions/container.md の 12）
+      # REST API と MCP が db の書き込みの関数を直に読み込んでいないか。検査の道具が依存を読み込んだら
+      # この PR で落ちるよう、依存を入れる前に Node だけで動かす（docs/decisions/container.md の 12）
       - name: Check db writes from api and mcp
         if: steps.changes.outputs.docs_only != 'true'
-        run: node scripts/check-db-writes.mjs --base HEAD^1
+        run: node scripts/check-db-writes.mjs
 
       - name: Check Reader environment in Compose
         if: steps.changes.outputs.docs_only != 'true'

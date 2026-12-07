@@ -1,15 +1,10 @@
 import { createRoute, OpenAPIHono, z } from "@hono/zod-openapi";
 import { getInboxArticle } from "../db/inbox";
 import { imageSigner } from "../db/secrets";
-import {
-  cancelTranslating,
-  getTranslation,
-  startRetranslating,
-  startTranslating,
-} from "../db/translations";
-import { notifyTranslationChanged } from "../jobs/translations";
+import { getTranslation } from "../db/translations";
 import { sanitizeHtmlWithImages } from "../lib/sanitize-html";
 import type { Platform } from "../platform";
+import { requestTranslation } from "../translation/requests";
 import type { AuthVariables } from "./auth";
 import { defaultHook } from "./hook";
 import {
@@ -181,39 +176,20 @@ export function translationsApi(platform: Platform) {
         );
       const exists = () =>
         c.json(errorBody("translation_exists", "the article is already translated"), 409);
-      let startedAt: Date | undefined;
-      let previous: "queued" | "untranslated" | "translated";
-      // 確かめた状態を、始める文の中でもう一度確かめる（2 つの求めが重なっても、始めるのは 1 つ。
+      // 今の状態で始められるかをここで確かめ、始める文の中でもう一度確かめる（requestTranslation。
       // 確かめてから始めるまでの間に、ほかの求めやバッチが状態を変えたら断る）
+      let previous: "queued" | "untranslated" | "translated";
       if (retranslation) {
         if (row.status !== "translated" || row.retranslated) return notAllowed();
         previous = row.status;
-        startedAt = await startRetranslating(db, id);
-        if (startedAt === undefined) return notAllowed();
       } else {
         if (row.status === "translated" || row.status === "translating") return exists();
         previous = row.status;
-        startedAt = await startTranslating(db, id);
-        if (startedAt === undefined) return exists();
       }
-      try {
-        await platform.jobs.enqueue([
-          {
-            type: "translate-article",
-            articleId: id,
-            startedAt: startedAt.getTime(),
-            ...(retranslation && { retranslation: true }),
-          },
-        ]);
-      } catch (error) {
-        // 積めなかったら、始める前の状態に戻す（1 時間 translating に残さない）
-        await cancelTranslating(db, id, startedAt, previous);
-        await notifyTranslationChanged(platform, [id]);
-        throw error;
+      if (!(await requestTranslation(platform, { articleId: id, retranslation, previous }))) {
+        return retranslation ? notAllowed() : exists();
       }
-      // 訳文は記事ごとの共有のデータなので、求めた人だけでなく、記事を受信箱に持つ人すべてに
-      // 知らせる（求めた人には、入口のミドルウェアも知らせる）
-      await notifyTranslationChanged(platform, [id]);
+      // 求めた人には、入口のミドルウェアも知らせる
       return c.json({ status: "translating" as const }, 202);
     });
 }
