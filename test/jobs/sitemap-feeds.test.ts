@@ -3388,6 +3388,7 @@ describe("購読の一覧で基準を返す（docs/decisions/page-feed-sitemaps.
     const world = createWorld();
     const { feedId } = await baselineFeed(world, urls(world.origin, "/inside/", 3));
     const baselineAt = world.now().getTime();
+    expect((await feedRow(feedId)).sitemap_baseline_at).toBe(baselineAt);
 
     const second = await createUser();
     expect(await subscribed(world, second.token)).toBe(feedId);
