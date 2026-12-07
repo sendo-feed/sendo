@@ -11,12 +11,11 @@ import {
   MAX_MARK_READ_IDS,
   type MarkReadBoundary,
   type MarkReadScope,
-  markArticlesRead,
-  setArticleState,
 } from "../db/inbox";
 import { imageSigner } from "../db/secrets";
 import { listSubscriptions } from "../db/subscriptions";
 import { loadPageContent } from "../fetcher/page-content";
+import { markArticlesRead, setArticleState } from "../inbox/article-state";
 import { pageContentHooks } from "../jobs/after-extract";
 import { jsonCursor } from "../lib/cursor";
 import {
@@ -465,12 +464,11 @@ export function articlesApi(platform: Platform) {
     .openapi(updateRoute, async (c) => {
       const { id } = c.req.valid("param");
       const body = c.req.valid("json");
-      const article = await setArticleState(db, {
+      const article = await setArticleState(platform, {
         userId: c.get("user").id,
         articleId: id,
         read: body.read,
         starred: body.starred,
-        now: platform.now(),
       });
       if (!article) return c.json(errorBody("not_found", "article does not exist"), 404);
       return c.json({ article: await toArticleResponse(article, imageSigner(db)) }, 200);
@@ -497,10 +495,9 @@ export function articlesApi(platform: Platform) {
         if (!boundary || !("synced" in boundary)) {
           return c.json(errorBody("invalid_request", "subscriptionIds requires a cursor"), 400);
         }
-        const updated = await markArticlesRead(db, {
+        const updated = await markArticlesRead(platform, {
           userId: c.get("user").id,
           scope: { subscriptionIds: body.subscriptionIds, ...boundary },
-          now: platform.now(),
         });
         return c.json({ updated }, 200);
       }
@@ -518,11 +515,7 @@ export function articlesApi(platform: Platform) {
       if (scope === undefined) {
         return c.json(errorBody("invalid_request", "until or cursor: required"), 400);
       }
-      const updated = await markArticlesRead(db, {
-        userId: c.get("user").id,
-        scope,
-        now: platform.now(),
-      });
+      const updated = await markArticlesRead(platform, { userId: c.get("user").id, scope });
       return c.json({ updated }, 200);
     })
     .openapi(unreadCountsRoute, async (c) => {

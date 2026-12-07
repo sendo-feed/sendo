@@ -1,13 +1,8 @@
 import { z } from "zod";
-import {
-  type ArticleCursor,
-  getInboxArticle,
-  type InboxArticle,
-  listInbox,
-  setArticlesState,
-} from "../db/inbox";
+import { type ArticleCursor, getInboxArticle, type InboxArticle, listInbox } from "../db/inbox";
 import { listSubscriptions } from "../db/subscriptions";
 import { htmlToText } from "../fetcher/parse-feed";
+import { setArticlesState } from "../inbox/article-state";
 import { sha256Hex } from "../lib/crypto";
 import { jsonCursor } from "../lib/cursor";
 import { FIXED_VALUES } from "../platform/config-values";
@@ -370,12 +365,10 @@ export function registerGetArticle(ctx: ToolContext) {
 }
 
 /** mark_read、star */
-export function registerArticleStateTools({ server, platform, db, userId, changed }: ToolContext) {
+export function registerArticleStateTools({ server, platform, userId, changed }: ToolContext) {
   /** 既読・スターを変え、受信箱の記事を指していれば知らせる（受信箱にない記事だけなら、何も変えない） */
-  const setState = async (
-    input: Omit<Parameters<typeof setArticlesState>[1], "userId" | "now">,
-  ) => {
-    const updated = await setArticlesState(db, { ...input, userId, now: platform.now() });
+  const setState = async (input: Omit<Parameters<typeof setArticlesState>[1], "userId">) => {
+    const updated = await setArticlesState(platform, { ...input, userId });
     if (updated > 0) await changed();
     return updated;
   };
@@ -400,7 +393,7 @@ export function registerArticleStateTools({ server, platform, db, userId, change
       scopeChallenge: writeScope,
     },
     async ({ ids, read }) =>
-      result({ updated: await setState({ target: { articleIds: ids }, read: read ?? true }) }),
+      result({ updated: await setState({ articleIds: ids, read: read ?? true }) }),
   );
 
   server.registerTool(
@@ -418,7 +411,7 @@ export function registerArticleStateTools({ server, platform, db, userId, change
     },
     async ({ ids, starred }) =>
       result({
-        updated: await setState({ target: { articleIds: ids }, starred: starred ?? true }),
+        updated: await setState({ articleIds: ids, starred: starred ?? true }),
       }),
   );
 }

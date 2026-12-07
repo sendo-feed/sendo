@@ -1,7 +1,6 @@
 import { createRoute, OpenAPIHono, z } from "@hono/zod-openapi";
-import { clearArticleTag, setArticleTag } from "../db/article-tags";
-import { enqueueQueuedJudges, enqueueRejudgeAfterWrite } from "../jobs/tag-judging";
 import type { Platform } from "../platform";
+import { clearArticleTag, setArticleTag } from "../tags/article-tags";
 import type { AuthVariables } from "./auth";
 import { defaultHook } from "./hook";
 import { ArticleTagSchema, ErrorSchema, errorBody, toArticleTagResponse } from "./schemas";
@@ -72,11 +71,10 @@ const clearRoute = createRoute({
 });
 
 export function articleTagsApi(platform: Platform) {
-  const { db } = platform;
   return new OpenAPIHono<{ Variables: AuthVariables }>({ defaultHook })
     .openapi(setRoute, async (c) => {
       const { id, tagId } = c.req.valid("param");
-      const result = await setArticleTag(db, {
+      const result = await setArticleTag(platform, {
         userId: c.get("user").id,
         articleId: id,
         tagId,
@@ -85,19 +83,18 @@ export function articleTagsApi(platform: Platform) {
       if (result === "not_found") {
         return c.json(errorBody("not_found", "article or tag does not exist"), 404);
       }
-      // 手直しの見える状態が変わっていれば、トリガーがタグの版を上げている（docs/decisions/auto-tagging.md の 4）
-      await enqueueRejudgeAfterWrite(platform, c.get("user").id);
       return c.json({ articleTag: toArticleTagResponse(result) }, 200);
     })
     .openapi(clearRoute, async (c) => {
       const { id, tagId } = c.req.valid("param");
-      const result = await clearArticleTag(db, { userId: c.get("user").id, articleId: id, tagId });
+      const result = await clearArticleTag(platform, {
+        userId: c.get("user").id,
+        articleId: id,
+        tagId,
+      });
       if (result === "not_found") {
         return c.json(errorBody("not_found", "article or tag does not exist"), 404);
       }
-      await enqueueRejudgeAfterWrite(platform, c.get("user").id);
-      // 取り消した記事は、トリガーが判定待ちに積んでいる（docs/decisions/auto-tagging.md の 5）
-      await enqueueQueuedJudges(platform, { userId: c.get("user").id });
       return c.body(null, 204);
     });
 }

@@ -1287,6 +1287,63 @@ describe.each<Era>(["legacy", "2026-07-28"])("MCP サーバー（/mcp、%s の�
     expect(recording.notified).toEqual([user.id, user.id]);
   });
 
+  it("mark_read は、すでに既読の記事も数える（REST の mark-read は未読だった行だけを数える）", async () => {
+    const { platform, token, user, a1, a2 } = await setup(["read", "write"]);
+    const { client } = await connect(platform, token, era);
+    const markRead = async (ids: string[]) =>
+      (
+        (await client.callTool({ name: "mark_read", arguments: { ids } })) as Structured<{
+          updated: number;
+        }>
+      ).structuredContent;
+    const restMarkRead = async (ids: string[]) =>
+      (
+        await requestApp(platform, "/api/v1/articles/mark-read", {
+          method: "POST",
+          json: { ids },
+          token: user.token,
+        })
+      ).json();
+
+    expect(await markRead([a1])).toEqual({ updated: 1 });
+    expect(await markRead([a1, a2])).toEqual({ updated: 2 });
+    expect(await markRead([a1, a2])).toEqual({ updated: 2 });
+    await client.callTool({ name: "mark_read", arguments: { ids: [a2], read: false } });
+    expect(await restMarkRead([a1, a2])).toEqual({ updated: 1 });
+    expect(await restMarkRead([a1, a2])).toEqual({ updated: 0 });
+  });
+
+  it("mark_read の書き込みの直前に、REST で別の記事を既読にしても、変更番号が重ならず、どちらも既読になる", async () => {
+    const { platform, token, user, a1, a2 } = await setup(["read", "write"]);
+    const hook = statementHook(
+      /^update "user_articles" set/i,
+      async () => {
+        const response = await requestApp(platform, `/api/v1/articles/${a2}`, {
+          method: "PATCH",
+          json: { read: true },
+          token: user.token,
+        });
+        expect(response.status).toBe(200);
+      },
+      { armed: false },
+    );
+    const { client } = await connect({ ...platform, db: hook.db }, token, era);
+    hook.arm();
+    const read = (await client.callTool({
+      name: "mark_read",
+      arguments: { ids: [a1] },
+    })) as Structured<{ updated: number }>;
+    expect(hook.fired()).toBe(true);
+    expect(read.structuredContent).toEqual({ updated: 1 });
+    expect(await state(user.id, a1)).toEqual({ read: 1, starred: 0 });
+    expect(await state(user.id, a2)).toEqual({ read: 1, starred: 0 });
+    const { results } = await testDb
+      .prepare("SELECT seq FROM user_articles WHERE user_id = ?")
+      .bind(user.id)
+      .all<{ seq: number }>();
+    expect(new Set(results.map((row) => row.seq)).size).toBe(results.length);
+  });
+
   it("create_folder で作ったフォルダを、一覧から選んで購読と移動の先に使える。同じ名前なら作らずに返す", async () => {
     const { user, token, feed } = await setup(["read", "write"]);
     const rss =
