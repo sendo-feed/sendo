@@ -15,7 +15,6 @@
  *
  * 応答の要素のスキーマと作り方は src/api/sync-schemas.ts に置き、ここから読み込む
  */
-import type { z } from "@hono/zod-openapi";
 import { and, asc, eq, isNull, notExists, or, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/sqlite-core";
 import {

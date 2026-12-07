@@ -139,6 +139,15 @@ describe("宣言の項目の型（#767）", () => {
     expect(new Set(keys).size).toBe(keys.length);
   });
 
+  it("whenMissing で送り直す表は、いつも送る表の宣言の名前", () => {
+    // include の旗で送る表を挙げると、旗がなくても位置が入って読んでしまう。書き間違いは何も効かない
+    const always = syncTableSpecs.filter((spec) => spec.include === null).map((spec) => spec.name);
+    for (const spec of syncTableSpecs) {
+      const restart = "whenMissing" in spec ? spec.whenMissing.restart : [];
+      for (const name of restart) expect(always, spec.name).toContain(name);
+    }
+  });
+
   it("どの項目の名前と応答の鍵も、ほかと重ならない", () => {
     const names = syncTableSpecs.map((spec) => spec.name);
     const responses = syncTableSpecs.map((spec) => spec.response.key);
