@@ -1,24 +1,22 @@
 import { z } from "zod";
 import { toWorkspaceResponse, WorkspaceSchema } from "../api/schemas";
-import {
-  MAX_WORKSPACE_MOVE_IDS,
-  moveWorkspaceSubscriptions,
-  previewWorkspaceMove,
-} from "../db/workspace-move";
+import { MAX_WORKSPACE_MOVE_IDS, previewWorkspaceMove } from "../db/workspace-move";
+import { listWorkspaces, MAX_WORKSPACE_NAME_LENGTH } from "../db/workspaces";
 import {
   createWorkspace,
   deleteWorkspace,
-  listWorkspaces,
-  MAX_WORKSPACE_NAME_LENGTH,
+  moveWorkspaceSubscriptions,
   renameWorkspace,
-} from "../db/workspaces";
+} from "../workspaces/workspaces";
 import { CursorIdSchema, failure, result, type ToolContext, writeScope } from "./tool-kit";
 
 /*
  * ワークスペースと、ワークスペースの間の購読の一括移動の MCP のツール（docs/decisions/mcp.md の
  * 6、8〜12）。登録の関数は、tools.ts の createMcpServer が tools/list の並びの順に呼ぶ。
  *
- * 誤りは workspace_not_found などのコードで返す（REST API は 404 not_found など）。
+ * 書き込みは src/workspaces/workspaces.ts の手続きを通す。誤りは workspace_not_found などのコードで
+ * 返し（REST API は 404 not_found など）、同期は変わったときだけ知らせる（REST API は 2xx ならいつも）。
+ * この違いは、ここに残す。
  */
 
 const workspaceIdInput = z.string().min(1).max(64).describe("list_workspaces で調べた ID");
@@ -76,12 +74,7 @@ export function registerWorkspaceTools({ server, platform, db, userId, changed }
       scopeChallenge: writeScope,
     },
     async ({ name }) => {
-      const created = await createWorkspace(db, {
-        userId,
-        id: crypto.randomUUID(),
-        name,
-        now: platform.now(),
-      });
+      const created = await createWorkspace(platform, { userId, id: crypto.randomUUID(), name });
       if (created === "name_taken")
         return failure("workspace_exists: workspace name is already used");
       if (created === "id_taken") return failure("workspace_id_taken: workspace id is unavailable");
@@ -101,7 +94,7 @@ export function registerWorkspaceTools({ server, platform, db, userId, changed }
       scopeChallenge: writeScope,
     },
     async ({ workspaceId, name }) => {
-      const renamed = await renameWorkspace(db, { userId, id: workspaceId, name });
+      const renamed = await renameWorkspace(platform, { userId, id: workspaceId, name });
       if (renamed === "not_found") return failure("workspace_not_found: workspace does not exist");
       if (renamed === "name_taken") {
         return failure("workspace_exists: workspace name is already used");
@@ -123,7 +116,7 @@ export function registerWorkspaceTools({ server, platform, db, userId, changed }
       scopeChallenge: writeScope,
     },
     async ({ workspaceId }) => {
-      const deleted = await deleteWorkspace(db, { userId, id: workspaceId, now: platform.now() });
+      const deleted = await deleteWorkspace(platform, { userId, id: workspaceId });
       if (deleted === "not_found") return failure("workspace_not_found: workspace does not exist");
       if (deleted === "is_default")
         return failure("workspace_is_default: workspace is the default");
@@ -137,7 +130,7 @@ export function registerWorkspaceTools({ server, platform, db, userId, changed }
 }
 
 /** preview_workspace_move、move_workspace_subscriptions */
-export function registerWorkspaceMoveTools({ server, db, userId, changed }: ToolContext) {
+export function registerWorkspaceMoveTools({ server, platform, db, userId, changed }: ToolContext) {
   server.registerTool(
     "preview_workspace_move",
     {
@@ -184,7 +177,7 @@ export function registerWorkspaceMoveTools({ server, db, userId, changed }: Tool
       scopeChallenge: writeScope,
     },
     async (input) => {
-      const moved = await moveWorkspaceSubscriptions(db, { ...input, userId });
+      const moved = await moveWorkspaceSubscriptions(platform, { ...input, userId });
       if (typeof moved === "string") return failure(workspaceMoveErrors[moved]);
       if (moved > 0) await changed();
       return result({ moved });

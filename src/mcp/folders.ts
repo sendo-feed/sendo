@@ -1,21 +1,21 @@
 import { z } from "zod";
 import {
-  createFolder,
-  deleteFolder,
-  FolderNameTakenError,
+  FolderIdTakenError,
   getFolderByName,
   listFolders,
   MAX_FOLDER_NAME_LENGTH,
   normalizeFolderName,
-  renameFolder,
 } from "../db/folders";
+import { createFolder, deleteFolder, renameFolder } from "../folders/folders";
 import { failure, result, type ToolContext, writeScope } from "./tool-kit";
 
 /*
  * フォルダの MCP のツール（docs/decisions/mcp.md の 6、8〜12）。登録の関数は、tools.ts の
  * createMcpServer が tools/list の並びの順に呼ぶ。
  *
- * create_folder は、同じ名前のフォルダがあれば作らずにそれを返す（REST API は 409）。
+ * 書き込みは src/folders/folders.ts の手続きを通す。create_folder は、同じ名前のフォルダがあれば
+ * 作らずにそれを返す（REST API は 409）。この違いと、誤りの文、同期の知らせ（変わったときだけ）は、
+ * ここに残す。
  */
 
 /**
@@ -67,17 +67,17 @@ export function registerFolderTools({ server, platform, db, userId, changed }: T
       const name = normalizeFolderName(input.name);
       if (name === null) return failure("folder name is empty");
       for (let attempt = 0; attempt < CREATE_FOLDER_ATTEMPTS; attempt++) {
-        try {
-          const { folder } = await createFolder(db, {
-            userId,
-            id: crypto.randomUUID(),
-            name,
-            now: platform.now(),
-          });
+        const id = crypto.randomUUID();
+        const created = await createFolder(platform, { userId, id, name });
+        if (created === "empty_name") return failure("folder name is empty");
+        // ID はここで作るので、ぶつかるのは作った UUID が偶然重なったときだけ。今までどおり投げる
+        if (created === "id_taken") throw new FolderIdTakenError(id);
+        if (created !== "name_taken") {
           await changed();
-          return result({ folder: { id: folder.id, name: folder.name }, created: true });
-        } catch (e) {
-          if (!(e instanceof FolderNameTakenError)) throw e;
+          return result({
+            folder: { id: created.folder.id, name: created.folder.name },
+            created: true,
+          });
         }
         // 同じ名前のフォルダがある。読み直す前に消されたり名前を変えられたりしていたら、作り直す
         const existing = await getFolderByName(db, { userId, name });
@@ -103,18 +103,13 @@ export function registerFolderTools({ server, platform, db, userId, changed }: T
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
       scopeChallenge: writeScope,
     },
-    async ({ folderId, name: input }) => {
-      const name = normalizeFolderName(input);
-      if (name === null) return failure("folder name is empty");
-      try {
-        const folder = await renameFolder(db, { userId, id: folderId, name });
-        if (!folder) return failure("folder not found");
-        await changed();
-        return result({ folder: { id: folder.id, name: folder.name } });
-      } catch (e) {
-        if (e instanceof FolderNameTakenError) return failure("a folder with this name exists");
-        throw e;
-      }
+    async ({ folderId, name }) => {
+      const renamed = await renameFolder(platform, { userId, id: folderId, name });
+      if (renamed === "empty_name") return failure("folder name is empty");
+      if (renamed === "not_found") return failure("folder not found");
+      if (renamed === "name_taken") return failure("a folder with this name exists");
+      await changed();
+      return result({ folder: { id: renamed.folder.id, name: renamed.folder.name } });
     },
   );
 
@@ -130,7 +125,7 @@ export function registerFolderTools({ server, platform, db, userId, changed }: T
       scopeChallenge: writeScope,
     },
     async ({ folderId }) => {
-      const deleted = await deleteFolder(db, { userId, id: folderId, now: platform.now() });
+      const deleted = await deleteFolder(platform, { userId, id: folderId });
       if (deleted) await changed();
       return result({ deleted });
     },
