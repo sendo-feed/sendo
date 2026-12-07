@@ -1,4 +1,8 @@
 {
   "extends": "../tsconfig.json",
+  "compilerOptions": {
+    // vitest.config.ts は、Vite が Node でそのまま読めるように、拡張子を付けて読み込む
+    "allowImportingTsExtensions": true
+  },
   "include": ["./**/*.ts", "../src", "../vitest.config.ts"]
 }

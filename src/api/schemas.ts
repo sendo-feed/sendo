@@ -333,7 +333,7 @@ function toSitemapBaselineResponse(
     return { baselineAt: null, urlCount: null, prefixes: feed.sitemapPrefixes };
   const subscribedAt = subscription.createdAt;
   return {
-    baselineAt: (baselineAt > subscribedAt ? baselineAt : subscribedAt).toISOString(),
+    baselineAt: new Date(Math.max(baselineAt.getTime(), subscribedAt.getTime())).toISOString(),
     urlCount: feed.sitemapUrlCount,
     prefixes: feed.sitemapPrefixes,
   };

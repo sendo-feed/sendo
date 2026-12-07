@@ -604,9 +604,9 @@ describe("積み残しの遅れの状態（docs/decisions/system-status.md の 2
       )
       .bind(queued.id, Date.now() - 121 * MINUTE)
       .run();
-    expect((await backlogs())["translation"]?.state).toBe("on_schedule");
+    expect((await backlogs()).translation?.state).toBe("on_schedule");
     const translator = {} as NonNullable<Platform["translator"]>;
-    expect((await backlogs({ translator }))["translation"]?.state).toBe("delayed");
+    expect((await backlogs({ translator })).translation?.state).toBe("delayed");
   });
 
   it("15 秒の使い回しの間は、集め始めた時刻で決めた状態を返す", async () => {
