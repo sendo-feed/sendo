@@ -1,13 +1,7 @@
 import { z } from "zod";
-import {
-  listTagRejections,
-  MAX_TAG_REJECTIONS,
-  parseRejectKey,
-  parseRestoreKey,
-  rejectTagCandidate,
-  restoreTagCandidate,
-} from "../db/tag-candidates";
+import { listTagRejections, MAX_TAG_REJECTIONS } from "../db/tag-candidates";
 import { listTagCandidates } from "../tags/candidates";
+import { rejectTagCandidate, restoreTagCandidate } from "../tags/rejections";
 import { failure, result, type ToolContext, writeScope } from "./tool-kit";
 
 /*
@@ -79,13 +73,12 @@ export function registerTagTools({ server, platform, db, userId }: ToolContext) 
       scopeChallenge: writeScope,
     },
     async (input) => {
-      const key = parseRejectKey(input.key);
-      if (key === null) {
+      const rejected = await rejectTagCandidate(platform, { userId, key: input.key });
+      if (rejected === "invalid_key") {
         return failure(
           "invalid_key: key must be 2 to 40 characters after normalization and must not contain control characters",
         );
       }
-      const rejected = await rejectTagCandidate(db, { userId, key });
       if (rejected === "tag_rejection_limit_reached") {
         return failure(
           `tag_rejection_limit_reached: up to ${MAX_TAG_REJECTIONS} rejections; restore some with restore_tag_candidate`,
@@ -107,13 +100,13 @@ export function registerTagTools({ server, platform, db, userId }: ToolContext) 
       scopeChallenge: writeScope,
     },
     async (input) => {
-      const key = parseRestoreKey(input.key);
-      if (key === null) {
+      const restored = await restoreTagCandidate(platform, { userId, key: input.key });
+      if (restored === "invalid_key") {
         return failure(
           "invalid_key: key must be at most 200 characters and must not contain control characters",
         );
       }
-      return result(await restoreTagCandidate(db, { userId, key }));
+      return result(restored);
     },
   );
 }

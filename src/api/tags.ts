@@ -1,26 +1,11 @@
 import { createRoute, OpenAPIHono, z } from "@hono/zod-openapi";
-import {
-  listTagRejections,
-  MAX_TAG_REJECTIONS,
-  parseRejectKey,
-  parseRestoreKey,
-  rejectTagCandidate,
-  restoreTagCandidate,
-} from "../db/tag-candidates";
+import { listTagRejections, MAX_TAG_REJECTIONS } from "../db/tag-candidates";
 import { countRejudgeRemaining } from "../db/tag-judging";
-import {
-  createTag,
-  listTags,
-  MAX_TAG_DESCRIPTION_LENGTH,
-  MAX_TAG_NAME_LENGTH,
-  MAX_TAGS,
-  parseTagInput,
-  removeTag,
-  updateTag,
-} from "../db/tags";
-import { enqueueRejudgeAfterWrite } from "../jobs/tag-judging";
+import { listTags, MAX_TAG_DESCRIPTION_LENGTH, MAX_TAG_NAME_LENGTH, MAX_TAGS } from "../db/tags";
 import type { Platform } from "../platform";
 import { listTagCandidates } from "../tags/candidates";
+import { rejectTagCandidate, restoreTagCandidate } from "../tags/rejections";
+import { createTag, removeTag, updateTag } from "../tags/tags";
 import type { AuthVariables } from "./auth";
 import { defaultHook } from "./hook";
 import { ErrorSchema, errorBody, TagSchema, toTagResponse } from "./schemas";
@@ -271,57 +256,55 @@ export function tagsApi(platform: Platform) {
       );
     })
     .openapi(rejectRoute, async (c) => {
-      const key = parseRejectKey(c.req.valid("json").key);
-      if (key === null) return c.json(errorBody("invalid_key", "key is invalid"), 400);
-      const result = await rejectTagCandidate(db, { userId: c.get("user").id, key });
+      const result = await rejectTagCandidate(platform, {
+        userId: c.get("user").id,
+        key: c.req.valid("json").key,
+      });
+      if (result === "invalid_key") return c.json(errorBody("invalid_key", "key is invalid"), 400);
       if (result === "tag_rejection_limit_reached") {
         return c.json(errorBody("tag_rejection_limit_reached", "rejection limit reached"), 409);
       }
       return c.json(result, 200);
     })
     .openapi(restoreRoute, async (c) => {
-      const key = parseRestoreKey(c.req.valid("json").key);
-      if (key === null) return c.json(errorBody("invalid_key", "key is invalid"), 400);
-      return c.json(await restoreTagCandidate(db, { userId: c.get("user").id, key }), 200);
+      const result = await restoreTagCandidate(platform, {
+        userId: c.get("user").id,
+        key: c.req.valid("json").key,
+      });
+      if (result === "invalid_key") return c.json(errorBody("invalid_key", "key is invalid"), 400);
+      return c.json(result, 200);
     })
     .openapi(createTagRoute, async (c) => {
       const { id = crypto.randomUUID(), ...body } = c.req.valid("json");
-      const input = parseTagInput(body);
-      if (typeof input === "string") return c.json(errorBody("invalid_request", input), 400);
-      const result = await createTag(db, { userId: c.get("user").id, id, ...input });
+      const result = await createTag(platform, { userId: c.get("user").id, id, ...body });
       if (result === "tag_limit_reached") {
         return c.json(errorBody("tag_limit_reached", "tag limit reached"), 409);
       }
       if (result === "tag_id_taken") {
         return c.json(errorBody("tag_id_taken", "tag id is unavailable"), 409);
       }
-      // 作ったら、トリガーがタグの版を上げている（docs/decisions/auto-tagging.md の 4）
-      if (result.created) await enqueueRejudgeAfterWrite(platform, c.get("user").id);
+      if ("invalid" in result) return c.json(errorBody("invalid_request", result.invalid), 400);
       return c.json({ tag: toTagResponse(result.tag) }, result.created ? 201 : 200);
     })
     .openapi(updateTagRoute, async (c) => {
-      const input = parseTagInput(c.req.valid("json"));
-      if (typeof input === "string") return c.json(errorBody("invalid_request", input), 400);
-      const result = await updateTag(db, {
+      const result = await updateTag(platform, {
         userId: c.get("user").id,
         id: c.req.valid("param").id,
-        ...input,
+        ...c.req.valid("json"),
       });
       if (result === "not_found") return c.json(errorBody("not_found", "tag does not exist"), 404);
       if (result === "tag_name_taken") {
         return c.json(errorBody("tag_name_taken", "another tag has the same name"), 409);
       }
-      await enqueueRejudgeAfterWrite(platform, c.get("user").id);
+      if ("invalid" in result) return c.json(errorBody("invalid_request", result.invalid), 400);
       return c.json({ tag: toTagResponse(result.tag) }, 200);
     })
     .openapi(removeTagRoute, async (c) => {
-      const removed = await removeTag(db, {
+      const removed = await removeTag(platform, {
         userId: c.get("user").id,
         id: c.req.valid("param").id,
-        now: platform.now(),
       });
       if (removed === "not_found") return c.json(errorBody("not_found", "tag does not exist"), 404);
-      if (removed === "removed") await enqueueRejudgeAfterWrite(platform, c.get("user").id);
       return c.body(null, 204);
     });
 }
