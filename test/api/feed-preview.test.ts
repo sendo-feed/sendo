@@ -1,18 +1,27 @@
 import { gzipSync } from "node:zlib";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { FETCH_KINDS } from "../../src/fetcher/fetch-kinds";
 import { GateTicket } from "../../src/fetcher/host-gate";
-import { hostGate } from "../../src/fetcher/polite-fetch";
+import { hostGate, SAME_HOST_INTERVAL_MS } from "../../src/fetcher/polite-fetch";
 import { FIXED_VALUES } from "../../src/platform/config-values";
 import { createPageFeedReader, loadNativeModule } from "../../src/platform/node/native";
 import { NATIVE_MODULE, testDb } from "../db";
-import { createTestPlatform, createUser, fakeFetch, requestApp } from "../helpers";
+import {
+  createTestPlatform,
+  createUser,
+  fakeFetch,
+  requestApp,
+  useHostGateInterval,
+} from "../helpers";
 import { timeoutAfterWaiting } from "../timeouts";
 
 /*
  * 購読する前のプレビュー（docs/decisions/page-feed-discovery.md の 2〜4、7、11、12）。
  * カードの見つけ方の細かい規則は、crates/page-feed のテストで確かめる。
  */
+
+// 同じホストへの取得の間隔は確かめないので、1 秒を待たない（間隔は test/jobs/page-content.test.ts などで確かめる）
+useHostGateInterval(0);
 
 const pageFeed = createPageFeedReader(loadNativeModule(NATIVE_MODULE));
 
@@ -578,12 +587,12 @@ describe("GET /api/v1/feeds/preview", () => {
 
 /*
  * サイトマップの区切りの候補（docs/decisions/page-feed-sitemaps.md の 2、4、13）。サイトマップの読み方の細かい
- * 規則（`<loc>` の数え方、実体、lastmod）は、crates/page-feed のテストで確かめる。同じホストへの取得は 1 秒ずつ
- * 空けるので、ファイルを何個か読むテストは、待つ長さの分、時間の上限を延ばす。待つ長さは、長いもので、1 つの
- * ファイルの上限（FETCH_KINDS.sitemap.timeoutMs、10 秒）と間の 1 秒
+ * 規則（`<loc>` の数え方、実体、lastmod）は、crates/page-feed のテストで確かめる。このファイルでは同じホストへの
+ * 取得の間隔を待たない（useHostGateInterval。間隔が締め切りに食い込むことを確かめるテストだけ 1 秒に戻す）。実の時間を待つテストは、待つ長さの分、時間の上限を延ばす。待つ長さは、
+ * 長いもので、1 つのファイルの上限（FETCH_KINDS.sitemap.timeoutMs、10 秒）
  */
 
-const SLOW = timeoutAfterWaiting(FETCH_KINDS.sitemap.timeoutMs + 1_000);
+const SLOW = timeoutAfterWaiting(FETCH_KINDS.sitemap.timeoutMs);
 
 const xmlResponse = (body: string | Uint8Array, type = "application/xml") =>
   new Response(body, { headers: { "content-type": type } });
@@ -1525,8 +1534,14 @@ describe("GET /api/v1/feeds/preview（サイトマップ）", () => {
   it(
     "ファイルを取っている途中で、30 秒の残りに届いたら、途中までの数と途中であることを返す",
     async () => {
+      // 2 つ目のファイルの順番を待つ間に、本番と同じ 1 秒の間隔を実際に待っても、締め切りの残り（2.5 秒）の中なので
+      // 待つのをやめずに取りにいく（取得の上限は差し替えた時計の残りで決まり、間隔の分は縮まない）
+      const restoreInterval = hostGate.overrideInterval(SAME_HOST_INTERVAL_MS);
+      onTestFinished(restoreInterval);
       const clock = virtualClock();
+      const fetchedAt: Record<string, number> = {};
       const s = twoRootSite((path, origin, init) => {
+        fetchedAt[path] ??= Date.now();
         if (path === "/sitemap-1.xml") {
           // 残りを 2.5 秒にする（同じホストへの 1 秒の間隔より長く、1 つのファイルの上限の 10 秒より短い）
           clock.advance(30_000 - 2_500);
@@ -1544,6 +1559,9 @@ describe("GET /api/v1/feeds/preview（サイトマップ）", () => {
         page: { sitemap: { partial: true, groups: [{ prefix: "/inside/", count: 3 }] } },
       });
       expect(paths(s.calls)).toContain("/sitemap-2.xml");
+      // 2 つ目は、1 つ目を取りにいってから間隔より後に取りにいった（タイマーと Date.now の刻みの差の分だけ緩める）
+      const gap = (fetchedAt["/sitemap-2.xml"] ?? 0) - (fetchedAt["/sitemap-1.xml"] ?? 0);
+      expect(gap).toBeGreaterThanOrEqual(SAME_HOST_INTERVAL_MS - 5);
     },
     SLOW,
   );

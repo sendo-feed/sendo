@@ -37,8 +37,12 @@ import {
   statementHook,
   subscribeFeed,
   TEST_USER,
+  useHostGateInterval,
   withStorageLimitBytes,
 } from "../helpers";
+
+// 同じホストへの取得の間隔は確かめないので、1 秒を待たない（間隔は test/jobs/page-content.test.ts などで確かめる）
+useHostGateInterval(0);
 
 /**
  * 実在の英語のフィード（martinfowler.com）の項目の形と、日本語の項目、短くて判定できない項目。
@@ -46,8 +50,8 @@ import {
  */
 const FEED_HOST = "translation.example";
 /**
- * 記事のページは、設定ごと・記事ごとに別のホストにする。同じホストへは 1 秒空けて取りにいく
- * （docs/decisions/content.md の 17）ので、同じホストだとテストが遅くなる
+ * 記事のページは、設定ごと・記事ごとに別のホストにする（同じホストの順番と間隔に、ほかのテストの取得が混ざらない
+ * ように。このファイルでは間隔を待たない）
  */
 let setups = 0;
 const rss = (n: number, body?: string, extraEnglish = 0) => `<?xml version="1.0"?>

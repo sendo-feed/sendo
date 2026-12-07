@@ -1,5 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { GateTicket, HostGate } from "../../src/fetcher/host-gate";
+import { hostGate } from "../../src/fetcher/polite-fetch";
+import { useHostGateInterval } from "../helpers";
 
 /*
  * 同じホストへの取得を 1 つずつにする（docs/decisions/content.md の 17）。時計と待ちを差し替えて、
@@ -327,5 +329,57 @@ describe("ジョブの表が取り出す前の確かめ（docs/decisions/jobs.md
     });
     clock.advance(1000);
     expect(gate.waitBeforeStart("b.example", 11_000)).toBeNull();
+  });
+});
+
+describe("間隔の差し替え（テストのため）", () => {
+  it("差し替えた間隔で空け、戻す関数で元の間隔に戻す", async () => {
+    const clock = fakeClock();
+    const gate = new HostGate({ intervalMs: 1000, ...clock });
+    const restore = gate.overrideInterval(0);
+    expect(gate.intervalMs).toBe(0);
+    await gate.run("a.example", "background", async () => {});
+    await gate.run("a.example", "background", async () => {});
+    expect(clock.sleeps).toEqual([]);
+
+    restore();
+    expect(gate.intervalMs).toBe(1000);
+    await gate.run("a.example", "background", async () => {});
+    expect(clock.sleeps).toEqual([1000]);
+  });
+});
+
+describe("本番で動く順番（src/fetcher/polite-fetch.ts の hostGate。src/platform/node/main.ts も同じものを使う）", () => {
+  it("同じホストへの取得は、前の取得が終わってから 1 秒空けて始める", async () => {
+    expect(hostGate.intervalMs).toBe(1000);
+    // 本物の時計と待ち（Date.now と setTimeout）を偽にして、実際には待たずに確かめる
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    try {
+      const host = `${crypto.randomUUID()}.example`;
+      await hostGate.run(host, "background", async () => {});
+      let started = false;
+      const second = hostGate.run(host, "background", async () => {
+        started = true;
+      });
+      await vi.advanceTimersByTimeAsync(999);
+      expect(started).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(started).toBe(true);
+      await second;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  describe("useHostGateInterval を呼んだ describe の中", () => {
+    useHostGateInterval(0);
+
+    it("間隔を差し替える", () => {
+      expect(hostGate.intervalMs).toBe(0);
+    });
+  });
+
+  it("useHostGateInterval を呼んだ範囲を出たら、後片付け（afterAll）で 1 秒に戻る", () => {
+    expect(hostGate.intervalMs).toBe(1000);
   });
 });

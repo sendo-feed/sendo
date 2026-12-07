@@ -11,6 +11,7 @@
  * - 確かめて取り出した仕事は、取りにいき始めるまでの間（ジョブの表から取り出してから、仕事がこの順番に並ぶまで）も、
  *   そのホストを取得中とみなすように reserve で予約する。そのホストの取得が始まるか、仕事が終わって予約を返したら
  *   外す。これがないと、同じ回に取り出した同じホストの仕事がどちらも通り、2 本目が枠と予算を持ったまま列で待つ
+ * - 間隔は、テストだけ overrideInterval で差し替えられる（間隔を確かめないテストが、本番と同じ間隔を実際に待たないように）
  */
 
 export type GatePriority = "interactive" | "background";
@@ -60,7 +61,7 @@ const SWEEP_THRESHOLD = 1000;
 
 export class HostGate {
   readonly #hosts = new Map<string, HostState>();
-  readonly #intervalMs: number;
+  #intervalMs: number;
   readonly #now: () => number;
   readonly #sleep: (ms: number) => Promise<void>;
 
@@ -74,6 +75,23 @@ export class HostGate {
     this.#now = options.now ?? (() => Date.now());
     this.#sleep =
       options.sleep ?? ((ms) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  }
+
+  /** 前の取得が終わってから、次を始めるまで空ける長さ */
+  get intervalMs(): number {
+    return this.#intervalMs;
+  }
+
+  /**
+   * 間隔を差し替え、元に戻す関数を返す。テストで、モジュールに 1 つの順番（polite-fetch.ts の hostGate）の間隔を、
+   * 間隔を確かめないテストの間だけ縮めるためのもの（test/helpers.ts の useHostGateInterval）。本番では呼ばない
+   */
+  overrideInterval(ms: number): () => void {
+    const previous = this.#intervalMs;
+    this.#intervalMs = ms;
+    return () => {
+      this.#intervalMs = previous;
+    };
   }
 
   /**

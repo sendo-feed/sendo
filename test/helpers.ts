@@ -8,7 +8,7 @@ import path from "node:path";
 import type { Client } from "@libsql/client";
 import { drizzle } from "drizzle-orm/libsql";
 import { SQLiteSyncDialect } from "drizzle-orm/sqlite-core";
-import { vi } from "vitest";
+import { afterAll, beforeAll, vi } from "vitest";
 import { createApp } from "../src/app";
 import type { Database } from "../src/db";
 import { DB_NOW_MS } from "../src/db/clock";
@@ -18,6 +18,7 @@ import { nextSeq } from "../src/db/seq";
 import { createSession } from "../src/db/sessions";
 import { subscribeMany } from "../src/db/subscriptions";
 import { createAccessToken } from "../src/db/tokens";
+import { hostGate } from "../src/fetcher/polite-fetch";
 import type { Job } from "../src/jobs/job";
 import type {
   ArticleAnalysisInput,
@@ -493,4 +494,21 @@ function mibOf(bytes: number): number {
     throw new RangeError(`storage limit must be integer bytes: ${bytes}`);
   }
   return bytes / (1024 * 1024);
+}
+
+/**
+ * 同じホストへの取得の間隔（src/fetcher/polite-fetch.ts の hostGate。本番は 1 秒）を、呼んだ場所の範囲（ファイルの
+ * 先頭ならファイル、describe の中ならその describe）の間だけ ms にする。間隔を確かめないテストが、本番と同じ間隔を
+ * 実際に待たないようにするためのもの。範囲の後片付け（afterAll）で元に戻すので、次のテストのファイルには漏れない。
+ * 間隔を確かめるテスト（test/jobs/page-content.test.ts など）では呼ばない
+ */
+export function useHostGateInterval(ms: number): void {
+  let restore: (() => void) | undefined;
+  beforeAll(() => {
+    restore = hostGate.overrideInterval(ms);
+  });
+  afterAll(() => {
+    restore?.();
+    restore = undefined;
+  });
 }
