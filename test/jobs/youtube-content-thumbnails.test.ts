@@ -6,7 +6,7 @@ import { articles } from "../../src/db/schema";
 import { runJob } from "../../src/jobs";
 import { runFetchFeed } from "../../src/jobs/fetch-feed";
 import { findEmbedMarkers, sanitizeHtml } from "../../src/lib/sanitize-html";
-import type { PageContentExtractor, Platform } from "../../src/platform";
+import type { PageContentExtractor } from "../../src/platform";
 import { createPageContentExtractor, loadNativeModule } from "../../src/platform/node/native";
 import { NATIVE_MODULE } from "../db";
 import { JPEG } from "../fixtures/images";

@@ -125,7 +125,7 @@ jobs:
 
       - name: Lint
         if: steps.changes.outputs.docs_only != 'true'
-        run: pnpm exec biome ci .
+        run: pnpm exec biome ci --error-on-warnings .
 
       - name: Typecheck
         if: steps.changes.outputs.docs_only != 'true'

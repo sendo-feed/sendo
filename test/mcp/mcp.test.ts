@@ -1677,7 +1677,7 @@ describe.each<Era>(["legacy", "2026-07-28"])("MCP サーバー（/mcp、%s の�
   });
 
   it("rename_folder で名前を変え、同じ名前・消したフォルダ・ほかの人のフォルダでは変えない", async () => {
-    const { platform, token, user, feed } = await setup(["read", "write"]);
+    const { platform, token, feed } = await setup(["read", "write"]);
     const other = await createUser();
     const { client } = await connect(platform, token, era);
     const otherClient = (await connect(platform, await mcpToken(other.id, ["read", "write"]), era))

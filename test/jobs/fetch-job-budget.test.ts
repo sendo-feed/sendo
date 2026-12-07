@@ -471,7 +471,7 @@ describe("Rust の作業の領域", () => {
         },
       ],
       candidates: async () => [],
-      compare: (thumbnail, full) => {
+      compare: (_thumbnail, full) => {
         if (full === null) return Promise.resolve({ eligible: true, matches: false });
         const key = `${started.length}`;
         started.push(key);

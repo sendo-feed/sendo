@@ -3384,6 +3384,22 @@ describe("購読の一覧で基準を返す（docs/decisions/page-feed-sitemaps.
     expect((await listed(world, first.token, feedId)).sitemap?.baselineAt).toBe(iso(baselineAt));
   });
 
+  it("ほかの人が、基準の印と同じ時刻に購読すると、基準の時刻はその時刻（購読の時刻と基準の印の時刻が等しい）", async () => {
+    const world = createWorld();
+    const { feedId } = await baselineFeed(world, urls(world.origin, "/inside/", 3));
+    const baselineAt = world.now().getTime();
+
+    const second = await createUser();
+    expect(await subscribed(world, second.token)).toBe(feedId);
+    const joined = await listed(world, second.token, feedId);
+    expect(Date.parse(joined.createdAt)).toBe(baselineAt);
+    expect(joined.sitemap).toEqual({
+      baselineAt: iso(baselineAt),
+      urlCount: 3,
+      prefixes: ["/inside/"],
+    });
+  });
+
   it("誰も購読しなくなって 30 日の片付けで記録を消したあと、購読し直すと、次の取得までは基準の時刻も件数も null。取得のあとは作り直した基準を返す", async () => {
     const world = createWorld();
     const { user, feedId } = await abandonedFeed(world);

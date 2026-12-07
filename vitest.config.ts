@@ -1,5 +1,5 @@
 import { defineConfig } from "vitest/config";
-import { TEST_TIMEOUT_MS } from "./test/timeouts";
+import { TEST_TIMEOUT_MS } from "./test/timeouts.ts";
 
 export default defineConfig({
   test: {
