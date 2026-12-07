@@ -77,6 +77,8 @@ CREATE INDEX `bells_user_id_seq_idx` ON `bells` (`user_id`,`seq`);
 
 CREATE UNIQUE INDEX `bells_user_id_subscription_id_match_key_idx` ON `bells` (`user_id`,(case when "subscription_id" is null then '' else "subscription_id" end),(case when "match_key" is null then '' else "match_key" end)) WHERE "bells"."deleted_at" is null;
 
+CREATE INDEX `client_settings_seq_idx` ON `client_settings` (`seq`);
+
 CREATE UNIQUE INDEX `client_settings_user_id_device_type_name_idx` ON `client_settings` (`user_id`,`device_type`,`name`);
 
 CREATE INDEX `client_settings_user_id_seq_idx` ON `client_settings` (`user_id`,`seq`);

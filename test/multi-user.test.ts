@@ -14,7 +14,7 @@ import {
   unsubscribe,
   updateSubscription,
 } from "../src/db/subscriptions";
-import { type SyncTableName, syncTables } from "../src/db/sync-tables";
+import { syncTables } from "../src/db/sync-tables";
 import { runFetchFeed } from "../src/jobs/fetch-feed";
 import { testDb } from "./db";
 import {
@@ -363,24 +363,20 @@ describe("最近の記事の補充（#21 のレビュー）", () => {
   });
 });
 
-/** seq だけのインデックスを持たず、次の速さのテストで確かめない同期する表と、その理由 */
-const WITHOUT_SEQ_INDEX: Partial<Record<SyncTableName, string>> = {
-  client_settings:
-    "seq だけのインデックスがなく、max(seq) が (user_id, seq) のインデックスを全部たどる（既知の穴。一覧から作る前から、この表は確かめていない）",
-};
-
+/** 同期する表は、どれも seq だけのインデックス（<表>_seq_idx）を持つ */
 describe("次の変更番号を振る速さ（#21 のレビュー）", () => {
-  it.each(
-    syncTables.map((table) => getTableName(table)).filter((name) => !(name in WITHOUT_SEQ_INDEX)),
-  )("%s の最大の番号は、インデックスで 1 行だけ読んで取る", async (table) => {
-    const plan = await testDb.prepare(`EXPLAIN QUERY PLAN SELECT max(seq) FROM ${table}`).all<{
-      detail: string;
-    }>();
+  it.each(syncTables.map((table) => getTableName(table)))(
+    "%s の最大の番号は、インデックスで 1 行だけ読んで取る",
+    async (table) => {
+      const plan = await testDb.prepare(`EXPLAIN QUERY PLAN SELECT max(seq) FROM ${table}`).all<{
+        detail: string;
+      }>();
 
-    expect(plan.results.map((row) => row.detail).join("\n")).toMatch(
-      new RegExp(`SEARCH ${table} USING COVERING INDEX ${table}_seq_idx`),
-    );
-  });
+      expect(plan.results.map((row) => row.detail).join("\n")).toMatch(
+        new RegExp(`SEARCH ${table} USING COVERING INDEX ${table}_seq_idx`),
+      );
+    },
+  );
 });
 
 describe("並行して動いたとき（#21 のレビュー）", () => {
