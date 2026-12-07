@@ -1,0 +1,1 @@
+CREATE INDEX `client_settings_seq_idx` ON `client_settings` (`seq`);

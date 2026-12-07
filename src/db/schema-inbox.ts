@@ -156,6 +156,7 @@ export const clientSettings = sqliteTable(
   (t) => [
     uniqueIndex("client_settings_user_id_device_type_name_idx").on(t.userId, t.deviceType, t.name),
     index("client_settings_user_id_seq_idx").on(t.userId, t.seq),
+    index("client_settings_seq_idx").on(t.seq),
   ],
 );
 
