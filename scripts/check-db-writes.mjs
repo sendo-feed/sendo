@@ -2,7 +2,7 @@
 // 確かめる。書き込みは、機能のモジュール（src/folders/、src/workspaces/ など）を通す（AGENTS.md の
 // 「守る規約」、docs/tech-deck.md の「6. ディレクトリ構成」）。
 //
-//   node scripts/check-db-writes.mjs [--base <コミット>] [--root <ディレクトリ>]
+//   node scripts/check-db-writes.mjs [--root <ディレクトリ>]
 //
 // 書き込みの関数かどうかは、名前の一覧を手で持たず、関数の中身から決める。
 // - src/db/ の各ファイルの最上位の宣言（関数、定数、クラス）ごとに、コメントを除いた中身に、
@@ -17,24 +17,16 @@
 //
 // 読む名前でも書く関数で、api と mcp から直に呼んでよいものは、下の EXCEPTIONS に理由と一緒に書く。
 //
-// まだ機能のモジュールに移していない読み込みは、残りの一覧（scripts/db-write-imports.json）に、
-// 読み込むファイルから名前への対応で書く。次のとき落とす。
-// - 一覧にも例外にもない書き込みの関数を読み込んだ
-// - 一覧の項目が、もう読み込まれていないか、書き込みの関数でなくなった（一覧から消す）
-// - 比べる相手（--base）の一覧にない項目を足した（一覧は減らすことしかできない）
+// 次のとき落とす。
+// - 例外にない書き込みの関数を読み込んだ
 // - src/db/ をまるごと（import * as）読み込んだ
 //
-// --base を渡さないとき（手元の pnpm check）は、origin/main との分岐点の一覧と比べる。分岐点が
-// 求まらなければ比べない。比べる相手に一覧がなければ（一覧を入れる PR）、比べない。
-//
 // CI は、pnpm と依存を入れる前にこれを動かす（docs/decisions/container.md の 12 の、検査の道具の
-// 書き方にそろえる）。そのため、読み込むのは Node の組み込みだけにし、外のコマンドは git だけを使う。
-import { execFileSync } from "node:child_process";
+// 書き方にそろえる）。そのため、読み込むのは Node の組み込みだけにする。
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const REMAINING = "scripts/db-write-imports.json";
 const DB_DIR = "src/db";
 const ENTRY_DIRS = ["src/api", "src/mcp"];
 
@@ -64,22 +56,12 @@ const TOP_LEVEL =
   /^(?:export|import|function|async|const|let|var|class|abstract|type|interface|enum|declare)\b/;
 
 function parseArgs(argv) {
-  const options = { root: fileURLToPath(new URL("../", import.meta.url)), base: null };
+  const options = { root: fileURLToPath(new URL("../", import.meta.url)) };
   for (let i = 0; i < argv.length; i += 1) {
     if (argv[i] === "--root") options.root = resolve(argv[++i] ?? "");
-    else if (argv[i] === "--base") options.base = argv[++i] ?? "";
     else throw new Error(`知らない引数: ${argv[i]}`);
   }
   return options;
-}
-
-function git(root, args) {
-  return execFileSync("git", ["-c", "core.quotePath=false", ...args], {
-    cwd: root,
-    encoding: "utf8",
-    maxBuffer: 64 * 1024 * 1024,
-    stdio: ["ignore", "pipe", "pipe"],
-  });
 }
 
 /**
@@ -428,54 +410,9 @@ function findWriteImports(root, db, errors) {
   return found;
 }
 
-// 一覧を読み、形を確かめる。形が違えば、理由を投げる
-function parseRemaining(text) {
-  const list = JSON.parse(text);
-  if (!list || typeof list !== "object" || Array.isArray(list)) {
-    throw new Error("読み込むファイルの名前から、名前の配列への対応にする");
-  }
-  for (const [file, names] of Object.entries(list)) {
-    if (!Array.isArray(names) || names.some((name) => typeof name !== "string")) {
-      throw new Error(`${file} の値は、名前の配列にする`);
-    }
-    if (names.length === 0) throw new Error(`${file} の値が空。ファイルごと消す`);
-    if (new Set(names).size !== names.length) throw new Error(`${file} に同じ名前が 2 つある`);
-  }
-  return list;
-}
-
-function resolveBase(root, base) {
-  if (base !== null) return git(root, ["rev-parse", "--verify", `${base}^{commit}`]).trim();
-  try {
-    return git(root, ["merge-base", "HEAD", "origin/main"]).trim();
-  } catch {
-    console.warn("origin/main との分岐点が求まらないので、残りの一覧に足したかは確かめない");
-    return null;
-  }
-}
-
-function baseRemaining(root, base) {
-  let text;
-  try {
-    text = git(root, ["show", `${base}:${REMAINING}`]);
-  } catch {
-    return null;
-  }
-  return parseRemaining(text);
-}
-
 function main() {
   const options = parseArgs(process.argv.slice(2));
   const errors = [];
-
-  let remaining;
-  try {
-    remaining = parseRemaining(readFileSync(join(options.root, REMAINING), "utf8"));
-  } catch (error) {
-    console.error(`${REMAINING}: 読めない（${error.message}）`);
-    process.exitCode = 1;
-    return;
-  }
 
   const db = analyzeDb(options.root, errors);
   for (const key of Object.keys(EXCEPTIONS)) {
@@ -488,46 +425,9 @@ function main() {
 
   for (const [file, names] of found) {
     for (const name of names) {
-      if (remaining[file]?.includes(name)) continue;
       errors.push(
         `${file}: db の書き込みの関数 ${name} を直に読み込んでいる。機能のモジュール（src/folders/ など）を通す`,
       );
-    }
-  }
-  for (const [file, names] of Object.entries(remaining)) {
-    for (const name of names) {
-      if (found.get(file)?.has(name)) continue;
-      errors.push(
-        `${file}: ${name} はもう db の書き込みの関数として読み込んでいない。${REMAINING} から消す`,
-      );
-    }
-  }
-
-  let base;
-  try {
-    base = resolveBase(options.root, options.base);
-  } catch {
-    for (const error of errors) console.error(error);
-    console.error(`比べる相手のコミット（${options.base}）が見つからない`);
-    process.exitCode = 1;
-    return;
-  }
-  if (base !== null) {
-    let before = null;
-    try {
-      before = baseRemaining(options.root, base);
-    } catch (error) {
-      errors.push(`比べる相手の ${REMAINING} が読めない（${error.message}）`);
-    }
-    if (before) {
-      for (const [file, names] of Object.entries(remaining)) {
-        for (const name of names) {
-          if (before[file]?.includes(name)) continue;
-          errors.push(
-            `${file}: ${name} を ${REMAINING} に足した。一覧は減らすことしかできない。機能のモジュールを通す`,
-          );
-        }
-      }
     }
   }
 
@@ -535,9 +435,7 @@ function main() {
     for (const error of errors) console.error(error);
     process.exitCode = 1;
   } else {
-    const count = Object.values(remaining).reduce((sum, names) => sum + names.length, 0);
-    const compared = base ? `（比べる相手: ${base.slice(0, 12)}）` : "";
-    console.log(`api と mcp からの db の書き込みの読み込みを確認した。残り ${count} 件${compared}`);
+    console.log("api と mcp からの db の書き込みの読み込みを確認した");
   }
 }
 

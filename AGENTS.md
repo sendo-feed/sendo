@@ -89,7 +89,7 @@ Conventional Commits を土台にする。全文は https://github.com/sendo-fee
 ここの規約は、アプリ本体（`src/`）に適用する。手元の Node で動かす道具（`scripts/`、`*.config.ts` などの設定ファイル）は対象外で、`node:*` を使ってよい（docs/decisions/tech-stack.md）。
 
 - 実行環境の入出力（ファイル、ソケット、ネイティブのモジュール、子のプロセス、環境変数）に触れてよいのは、緩衝層の実装（`src/platform/node/`）だけ。それ以外は `src/platform/` のインターフェース越しに使い、Web 標準の API（`fetch`、Web Crypto など）で書く。`node:*` と `process` は Biome で禁じている
-- REST API（`src/api/`）と MCP（`src/mcp/`）の書き込みは、機能のモジュール（`src/folders/`、`src/workspaces/` など）を通し、`src/db/` の書き込みの関数を直に読み込まない（`scripts/check-db-writes.mjs`。まだ移していないものは `scripts/db-write-imports.json` にあり、減らすことしかできない）
+- REST API（`src/api/`）と MCP（`src/mcp/`）の書き込みは、機能のモジュール（`src/folders/`、`src/workspaces/` など）を通し、`src/db/` の書き込みの関数を直に読み込まない（`scripts/check-db-writes.mjs`）
 - 書き込みは、トランザクションにも batch にも頼らず、何度実行しても同じ結果になる（冪等な）形で組み立てる。途中で落ちても、やり直せば正しい状態になるようにする（docs/decisions/tech-stack.md）
 - **確かめてから書く処理は、確かめる条件を書き込みと同じ文の中に入れる。** 先に SELECT で確かめてから書くと、その間に別のリクエストが入って壊れる。`WHERE NOT EXISTS (...)`、`WHERE EXISTS (...)`、値の副問い合わせ（例：`activeFolderId`）、UPDATE の中の `coalesce` などで、1 つの文にする
 - **印や番号は、対象の行の ID で付ける。** 「ユーザーとフィード」のような条件で付けると、間に作り直された別の行に付いてしまう

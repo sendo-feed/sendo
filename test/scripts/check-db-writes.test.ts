@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -7,28 +7,12 @@ import { afterEach, describe, expect, it } from "vitest";
 
 const repository = fileURLToPath(new URL("../../", import.meta.url));
 const script = join(repository, "scripts/check-db-writes.mjs");
-const REMAINING = "scripts/db-write-imports.json";
 
 const directories: string[] = [];
 afterEach(() => {
   for (const directory of directories.splice(0))
     rmSync(directory, { recursive: true, force: true });
 });
-
-function git(root: string, args: string[]) {
-  execFileSync(
-    "git",
-    [
-      "-c",
-      "user.name=test",
-      "-c",
-      "user.email=test@example.com",
-      "-c",
-      "commit.gpgsign=false",
-    ].concat(args),
-    { cwd: root, stdio: "ignore" },
-  );
-}
 
 function write(root: string, files: Record<string, string>) {
   for (const [file, content] of Object.entries(files)) {
@@ -43,40 +27,21 @@ function check(args: string[]) {
   return { status: result.status, stdout: result.stdout, stderr: result.stderr };
 }
 
-/**
- * このリポジトリの src/ と残りの一覧を写し、before を当てて 1 つ目のコミットにした git のリポジトリを作り、
- * change を 2 つ目のコミットで当てる
- */
-function repositoryWith(
-  change: (root: string) => void,
-  before: (root: string) => void = () => {},
-): string {
+/** このリポジトリの src/ を写したディレクトリを作り、change を当てる */
+function repositoryWith(change: (root: string) => void): string {
   const root = mkdtempSync(join(tmpdir(), "check-db-writes-"));
   directories.push(root);
-  git(root, ["init", "-q"]);
   cpSync(join(repository, "src"), join(root, "src"), { recursive: true });
-  mkdirSync(join(root, "scripts"));
-  cpSync(join(repository, REMAINING), join(root, REMAINING));
-  before(root);
-  git(root, ["add", "-A"]);
-  git(root, ["commit", "-q", "-m", "merged"]);
   change(root);
-  git(root, ["add", "-A"]);
-  git(root, ["commit", "-q", "--allow-empty", "-m", "change"]);
   return root;
 }
 
-// CI と同じく、1 つ前のコミット（マージ先）と比べる
-const checkChange = (change: (root: string) => void, before?: (root: string) => void) =>
-  check(["--root", repositoryWith(change, before), "--base", "HEAD^1"]);
+const checkChange = (change: (root: string) => void) => check(["--root", repositoryWith(change)]);
 
 function edit(root: string, file: string, replace: (text: string) => string) {
   const path = join(root, file);
   writeFileSync(path, replace(readFileSync(path, "utf8")));
 }
-
-const remaining = (root: string) =>
-  JSON.parse(readFileSync(join(root, REMAINING), "utf8")) as Record<string, string[]>;
 
 describe("api と mcp からの db の書き込みの読み込みの検査", () => {
   it("今のリポジトリは通る", () => {
@@ -284,62 +249,5 @@ export const scratch = folders;
     });
     expect(result.status).toBe(1);
     expect(result.stderr).toContain("src/mcp/scratch.ts: ../db/folders をまるごと読み込んでいる");
-  });
-
-  it("残りの一覧に 1 行足すと落ちる", () => {
-    const result = checkChange((root) => {
-      const list = remaining(root);
-      // 読み込みも一緒に足して、一覧の項目が使われている状態にする
-      list["src/api/folders.ts"] = ["createFolder"];
-      write(root, { [REMAINING]: `${JSON.stringify(list, null, 2)}\n` });
-      edit(
-        root,
-        "src/api/folders.ts",
-        (text) => `import { createFolder as insertFolder } from "../db/folders";\n${text}
-export const _insert = insertFolder;\n`,
-      );
-    });
-    expect(result.status).toBe(1);
-    expect(result.stderr).toContain(
-      `src/api/folders.ts: createFolder を ${REMAINING} に足した。一覧は減らすことしかできない`,
-    );
-  });
-
-  it("移し終えた項目が一覧に残っていれば落ち、一覧から消せば通る", () => {
-    // マージ先で、一覧に載せた読み込みが 1 つある（src/api/scratch.ts の createFolder）
-    const before = (root: string) => {
-      write(root, {
-        "src/api/scratch.ts": `import { createFolder } from "../db/folders";
-
-export const scratch = createFolder;
-`,
-      });
-      const list = remaining(root);
-      list["src/api/scratch.ts"] = ["createFolder"];
-      write(root, { [REMAINING]: `${JSON.stringify(list, null, 2)}\n` });
-    };
-    // 読み込みを機能のモジュールに移した
-    const moveAway = (root: string) =>
-      write(root, {
-        "src/api/scratch.ts": `import { createFolder } from "../folders/folders";
-
-export const scratch = createFolder;
-`,
-      });
-
-    const stale = checkChange(moveAway, before);
-    expect(stale.status).toBe(1);
-    expect(stale.stderr).toContain(
-      "src/api/scratch.ts: createFolder はもう db の書き込みの関数として読み込んでいない",
-    );
-
-    const removed = checkChange((root) => {
-      moveAway(root);
-      const list = remaining(root);
-      delete list["src/api/scratch.ts"];
-      write(root, { [REMAINING]: `${JSON.stringify(list, null, 2)}\n` });
-    }, before);
-    expect(removed.stderr).toBe("");
-    expect(removed.status).toBe(0);
   });
 });
