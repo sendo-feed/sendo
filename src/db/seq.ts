@@ -1,36 +1,15 @@
 /**
  * 人ごとのデータの変更番号（docs/decisions/sync.md）。人ごとのデータの行を作る ／ 変えるときは、nextSeq で
  * 変更番号を振る。行を物理的に消すと、表に付けたトリガーが削除と同じ文の中で下限を記録する（受信箱では、同期で
- * 伝える「消した記録」も残す）。コードで記録しない。フォルダと購読は消さずに消した印（deleted_at）を付ける
+ * 伝える「消した記録」も残す）。コードで記録しない。フォルダと購読は消さずに消した印（deleted_at）を付ける。
+ * 番号を振る表（同期する表）は、src/db/sync-tables.ts の一覧で宣言する。一覧にない表は nextSeq に渡せない
  */
 import { getTableName, type SQL, sql } from "drizzle-orm";
-import {
-  type articleTags,
-  type bells,
-  type clientSettings,
-  type folders,
-  type savedPages,
-  seqFloors,
-  type subscriptions,
-  type tags,
-  type userArticles,
-  type workspaces,
-} from "./schema";
+import { seqFloors } from "./schema";
+import type { SyncTable } from "./sync-tables";
 
-/**
- * 変更番号を持つ表（docs/decisions/sync.md）。表を足したら、下限のトリガーを付け、test/db/seq-floors.test.ts に
- * 行を作る手順を足す（足さないと、そのテストが落ちる）
- */
-export type SeqTable =
-  | typeof folders
-  | typeof subscriptions
-  | typeof userArticles
-  | typeof clientSettings
-  | typeof savedPages
-  | typeof workspaces
-  | typeof bells
-  | typeof tags
-  | typeof articleTags;
+/** 変更番号を持つ表。src/db/sync-tables.ts の一覧から作る（docs/decisions/sync.md） */
+export type SeqTable = SyncTable;
 
 /**
  * 次の変更番号を返す SQL の式。行を作る ／ 変える文の中で、seq の値として使う。
