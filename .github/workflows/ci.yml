@@ -131,14 +131,14 @@ jobs:
         if: steps.changes.outputs.docs_only != 'true'
         run: pnpm typecheck
 
-      # スキーマ（src/db/schema.ts）を変えたのに、マイグレーションを作り忘れていないか
+      # スキーマ（src/db/schema.ts と、それが読み出し直す schema-*.ts）を変えたのに、マイグレーションを作り忘れていないか
       - name: Check migrations
         if: steps.changes.outputs.docs_only != 'true'
         run: |
           pnpm db:generate
           if [ -n "$(git status --porcelain -- migrations)" ]; then
             git status --porcelain -- migrations
-            echo "::error::src/db/schema.ts とマイグレーションが合っていない。pnpm db:generate を実行してコミットする"
+            echo "::error::スキーマ（src/db/schema-*.ts）とマイグレーションが合っていない。pnpm db:generate を実行してコミットする"
             exit 1
           fi
 

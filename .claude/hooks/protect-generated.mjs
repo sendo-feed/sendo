@@ -22,7 +22,7 @@ const rules = [
   {
     test: (path, root) => path.startsWith("migrations/") && isInMain(root, path),
     reason:
-      "このマイグレーションは main に入っていて、もう当たった DB がある。直しても当たり直さないので、新しいマイグレーションで直す（スキーマなら src/db/schema.ts を直して pnpm db:generate、トリガーなら pnpm db:generate --custom で作った枠に書く）",
+      "このマイグレーションは main に入っていて、もう当たった DB がある。直しても当たり直さないので、新しいマイグレーションで直す（スキーマなら src/db/schema-*.ts を直して pnpm db:generate、トリガーなら pnpm db:generate --custom で作った枠に書く）",
   },
   {
     test: (path) => path === "spec/openapi.json",
