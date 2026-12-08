@@ -6,17 +6,28 @@ import { hostGate } from "../../src/fetcher/polite-fetch";
 import { runJob } from "../../src/jobs";
 import type { Platform } from "../../src/platform";
 import { TEST_TOKEN } from "../fixtures/user";
-import { createTestPlatform, fakeFetch, requestApp, subscribeFeed, uniqueUrl } from "../helpers";
+import {
+  createTestPlatform,
+  fakeFetch,
+  requestApp,
+  runWithFakeClock,
+  subscribeFeed,
+  uniqueUrl,
+  useHostGateInterval,
+} from "../helpers";
 
 /*
  * RSS などのフィードの取得で、YouTube の動画の新しい記事に oEmbed のサムネイルと作者を付ける
  * （docs/decisions/content.md の 23、26、images.md の 7、10）。取得の仕事（fetch-feed）から動かす。
  *
- * oEmbed は www.youtube.com へ 1 本ずつ・1 秒空けて取る（fetcher/host-gate.ts）。時計（Date と setTimeout、
- * AbortSignal.timeout）を差し替えて進め、間隔と 30 秒の打ち切りを待たずに済ませる。
+ * oEmbed は www.youtube.com へ 1 本ずつ・1 秒空けて取る（fetcher/host-gate.ts）。期限を確かめないテストは、間隔を
+ * 縮めて実の時計で動かし（useHostGateInterval）、10 秒の時間切れと 30 秒の打ち切りを確かめるテストだけを偽の時計で
+ * 進める（runWithFakeClock）。
  */
 
 const OEMBED_HOST = "www.youtube.com";
+
+useHostGateInterval(0);
 
 /** 11 文字の動画の ID を、番号から作る */
 const videoId = (n: number) => `vid${String(n).padStart(8, "0")}`;
@@ -59,46 +70,9 @@ function requestedVideo(url: URL): string | null {
   return target === null ? null : new URL(target).searchParams.get("v");
 }
 
-/**
- * 差し替えた時計の今。順番待ち（HostGate）は前の取得が終わった時刻をメモリに持つので、テストをまたいで時計が
- * 戻らないようにする
- */
-let clock = Date.now();
-
 afterEach(() => {
-  vi.useRealTimers();
   vi.restoreAllMocks();
 });
-
-/** 時計を差し替え、job を動かしながら進める。before は、時計を差し替えたあと job の前に呼ぶ */
-async function withClock<T>(job: () => Promise<T>, step = 100): Promise<T> {
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
-  vi.setSystemTime(clock);
-  // Node の AbortSignal.timeout は内部のタイマーを使うため、HostGate と同じ時計に合わせる
-  const timeout = vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
-    const controller = new AbortController();
-    setTimeout(() => controller.abort(new DOMException("timed out", "TimeoutError")), ms);
-    return controller.signal;
-  });
-  try {
-    let settled = false;
-    const running = job().finally(() => {
-      settled = true;
-    });
-    // 回数では打ち切らない。打ち切ると、負荷で本物の処理が延びて回数が足りなくなったときに、偽の時計が止まった
-    // まま仕事が待ち続ける。本当に止まったときは、テストの時間の上限で落ちる
-    while (!settled) {
-      // DB は本物の非同期なので、本物のイベントループにも番を回す
-      await new Promise((resolve) => setImmediate(resolve));
-      await vi.advanceTimersByTimeAsync(step);
-    }
-    return await running;
-  } finally {
-    clock = Date.now() + 60_000;
-    timeout.mockRestore();
-    vi.useRealTimers();
-  }
-}
 
 /** 時計の上で ms だけ待つ。中断されたら中断の理由で失敗する（本物の fetch と同じ） */
 function wait(ms: number, signal: AbortSignal | null | undefined): Promise<void> {
@@ -149,7 +123,7 @@ async function setup(
 }
 
 const fetchFeed = (platform: Platform, feedId: string) =>
-  withClock(() => runJob(platform, { type: "fetch-feed", feedId }));
+  runJob(platform, { type: "fetch-feed", feedId });
 
 describe("RSS のフィードの YouTube の動画の記事（docs/decisions/content.md の 26）", () => {
   it("Lobsters の形の RSS で、リンクが https://youtu.be/<ID> の新しい記事にサムネイルと作者が付く。フィードに作者があればフィードの作者を使い、要約はフィードのまま。API は中継の URL で返す", async () => {
@@ -305,7 +279,7 @@ describe("RSS のフィードの YouTube の動画の記事（docs/decisions/con
         return oembedJson(id);
       },
     );
-    await fetchFeed(t.platform, t.feed.id);
+    await runWithFakeClock(() => fetchFeed(t.platform, t.feed.id));
     const saved = await t.articlesOf();
     expect(saved.size).toBe(5);
     expect([0, 1, 2, 3, 4].map((i) => saved.get(`https://lobste.rs/s/${i}`)?.thumbnailUrl)).toEqual(
@@ -337,9 +311,11 @@ describe("RSS のフィードの YouTube の動画の記事（docs/decisions/con
       release = resolve;
     });
     let held: Promise<void> | undefined;
-    await withClock(async () => {
+    await runWithFakeClock(async () => {
       // ほかの取得が www.youtube.com の順番を持ったまま
       held = hostGate.run(OEMBED_HOST, new GateTicket("background"), () => holding);
+      // 期限（30 秒）より十分あとに、順番を返す。期限で待つのをやめていなければ、ここで取りにいってしまう
+      setTimeout(release, 10 * 60_000);
       await runJob(t.platform, { type: "fetch-feed", feedId: t.feed.id });
     }, 1_000);
     release();
@@ -445,7 +421,7 @@ describe("RSS のフィードの YouTube の動画の記事（docs/decisions/con
         return oembedJson(id);
       },
     );
-    await fetchFeed(t.platform, t.feed.id);
+    await runWithFakeClock(() => fetchFeed(t.platform, t.feed.id));
     expect((await t.articlesOf()).get("https://lobste.rs/s/0")?.thumbnailUrl).toBeNull();
   });
 

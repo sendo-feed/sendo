@@ -7,18 +7,29 @@ import { hostGate } from "../../src/fetcher/polite-fetch";
 import { runJob } from "../../src/jobs";
 import type { Platform } from "../../src/platform";
 import { TEST_TOKEN } from "../fixtures/user";
-import { createTestPlatform, fakeFetch, requestApp, subscribeFeed, uniqueUrl } from "../helpers";
+import {
+  createTestPlatform,
+  fakeFetch,
+  requestApp,
+  runWithFakeClock,
+  subscribeFeed,
+  uniqueUrl,
+  useHostGateInterval,
+} from "../helpers";
 
 /*
  * RSS などのフィードの取得で、記事の URL が Speaker Deck のスライドのページの新しい記事に、そのページの og:image の
  * サムネイルを付ける（docs/decisions/content.md の 35、images.md の 7 の 7、10）。取得の仕事（fetch-feed）から動かす。
  *
- * スライドのページは speakerdeck.com へ 1 本ずつ・1 秒空けて取る（fetcher/host-gate.ts）。時計（Date と setTimeout、
- * AbortSignal.timeout）を差し替えて進め、間隔と 30 秒の打ち切りを待たずに済ませる。順番待ちと robots.txt の結果は
- * プロセスのメモリに持つので、robots.txt はこのファイルのどのテストでも同じものを返す。
+ * スライドのページは speakerdeck.com へ 1 本ずつ・1 秒空けて取る（fetcher/host-gate.ts）。期限を確かめないテストは、
+ * 間隔を縮めて実の時計で動かし（useHostGateInterval）、10 秒の時間切れと 30 秒の打ち切りを確かめるテストだけを偽の
+ * 時計で進める（runWithFakeClock）。順番待ちと robots.txt の結果はプロセスのメモリに持つので、robots.txt はこの
+ * ファイルのどのテストでも同じものを返す。
  */
 
 const HOST = "speakerdeck.com";
+
+useHostGateInterval(0);
 
 /** 受け入れ条件の入力（fixture は 2026-12-04 に取ったページ） */
 const JMAP_URL = "https://speakerdeck.com/tascript/jmap-is-game-changer";
@@ -68,41 +79,9 @@ function rss(items: readonly Item[]) {
     <title>Bookmarks</title><link>https://b.example/</link>${body}</channel></rss>`;
 }
 
-let clock = Date.now();
-
 afterEach(() => {
-  vi.useRealTimers();
   vi.restoreAllMocks();
 });
-
-/** 時計を差し替え、job を動かしながら進める */
-async function withClock<T>(job: () => Promise<T>, step = 100): Promise<T> {
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
-  vi.setSystemTime(clock);
-  // Node の AbortSignal.timeout は内部のタイマーを使うため、HostGate と同じ時計に合わせる
-  const timeout = vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
-    const controller = new AbortController();
-    setTimeout(() => controller.abort(new DOMException("timed out", "TimeoutError")), ms);
-    return controller.signal;
-  });
-  try {
-    let settled = false;
-    const running = job().finally(() => {
-      settled = true;
-    });
-    // 回数では打ち切らない。打ち切ると、負荷で本物の処理が延びて回数が足りなくなったときに、偽の時計が止まった
-    // まま仕事が待ち続ける。本当に止まったときは、テストの時間の上限で落ちる
-    while (!settled) {
-      await new Promise((resolve) => setImmediate(resolve));
-      await vi.advanceTimersByTimeAsync(step);
-    }
-    return await running;
-  } finally {
-    clock = Date.now() + 60_000;
-    timeout.mockRestore();
-    vi.useRealTimers();
-  }
-}
 
 /** 時計の上で ms だけ待つ。中断されたら中断の理由で失敗する（本物の fetch と同じ） */
 function wait(ms: number, signal: AbortSignal | null | undefined): Promise<void> {
@@ -158,7 +137,7 @@ async function setup(items: () => readonly Item[], page: PageResponder = default
 }
 
 const fetchFeed = (platform: Platform, feedId: string) =>
-  withClock(() => runJob(platform, { type: "fetch-feed", feedId }));
+  runJob(platform, { type: "fetch-feed", feedId });
 
 async function expectFeedSucceeded(platform: Platform, feedId: string) {
   const feed = await platform.db.query.feeds.findFirst({
@@ -344,7 +323,7 @@ describe("RSS のフィードの Speaker Deck のスライドの記事（docs/de
         return defaultPage(url, init);
       },
     );
-    await fetchFeed(t.platform, t.feed.id);
+    await runWithFakeClock(() => fetchFeed(t.platform, t.feed.id));
     expect((await t.articlesOf()).get("https://b.example/s/0")?.thumbnailUrl).toBeNull();
     await expectFeedSucceeded(t.platform, t.feed.id);
   });
@@ -401,7 +380,7 @@ describe("RSS のフィードの Speaker Deck のスライドの記事（docs/de
         return defaultPage(url, init);
       },
     );
-    await fetchFeed(t.platform, t.feed.id);
+    await runWithFakeClock(() => fetchFeed(t.platform, t.feed.id));
     const saved = await t.articlesOf();
     expect(saved.size).toBe(5);
     expect([0, 1, 2, 3, 4].map((i) => saved.get(`https://b.example/s/${i}`)?.thumbnailUrl)).toEqual(
@@ -435,12 +414,12 @@ describe("RSS のフィードの Speaker Deck のスライドの記事（docs/de
       return original(input, init);
     };
     let elapsed = 0;
-    await withClock(async () => {
+    await runWithFakeClock(async () => {
       const startedAt = Date.now();
       await runJob(t.platform, { type: "fetch-feed", feedId: t.feed.id });
       elapsed = Date.now() - startedAt;
       // 待つのをやめた取得は、robots.txt の時間の上限で終わり、speakerdeck.com の順番を返す。順番が空くまで
-      // 偽の時計の上で待つ（次のテストのため）
+      // 偽の時計の上で待つ（取り残した取得を、偽の時計を戻す前に終わらせる）
       await hostGate.run(HOST, new GateTicket("background"), async () => {});
     });
     const saved = await t.articlesOf();
@@ -464,9 +443,11 @@ describe("RSS のフィードの Speaker Deck のスライドの記事（docs/de
       release = resolve;
     });
     let held: Promise<void> | undefined;
-    await withClock(async () => {
+    await runWithFakeClock(async () => {
       // ほかの取得が speakerdeck.com の順番を持ったまま
       held = hostGate.run(HOST, new GateTicket("background"), () => holding);
+      // 期限（30 秒）より十分あとに、順番を返す。期限で待つのをやめていなければ、ここで取りにいってしまう
+      setTimeout(release, 10 * 60_000);
       await runJob(t.platform, { type: "fetch-feed", feedId: t.feed.id });
     }, 1_000);
     release();
