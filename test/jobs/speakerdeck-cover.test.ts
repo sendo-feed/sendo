@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { eq } from "drizzle-orm";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getPageContent } from "../../src/db/page-contents";
 import { articles } from "../../src/db/schema";
 import { runJob } from "../../src/jobs";
@@ -8,17 +8,28 @@ import { runFetchFeed } from "../../src/jobs/fetch-feed";
 import { sanitizeHtml } from "../../src/lib/sanitize-html";
 import { createPageContentExtractor, loadNativeModule } from "../../src/platform/node/native";
 import { NATIVE_MODULE } from "../db";
-import { createTestPlatform, createUser, fakeFetch, requestApp, subscribeFeed } from "../helpers";
+import {
+  createTestPlatform,
+  createUser,
+  fakeFetch,
+  requestApp,
+  runWithFakeClock,
+  subscribeFeed,
+  useHostGateInterval,
+} from "../helpers";
 
 /*
  * 全文の中の Speaker Deck の印に、表紙（最初のスライド）の画像を 1 枚足す（docs/decisions/content.md の 34）。
  * 本文の中の埋め込みは、プレイヤーのページの最初の `.js-sd-slide` の `data-url` を使う（記事の URL がスライドの
  * ページの記事は test/jobs/speakerdeck-article.test.ts）。抜く仕事（extract-page）と、開いたときの抜き取りから動かす。
  *
- * プレイヤーのページは speakerdeck.com へ 1 本ずつ・1 秒空けて取る（決定の 17）ので、時計を差し替えて進める。
+ * プレイヤーのページは speakerdeck.com へ 1 本ずつ・1 秒空けて取る（決定の 17）。期限を確かめないテストは、間隔を
+ * 縮めて実の時計で動かし（useHostGateInterval）、期限を確かめるテストだけを偽の時計で進める（runWithFakeClock）。
  * 順番待ちと robots.txt の結果はプロセスのメモリに持つので、このファイルの中で共有する（robots.txt は、どのテストでも
  * 同じものを返す）。
  */
+
+useHostGateInterval(0);
 
 const A = 'rel="noopener noreferrer nofollow"';
 const ARTICLE_TEXT = "抜いた本文には、記事の内容が段落ごとに書かれています。".repeat(6);
@@ -155,7 +166,7 @@ async function setUp(options: {
     pageContent: createPageContentExtractor(loadNativeModule(NATIVE_MODULE)),
   });
   const feed = await subscribeFeed(platform, { userId: user.id, url: feedUrl });
-  await withClock(() => runFetchFeed(platform, feed.id));
+  await runFetchFeed(platform, feed.id);
   const article = await platform.db
     .select()
     .from(articles)
@@ -196,54 +207,22 @@ async function setUp(options: {
 
 type Setup = Awaited<ReturnType<typeof setUp>>;
 
-/**
- * 差し替えた時計の今。順番待ち（HostGate）は前の取得が終わった時刻をメモリに持つので、テストを
- * またいで時計が戻らないようにする
- */
-let clock = Date.now();
+beforeEach(() => {
+  // 取れなかったときの警告をテストの出力に出さない
+  vi.spyOn(console, "warn").mockImplementation(() => {});
+});
 
 afterEach(() => {
   vi.restoreAllMocks();
 });
 
-/** 時計を差し替え、job を動かしながら進める（同じホストへの 1 秒の間隔と、取得の期限を待たない） */
-async function withClock<T>(job: () => Promise<T>): Promise<T> {
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
-  vi.setSystemTime(clock);
-  // Node の AbortSignal.timeout は内部のタイマーを使うため、HostGate と同じ時計に合わせる
-  const timeout = vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
-    const controller = new AbortController();
-    setTimeout(() => controller.abort(new DOMException("timed out", "TimeoutError")), ms);
-    return controller.signal;
-  });
-  vi.spyOn(console, "warn").mockImplementation(() => {});
-  try {
-    let settled = false;
-    const running = job().finally(() => {
-      settled = true;
-    });
-    while (!settled) {
-      await new Promise((resolve) => setImmediate(resolve));
-      await vi.advanceTimersByTimeAsync(100);
-    }
-    return await running;
-  } finally {
-    clock = Date.now() + 60_000;
-    timeout.mockRestore();
-    vi.useRealTimers();
-  }
-}
-
-const extract = (t: Setup) =>
-  withClock(() => runJob(t.platform, { type: "extract-page", articleId: t.article.id }));
+const extract = (t: Setup) => runJob(t.platform, { type: "extract-page", articleId: t.article.id });
 
 /** 全文の API の応答の本文（開いたときの抜き取りを含む） */
 async function pageContent(t: Setup): Promise<string> {
-  const res = await withClock(async () =>
-    requestApp(t.platform, `/api/v1/articles/${t.article.id}/content?source=page`, {
-      token: t.user.token,
-    }),
-  );
+  const res = await requestApp(t.platform, `/api/v1/articles/${t.article.id}/content?source=page`, {
+    token: t.user.token,
+  });
   expect(res.status).toBe(200);
   return ((await res.json()) as { html: string }).html;
 }
@@ -343,8 +322,6 @@ describe("全文の中の Speaker Deck の印の表紙の画像（docs/decisions
 
   it.each<[string, Player]>([
     ["404", () => new Response("Not Found", { status: 404 })],
-    // 応答を返さない（10 秒の時間切れ）
-    ["時間切れ", (id, signal) => wait(60_000, signal).then(() => html(playerPage(cover(id))))],
     ["HTML でない", (id) => Response.json({ url: cover(id) })],
     [
       "`.js-sd-slide` がない",
@@ -354,6 +331,21 @@ describe("全文の中の Speaker Deck の印の表紙の画像（docs/decisions
     const id = slideId(3);
     const t = await setUp({ pageHtml: articlePage([slideIframe(player(id))]), player: respond });
     await extract(t);
+
+    const stored = await storedHtml(t);
+    expect(stored).toContain(slide(id));
+    expect(stored).not.toContain("<img");
+    expect(t.playerFetches()).toEqual([id]);
+  });
+
+  it("プレイヤーのページが 10 秒で応答を返さなければ時間切れにして足さず、全文の保存は失敗にならない", async () => {
+    const id = slideId(3);
+    const t = await setUp({
+      pageHtml: articlePage([slideIframe(player(id))]),
+      // 応答は 20 秒後。10 秒の時間切れより遅く、全体の期限より早いので、10 秒で切れなければ取れてしまう
+      player: (id, signal) => wait(20_000, signal).then(() => html(playerPage(cover(id)))),
+    });
+    await runWithFakeClock(() => extract(t));
 
     const stored = await storedHtml(t);
     expect(stored).toContain(slide(id));
@@ -378,7 +370,7 @@ describe("全文の中の Speaker Deck の印の表紙の画像（docs/decisions
         return html(playerPage(cover(id)));
       },
     });
-    await extract(t);
+    await runWithFakeClock(() => extract(t));
 
     expect(t.embedFetches()).toEqual([
       `speakerdeck:${failed}`,

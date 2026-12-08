@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { eq } from "drizzle-orm";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MAX_CONTENT_BYTES } from "../../src/db/content";
 import { getPageContent } from "../../src/db/page-contents";
 import { articles } from "../../src/db/schema";
@@ -14,8 +14,10 @@ import {
   createUser,
   fakeFetch,
   requestApp,
+  runWithFakeClock,
   subscribeFeed,
   unusedReadArticlePage,
+  useHostGateInterval,
 } from "../helpers";
 
 /*
@@ -23,9 +25,12 @@ import {
  * 印のリンクの段落を 1 つ足す。ID は Speaker Deck の oEmbed で知る（docs/decisions/content.md の 33）。
  * 抜く仕事（extract-page）と、開いたときの抜き取りから動かす。
  *
- * スライドのページと oEmbed は speakerdeck.com へ 1 本ずつ・1 秒空けて取る（決定の 17）ので、時計を差し替えて
- * 進める。順番待ちはプロセスのメモリに持つので、このファイルの中で共有する。
+ * スライドのページと oEmbed は speakerdeck.com へ 1 本ずつ・1 秒空けて取る（決定の 17）。期限を確かめないテストは、
+ * 間隔を縮めて実の時計で動かし（useHostGateInterval）、期限を確かめるテストだけを偽の時計で進める
+ * （runWithFakeClock）。順番待ちはプロセスのメモリに持つので、このファイルの中で共有する。
  */
+
+useHostGateInterval(0);
 
 const SLIDE_PAGE = "https://speakerdeck.com/tascript/jmap-is-game-changer";
 const SLIDE_ID = "34fdb086664c4af3b97c5694903700fa";
@@ -132,8 +137,8 @@ async function setUp(options: {
     pageContent: options.extractor ?? createPageContentExtractor(loadNativeModule(NATIVE_MODULE)),
   });
   const feed = await subscribeFeed(platform, { userId: user.id, url: feedUrl });
-  // 取り込むときにもスライドのページを取る（記事のサムネイル。決定の 35）ので、同じ時計の上で動かす
-  await withClock(() => runFetchFeed(platform, feed.id));
+  // 取り込むときにもスライドのページを取る（記事のサムネイル。決定の 35）
+  await runFetchFeed(platform, feed.id);
   const article = await platform.db
     .select()
     .from(articles)
@@ -161,56 +166,24 @@ async function setUp(options: {
   };
 }
 
-/**
- * 差し替えた時計の今。順番待ち（HostGate）は前の取得が終わった時刻をメモリに持つので、テストを
- * またいで時計が戻らないようにする
- */
-let clock = Date.now();
+beforeEach(() => {
+  // 取れなかったときの警告をテストの出力に出さない
+  vi.spyOn(console, "warn").mockImplementation(() => {});
+});
 
 afterEach(() => {
   vi.restoreAllMocks();
 });
 
-/** 時計を差し替え、job を動かしながら進める（同じホストへの 1 秒の間隔と、取得の期限を待たない） */
-async function withClock<T>(job: () => Promise<T>): Promise<T> {
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
-  vi.setSystemTime(clock);
-  // Node の AbortSignal.timeout は内部のタイマーを使うため、HostGate と同じ時計に合わせる
-  const timeout = vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
-    const controller = new AbortController();
-    setTimeout(() => controller.abort(new DOMException("timed out", "TimeoutError")), ms);
-    return controller.signal;
-  });
-  vi.spyOn(console, "warn").mockImplementation(() => {});
-  try {
-    let settled = false;
-    const running = job().finally(() => {
-      settled = true;
-    });
-    while (!settled) {
-      await new Promise((resolve) => setImmediate(resolve));
-      await vi.advanceTimersByTimeAsync(100);
-    }
-    return await running;
-  } finally {
-    clock = Date.now() + 60_000;
-    timeout.mockRestore();
-    vi.useRealTimers();
-  }
-}
-
 type Setup = Awaited<ReturnType<typeof setUp>>;
 
-const extract = (t: Setup) =>
-  withClock(() => runJob(t.platform, { type: "extract-page", articleId: t.article.id }));
+const extract = (t: Setup) => runJob(t.platform, { type: "extract-page", articleId: t.article.id });
 
 /** 全文の API の応答の本文（開いたときの抜き取りを含む） */
 async function pageContent(t: Setup): Promise<{ status: number; html?: string }> {
-  const res = await withClock(async () =>
-    requestApp(t.platform, `/api/v1/articles/${t.article.id}/content?source=page`, {
-      token: t.user.token,
-    }),
-  );
+  const res = await requestApp(t.platform, `/api/v1/articles/${t.article.id}/content?source=page`, {
+    token: t.user.token,
+  });
   if (res.status !== 200) return { status: res.status };
   return { status: 200, html: ((await res.json()) as { html: string }).html };
 }
@@ -322,8 +295,6 @@ describe("記事の URL が Speaker Deck のスライドのページ（docs/deci
     // スライドでない URL（プレイヤーの URL を含む）は 404 が返る
     ["404", () => new Response("Not Found", { status: 404 })],
     ["500", () => new Response("Internal Server Error", { status: 500 })],
-    // 応答を返さない（10 秒の時間切れ）
-    ["時間切れ", (_, signal) => wait(60_000, signal).then(() => oembedJson())],
     ["JSON でない", () => new Response("<html></html>")],
     ["JSON の配列", () => Response.json([{ html: `<iframe src="${PLAYER}"></iframe>` }])],
     ["64KiB を超える", () => new Response(`{"html":"${"a".repeat(65_536)}"}`)],
@@ -358,6 +329,20 @@ describe("記事の URL が Speaker Deck のスライドのページ（docs/deci
   ])("oEmbed が %s なら、印を足さない今の全文にし、抜く仕事は失敗にしない", async (_, oembed) => {
     const t = await setUp({ extractor: fakeExtractor(`<p>${ARTICLE_TEXT}</p>`), oembed });
     await extract(t);
+
+    expect(t.oembedFetches()).toEqual([oembedUrl(SLIDE_PAGE)]);
+    expect(await getPageContent(t.platform.db, t.article.id)).toMatchObject({
+      status: "extracted",
+      html: `<p>${ARTICLE_TEXT}</p>`,
+    });
+  });
+
+  it("oEmbed が 10 秒で応答を返さなければ時間切れにし、印を足さない今の全文にし、抜く仕事は失敗にしない", async () => {
+    const t = await setUp({
+      extractor: fakeExtractor(`<p>${ARTICLE_TEXT}</p>`),
+      oembed: (_, signal) => wait(60_000, signal).then(() => oembedJson()),
+    });
+    await runWithFakeClock(() => extract(t));
 
     expect(t.oembedFetches()).toEqual([oembedUrl(SLIDE_PAGE)]);
     expect(await getPageContent(t.platform.db, t.article.id)).toMatchObject({

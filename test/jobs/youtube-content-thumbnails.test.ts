@@ -1,8 +1,9 @@
 import { eq } from "drizzle-orm";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { MAX_CONTENT_BYTES } from "../../src/db/content";
 import { getPageContent } from "../../src/db/page-contents";
 import { articles } from "../../src/db/schema";
+import { hostGate, SAME_HOST_INTERVAL_MS } from "../../src/fetcher/polite-fetch";
 import { runJob } from "../../src/jobs";
 import { runFetchFeed } from "../../src/jobs/fetch-feed";
 import { findEmbedMarkers, sanitizeHtml } from "../../src/lib/sanitize-html";
@@ -15,17 +16,23 @@ import {
   createUser,
   fakeFetch,
   requestApp,
+  runWithFakeClock,
   subscribeFeed,
   unusedReadArticlePage,
+  useHostGateInterval,
 } from "../helpers";
+import { timeoutAfterWaiting } from "../timeouts";
 
 /*
  * 全文の中の YouTube の印に、oEmbed の thumbnail_url の画像を 1 枚足す（docs/decisions/content.md の 25）。
  * 抜く仕事（extract-page）と、開いたときの抜き取りから動かす。
  *
- * oEmbed は www.youtube.com へ 1 本ずつ・1 秒空けて取る（決定の 17）ので、時計を差し替えて進める。順番待ちは
- * プロセスのメモリに持つので、このファイルの中で共有する。
+ * oEmbed は www.youtube.com へ 1 本ずつ・1 秒空けて取る（決定の 17）。間隔そのものを確かめるテストのほかは、間隔を
+ * 縮めて実の時計で動かし（useHostGateInterval）、期限を確かめるテストだけを偽の時計で進める（runWithFakeClock）。
+ * 順番待ちはプロセスのメモリに持つので、このファイルの中で共有する。
  */
+
+useHostGateInterval(0);
 
 const ARTICLE_TEXT = "抜いた本文には、記事の内容が段落ごとに書かれています。".repeat(6);
 const A = 'rel="noopener noreferrer nofollow"';
@@ -100,7 +107,7 @@ async function setUp(options: {
   const user = await createUser();
   const link = options.link ?? `https://${crypto.randomUUID()}.example.com/posts/1`;
   const feedUrl = `https://${crypto.randomUUID()}.example.com/feed.xml`;
-  /** oEmbed を取りにいった時刻（時計の上） */
+  /** oEmbed を取りにいった時刻 */
   const oembedTimes: number[] = [];
   const fetched = fakeFetch((url, init) => {
     const custom = options.respond?.(url, init);
@@ -123,8 +130,8 @@ async function setUp(options: {
     pageContent: options.extractor ?? createPageContentExtractor(loadNativeModule(NATIVE_MODULE)),
   });
   const feed = await subscribeFeed(platform, { userId: user.id, url: feedUrl });
-  // 記事の URL が動画なら、取り込むときにも oEmbed を取る（content.md の 26）。同じ順番待ちに並ぶので、時計を差し替えて動かす
-  await withClock(() => runFetchFeed(platform, feed.id));
+  // 記事の URL が動画なら、取り込むときにも oEmbed を取る（content.md の 26）
+  await runFetchFeed(platform, feed.id);
   const article = await platform.db
     .select()
     .from(articles)
@@ -148,49 +155,17 @@ async function setUp(options: {
   };
 }
 
-/**
- * 差し替えた時計の今。順番待ち（HostGate）は前の取得が終わった時刻をメモリに持つので、テストを
- * またいで時計が戻らないようにする
- */
-let clock = Date.now();
+beforeEach(() => {
+  // 取れなかったときの警告をテストの出力に出さない
+  vi.spyOn(console, "warn").mockImplementation(() => {});
+});
 
 afterEach(() => {
   vi.restoreAllMocks();
 });
 
-/** 時計を差し替え、job を動かしながら進める（同じホストへの 1 秒の間隔と、取得の期限を待たない） */
-async function withClock<T>(job: () => Promise<T>): Promise<T> {
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
-  vi.setSystemTime(clock);
-  // Node の AbortSignal.timeout は内部のタイマーを使うため、HostGate と同じ時計に合わせる
-  const timeout = vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
-    const controller = new AbortController();
-    setTimeout(() => controller.abort(new DOMException("timed out", "TimeoutError")), ms);
-    return controller.signal;
-  });
-  vi.spyOn(console, "warn").mockImplementation(() => {});
-  try {
-    let settled = false;
-    const running = job().finally(() => {
-      settled = true;
-    });
-    // 抜く処理（Rust）と DB は本物の非同期なので、本物のイベントループにも番を回す。その間も時計は進むので、重いとき
-    // は回す回数が増える。回数で打ち切ると、残りの時計が進まずに仕事が止まるので、終わるまで回す（本物の時間の
-    // 上限はテストの上限で決まる）
-    while (!settled) {
-      await new Promise((resolve) => setImmediate(resolve));
-      await vi.advanceTimersByTimeAsync(100);
-    }
-    return await running;
-  } finally {
-    clock = Date.now() + 60_000;
-    timeout.mockRestore();
-    vi.useRealTimers();
-  }
-}
-
 const extract = (t: Awaited<ReturnType<typeof setUp>>) =>
-  withClock(() => runJob(t.platform, { type: "extract-page", articleId: t.article.id }));
+  runJob(t.platform, { type: "extract-page", articleId: t.article.id });
 
 async function pageContent(t: Awaited<ReturnType<typeof setUp>>) {
   const res = await requestApp(t.platform, `/api/v1/articles/${t.article.id}/content?source=page`, {
@@ -236,7 +211,7 @@ describe("全文の中の YouTube の印（docs/decisions/content.md の 25）",
     const t = await setUp({
       pageHtml: articlePage([iframe(`https://www.youtube-nocookie.com/embed/${id}`)]),
     });
-    const body = await withClock(() => pageContent(t));
+    const body = await pageContent(t);
     expect(body).toMatch(new RegExp(relay(thumbnail(id))));
     expect((await getPageContent(t.platform.db, t.article.id))?.html).toContain(
       markerWithImage(id),
@@ -259,7 +234,7 @@ describe("全文の中の YouTube の印（docs/decisions/content.md の 25）",
     ]);
   });
 
-  it("同じ動画の印がいくつあっても oEmbed は 1 回だけ取り、それぞれに足す。取るのは 12 件ちょうどまでで、13 件目からは画像なしの印のまま。www.youtube.com へは 1 本ずつ、1 秒空けて取る", async () => {
+  it("同じ動画の印がいくつあっても oEmbed は 1 回だけ取り、それぞれに足す。取るのは 12 件ちょうどまでで、13 件目からは画像なしの印のまま", async () => {
     const ids = Array.from({ length: 13 }, (_, i) => videoId(100 + i));
     const [first] = ids as [string];
     const embeds = ids.map((id) => iframe(`https://www.youtube.com/embed/${id}`));
@@ -270,9 +245,6 @@ describe("全文の中の YouTube の印（docs/decisions/content.md の 25）",
     await extract(t);
 
     expect(t.oembedFetches()).toEqual(ids.slice(0, 12));
-    for (const [index, time] of t.oembedTimes.entries()) {
-      if (index > 0) expect(time - (t.oembedTimes[index - 1] ?? 0)).toBeGreaterThanOrEqual(1_000);
-    }
     const html = (await getPageContent(t.platform.db, t.article.id))?.html ?? "";
     expect(html.split(markerWithImage(first)).length - 1).toBe(3);
     for (const id of ids.slice(1, 12)) expect(html).toContain(markerWithImage(id));
@@ -280,11 +252,49 @@ describe("全文の中の YouTube の印（docs/decisions/content.md の 25）",
     expect(html).not.toContain(thumbnail(ids[12] ?? ""));
   });
 
+  it(
+    "www.youtube.com へは 1 本ずつ、本番と同じ 1 秒空けて取る",
+    async () => {
+      // このテストだけ、間隔を本番の値に戻して実の時計で待つ
+      onTestFinished(hostGate.overrideInterval(SAME_HOST_INTERVAL_MS));
+      const ids = Array.from({ length: 3 }, (_, i) => videoId(150 + i));
+      const t = await setUp({
+        pageHtml: articlePage(ids.map((id) => iframe(`https://www.youtube.com/embed/${id}`))),
+      });
+      await extract(t);
+
+      expect(t.oembedFetches()).toEqual(ids);
+      for (const [index, time] of t.oembedTimes.entries()) {
+        // タイマーと Date.now の刻みの差の分だけ緩める
+        if (index > 0) {
+          expect(time - (t.oembedTimes[index - 1] ?? 0)).toBeGreaterThanOrEqual(
+            SAME_HOST_INTERVAL_MS - 5,
+          );
+        }
+      }
+    },
+    timeoutAfterWaiting(3 * SAME_HOST_INTERVAL_MS),
+  );
+
+  it("oEmbed が 10 秒で応答を返さなければ時間切れにし、画像なしの印のまま全文を保存する", async () => {
+    const id = videoId(4);
+    const t = await setUp({
+      pageHtml: articlePage([iframe(`https://www.youtube.com/embed/${id}`)]),
+      // 応答は 20 秒後。10 秒の時間切れより遅く、全体の期限より早いので、10 秒で切れなければ取れてしまう
+      oembed: (id, signal) => wait(20_000, signal).then(() => oembedJson(id)),
+    });
+    await runWithFakeClock(() => extract(t));
+
+    const row = await getPageContent(t.platform.db, t.article.id);
+    expect(row?.status).toBe("extracted");
+    expect(row?.html).toContain(marker(id));
+    expect(row?.html).not.toContain("<img");
+    expect(t.oembedFetches()).toEqual([id]);
+  });
+
   it.each<[string, Oembed]>([
     ["404", () => new Response("Not Found", { status: 404 })],
     ["401", () => new Response("Unauthorized", { status: 401 })],
-    // 応答を返さない（10 秒の時間切れ）
-    ["時間切れ", (_, signal) => wait(60_000, signal).then(() => new Response("{}"))],
     ["JSON でない", () => new Response("<html></html>")],
     ["JSON の配列", () => Response.json([{ thumbnail_url: thumbnail("x") }])],
     ["thumbnail_url が文字列でない", (id) => oembedJson(id, { thumbnail_url: 1 })],
@@ -437,7 +447,7 @@ describe("上限を Imgur の投稿のページ（22）と本文の画像（20�
       pageHtml: articlePage(ids.map((id) => iframe(`https://www.youtube.com/embed/${id}`))),
       oembed: (id, signal) => wait(8_000, signal).then(() => oembedJson(id)),
     });
-    await extract(t);
+    await runWithFakeClock(() => extract(t));
 
     const fetched = t.oembedFetches();
     expect(fetched.length).toBeGreaterThanOrEqual(5);

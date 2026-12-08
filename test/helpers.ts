@@ -8,7 +8,7 @@ import path from "node:path";
 import type { Client } from "@libsql/client";
 import { drizzle } from "drizzle-orm/libsql";
 import { SQLiteSyncDialect } from "drizzle-orm/sqlite-core";
-import { afterAll, beforeAll, vi } from "vitest";
+import { afterAll, beforeAll, onTestFinished, vi } from "vitest";
 import { createApp } from "../src/app";
 import type { Database } from "../src/db";
 import { DB_NOW_MS } from "../src/db/clock";
@@ -18,7 +18,7 @@ import { nextSeq } from "../src/db/seq";
 import { createSession } from "../src/db/sessions";
 import { subscribeMany } from "../src/db/subscriptions";
 import { createAccessToken } from "../src/db/tokens";
-import { hostGate } from "../src/fetcher/polite-fetch";
+import { hostGate, SAME_HOST_INTERVAL_MS } from "../src/fetcher/polite-fetch";
 import type { Job } from "../src/jobs/job";
 import type {
   ArticleAnalysisInput,
@@ -511,4 +511,57 @@ export function useHostGateInterval(ms: number): void {
     restore?.();
     restore = undefined;
   });
+}
+
+/**
+ * 偽の時計を進めながら job を動かし、終わるのを待つ。取得の期限（順番待ちを含めた打ち切り、1 回の取得の時間切れ）を
+ * 確かめるテストだけが使う。期限を確かめないテストは使わず、実の時計で動かす（同じホストの間隔は useHostGateInterval
+ * で縮める）。偽の時計を進めながら仕事の終わりを待つループは、ここにだけ置く。
+ *
+ * - 差し替えるのは setTimeout・clearTimeout・Date と AbortSignal.timeout（Node の AbortSignal.timeout は内部の
+ *   タイマーを使い、偽の setTimeout では進まないため）
+ * - 同じホストの間隔は、動かしている間だけ本番の値にする。期限までに取れる件数は、間隔で決まるため
+ * - 順番（hostGate）が覚えた前の取得の時刻は、始める前と終えたあとに捨てる。始める前は、前のテストの取得との間隔を
+ *   期限の中で待たないため。終えたあとは、偽の時計が実の時刻より先へ進むので、覚えたままにすると、あとの実の時計の
+ *   テストがその差の分を実際に待つため
+ * - 時計は step ミリ秒ずつ進め、その間に本物のイベントループにも番を回す（抜く処理と DB は本物の非同期）。回数では
+ *   打ち切らない。打ち切ると、負荷で本物の処理が延びたときに、偽の時計が止まったまま仕事が待ち続ける。本当に止まった
+ *   ときは、テストの時間の上限で落ちる
+ * - テストが時間の上限で落ちて、ここが戻らなくても、テストの終わり（onTestFinished）で差し替えをすべて戻し、取り
+ *   残されたループを止める。止めないと、ループが次のテストの偽の時計まで進める
+ */
+export async function runWithFakeClock<T>(job: () => Promise<T>, step = 100): Promise<T> {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  const timeout = vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+    const controller = new AbortController();
+    setTimeout(() => controller.abort(new DOMException("timed out", "TimeoutError")), ms);
+    return controller.signal;
+  });
+  const restoreInterval = hostGate.overrideInterval(SAME_HOST_INTERVAL_MS);
+  hostGate.forgetHosts();
+  let stopped = false;
+  const stop = () => {
+    if (stopped) return;
+    stopped = true;
+    timeout.mockRestore();
+    vi.useRealTimers();
+    restoreInterval();
+    hostGate.forgetHosts();
+  };
+  onTestFinished(stop);
+  try {
+    let settled = false;
+    const running = job().finally(() => {
+      settled = true;
+    });
+    while (!settled) {
+      await new Promise((resolve) => setImmediate(resolve));
+      // テストが終わって差し替えを戻したあとは、時計を進めない（次のテストの偽の時計かもしれない）
+      if (stopped) throw new Error("the test finished before the job settled");
+      await vi.advanceTimersByTimeAsync(step);
+    }
+    return await running;
+  } finally {
+    stop();
+  }
 }

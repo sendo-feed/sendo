@@ -1,5 +1,5 @@
 import { eq } from "drizzle-orm";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { MAX_CONTENT_BYTES } from "../../src/db/content";
 import { getPageContent } from "../../src/db/page-contents";
 import { articles } from "../../src/db/schema";
@@ -15,8 +15,10 @@ import {
   createUser,
   fakeFetch,
   requestApp,
+  runWithFakeClock,
   subscribeFeed,
   unusedReadArticlePage,
+  useHostGateInterval,
 } from "../helpers";
 
 /*
@@ -24,13 +26,16 @@ import {
  * 画像を足す（docs/decisions/content.md の 22）。投稿のページの応答は、#196 の調査で確かめた形を
  * 合成の HTML で写す（実物の HTML は使わない）。
  *
- * 投稿のページへの取得は、同じホスト（imgur.com）へ 1 秒空けて 1 本ずつ動く（決定の 17）ので、
- * 時計を差し替えて進める。robots.txt と順番待ちはプロセスのメモリに持つので、このファイルの中で共有する。
+ * 投稿のページへの取得は、同じホスト（imgur.com）へ 1 秒空けて 1 本ずつ動く（決定の 17）。期限を確かめないテストは、
+ * 間隔を縮めて実の時計で動かし（useHostGateInterval）、期限を確かめるテストだけを偽の時計で進める（runWithFakeClock）。
+ * robots.txt と順番待ちはプロセスのメモリに持つので、このファイルの中で共有する。
  */
 
 const ARTICLE_TEXT = "抜いた本文には、記事の内容が段落ごとに書かれています。".repeat(6);
 const A = 'rel="noopener noreferrer nofollow"';
 const ROBOTS = "User-agent: *\nDisallow: /blocked\n";
+
+useHostGateInterval(0);
 
 type Meta = { property?: string; name?: string; content: string };
 const postPage = (meta: Meta[]) =>
@@ -170,48 +175,9 @@ async function setUp(options: {
   };
 }
 
-/**
- * 差し替えた時計の今。順番待ち（HostGate）は前の取得が終わった時刻をメモリに持つので、テストを
- * またいで時計が戻らないようにする
- */
-let clock = Date.now();
-
-// テストが時間の上限で落ちて extractWithClock の finally が走らなくても、偽の時計と差し替えを残さない。
-// 残すと、取り残されたループが次のテストの偽の時計まで進める
-afterEach(() => {
-  vi.useRealTimers();
-  vi.restoreAllMocks();
-});
-
-/** 抜く仕事を、時計を進めながら動かす（同じホストへの 1 秒の間隔と、取得の期限を待たない） */
-async function extractWithClock(platform: Platform, articleId: string) {
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
-  vi.setSystemTime(clock);
-  // Node の AbortSignal.timeout は内部のタイマーを使うため、HostGate と同じ時計に合わせる
-  const timeout = vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
-    const controller = new AbortController();
-    setTimeout(() => controller.abort(new DOMException("timed out", "TimeoutError")), ms);
-    return controller.signal;
-  });
-  try {
-    let settled = false;
-    const job = runJob(platform, { type: "extract-page", articleId }).finally(() => {
-      settled = true;
-    });
-    // 回数では打ち切らない。打ち切ると、負荷で本物の処理が延びて回数が足りなくなったときに、偽の時計が止まった
-    // まま仕事が待ち続ける。本当に止まったときは、テストの時間の上限で落ちる
-    while (!settled) {
-      // 抜く処理（Rust）と DB は本物の非同期なので、本物のイベントループにも番を回す
-      await new Promise((resolve) => setImmediate(resolve));
-      await vi.advanceTimersByTimeAsync(100);
-    }
-    await job;
-  } finally {
-    clock = Date.now() + 60_000;
-    timeout.mockRestore();
-    vi.useRealTimers();
-  }
-}
+/** 抜く仕事を動かす（本番と同じく、ジョブの表の入口から） */
+const extract = (platform: Platform, articleId: string) =>
+  runJob(platform, { type: "extract-page", articleId });
 
 async function pageContent(t: Awaited<ReturnType<typeof setUp>>) {
   const res = await requestApp(t.platform, `/api/v1/articles/${t.article.id}/content?source=page`, {
@@ -235,7 +201,7 @@ describe("Imgur の投稿のページを書いた公式埋め込み（ページ�
         embed("//imgur.com/gallery/Vid3"),
       ]),
     });
-    await extractWithClock(t.platform, t.article.id);
+    await extract(t.platform, t.article.id);
 
     const row = await getPageContent(t.platform.db, t.article.id);
     expect(row?.status).toBe("extracted");
@@ -271,7 +237,7 @@ describe("Imgur の投稿のページを書いた公式埋め込み（ページ�
 
   it("http の記事のスキームのない書き方は、http のまま取りにいき、https へのリダイレクトをたどる", async () => {
     const t = await setUp({ scheme: "http", pageHtml: articlePage([embed("//imgur.com/Img1")]) });
-    await extractWithClock(t.platform, t.article.id);
+    await extract(t.platform, t.article.id);
 
     const row = await getPageContent(t.platform.db, t.article.id);
     expect(row?.html).toContain(
@@ -283,7 +249,7 @@ describe("Imgur の投稿のページを書いた公式埋め込み（ページ�
   it("取れない・使えない投稿は、画像を足さずにリンクだけを残し、本文は保存する", async () => {
     const posts = ["Dead4", "Idless5", "Type6", "Bad7", "blocked8", "Err9", "Slow10", "Missing11"];
     const t = await setUp({ pageHtml: articlePage(posts.map((id) => embed(`//imgur.com/${id}`))) });
-    await extractWithClock(t.platform, t.article.id);
+    await runWithFakeClock(() => extract(t.platform, t.article.id));
 
     const row = await getPageContent(t.platform.db, t.article.id);
     expect(row?.status).toBe("extracted");
@@ -304,7 +270,7 @@ describe("Imgur の投稿のページを書いた公式埋め込み（ページ�
     const embeds = Array.from({ length: 13 }, (_, i) => embed(`//imgur.com/N${i + 1}`));
     embeds.splice(1, 0, embed("https://imgur.com/N1?ref=again"));
     const t = await setUp({ pageHtml: articlePage(embeds) });
-    await extractWithClock(t.platform, t.article.id);
+    await extract(t.platform, t.article.id);
 
     expect(t.postFetches()).toEqual(
       Array.from({ length: 12 }, (_, i) => `https://imgur.com/N${i + 1}`),
@@ -340,7 +306,7 @@ describe("Imgur の投稿のページを書いた公式埋め込み（ページ�
         return new Response(JPEG, { headers: { "content-type": "image/jpeg" } });
       },
     });
-    await extractWithClock(t.platform, t.article.id);
+    await extract(t.platform, t.article.id);
 
     expect(t.postFetches()).toEqual(["https://imgur.com/Img1"]);
     expect(t.calls.map(({ url }) => url).filter((url) => url.startsWith(photos))).toEqual([
@@ -384,7 +350,7 @@ describe("Imgur の投稿のページを書いた公式埋め込み（ページ�
         return new Response(JPEG, { headers: { "content-type": "image/jpeg" } });
       },
     });
-    await extractWithClock(t.platform, t.article.id);
+    await extract(t.platform, t.article.id);
 
     // 期限（45 秒）には届かず、回数で止まる
     expect(t.postFetches().filter((url) => url.includes("/hop2/")).length).toBeGreaterThanOrEqual(
@@ -421,7 +387,7 @@ describe("Imgur の投稿のページを書いた公式埋め込み（ページ�
         `<p><a href="${photos}/view.html"><img src="${photos}/thumb.jpg"></a></p>`,
       ]),
     });
-    await extractWithClock(t.platform, t.article.id);
+    await runWithFakeClock(() => extract(t.platform, t.article.id));
 
     // 1 件に 9 秒（応答 8 秒と、同じホストへの間隔 1 秒）かかり、45 秒の期限までに 5〜6 件
     const fetched = t.postFetches();
@@ -445,7 +411,7 @@ describe("Imgur の投稿のページを調べない場合", () => {
 
   it("サニタイズしたあとで 100 文字に満たない本文では、取りにいかない", async () => {
     const t = await setUp({ extractor: fakeExtractor(`<p>短い</p>${embed("//imgur.com/Img1")}`) });
-    await extractWithClock(t.platform, t.article.id);
+    await extract(t.platform, t.article.id);
 
     expect((await getPageContent(t.platform.db, t.article.id))?.status).toBe("failed");
     expect(t.postFetches()).toEqual([]);
@@ -474,7 +440,7 @@ describe("Imgur の投稿のページを調べない場合", () => {
     expect(size(extracted, true)).toBe(MAX_CONTENT_BYTES + over);
     expect(size(extracted, false)).toBeLessThanOrEqual(MAX_CONTENT_BYTES);
     const t = await setUp({ extractor: fakeExtractor(extracted) });
-    await extractWithClock(t.platform, t.article.id);
+    await extract(t.platform, t.article.id);
 
     expect(t.postFetches()).toEqual([post]);
     const row = await getPageContent(t.platform.db, t.article.id);
@@ -498,7 +464,7 @@ describe("Imgur の投稿のページを調べない場合", () => {
     const t = await setUp({
       pageHtml: articlePage([embed("https://i.imgur.com/Img1.jpeg", "View post on imgur.com")]),
     });
-    await extractWithClock(t.platform, t.article.id);
+    await extract(t.platform, t.article.id);
 
     expect(t.postFetches()).toEqual([]);
     expect((await getPageContent(t.platform.db, t.article.id))?.html).toContain(
