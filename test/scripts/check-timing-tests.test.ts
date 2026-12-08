@@ -136,6 +136,28 @@ describe("速さを確かめるテストの組の検査", () => {
     expect(Date.now() - s).toBeLessThan(1000);`,
     ],
     [
+      "入れ子のテンプレートと、HTML の閉じタグのあとで比べる",
+      `    const items = ["a"];
+    const html = \`<ul>\${items.map((x) => \`<li>\${x}</li>\`).join("")}</ul>\`;
+    expect(html).toContain("<li>");
+    const s = Date.now();
+    expect(Date.now() - s).toBeLessThan(100);`,
+    ],
+    [
+      "TypeScript の null でない印のあとの割り算のあとで比べる",
+      `    const m = new Map([["k", 4]]);
+    const x = m.get("k")! / 2;
+    const q = "/";
+    expect(x + q.length).toBe(3);
+    const s = Date.now();
+    expect(Date.now() - s).toBeLessThan(100);`,
+    ],
+    [
+      "型の注釈を付けた始まりの時刻から引いて比べる",
+      `    const started: number = performance.now();
+    expect(performance.now() - started).toBeLessThan(100);`,
+    ],
+    [
       "オブジェクトの欄に入れた経過を比べる",
       `    const started = Date.now();
     const timed = { ms: Date.now() - started };
@@ -207,13 +229,14 @@ timingDescribe("足したまとまり", () => {
     expect(result.status).toBe(0);
   });
 
-  it("上限ではなく下限（toBeGreaterThan）と比べるのは、速さの上限でないので通る", () => {
+  it("上限ではなく下限（toBeGreaterThan、真偽の >=）と比べるのは、速さの上限でないので通る", () => {
     const result = checkChange((root) =>
       edit(
         root,
         PLAIN,
         appendTest(`    const started = Date.now();
-    expect(Date.now() - started).toBeGreaterThanOrEqual(0);`),
+    expect(Date.now() - started).toBeGreaterThanOrEqual(0);
+    expect(Date.now() - started >= 0).toBe(true);`),
       ),
     );
     expect(result.status).toBe(0);

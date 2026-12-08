@@ -35,7 +35,8 @@ const NOT_REAL_TIME_MARK = "check-timing-tests: 実の時間でない";
 const MATCHER =
   /\)\s*\.\s*(toBeLessThan|toBeLessThanOrEqual|toBeGreaterThan|toBeGreaterThanOrEqual|toBe|toBeTruthy)\s*\(/g;
 /** 今の時刻だけを入れた名前（`t = Date.now();`） */
-const NOW_NAME = /\b([A-Za-z_$][\w$]*)\s*=\s*(?:Date|performance)\.now\(\)\s*(?=[;,)\n])/g;
+const NOW_NAME =
+  /\b([A-Za-z_$][\w$]*)\s*(?::\s*number\s*)?=\s*(?:Date|performance)\.now\(\)\s*(?=[;,)\n])/g;
 /** 名前に値を入れる形（`x = …`、`x += …`、`x: …`）と、配列に積む形（`x.push(…`）。値は行の終わりまで */
 const ASSIGNMENTS = [
   /\b([A-Za-z_$][\w$]*)\s*(?:[-+*/]?=(?![=>])|:)([^;\n]*)/g,
@@ -43,7 +44,7 @@ const ASSIGNMENTS = [
 ];
 /** 正規表現のリテラルが始まりうる、直前の記号と語 */
 const BEFORE_REGEX =
-  /(?:^|[(,=:[!&|?{};+\-*%<>~^]|\b(?:return|typeof|case|in|of|void|delete|throw|new|yield|await))\s*$/;
+  /(?:[(,=:[!&|?{};+\-*%<>~^]|\b(?:return|typeof|case|in|of|void|delete|throw|new|yield|await))$/;
 /** 呼び出しの中なら timing の組で流れる名前（timingTest(、timingTest.concurrent( など） */
 const TIMING_CALL = /\b(?:timingTest|timingDescribe)(?:\s*\.\s*[A-Za-z_$][\w$]*)*\s*$/;
 const TIMING_USE = /\b(?:timingTest|timingDescribe)\b/;
@@ -83,36 +84,59 @@ function testFiles(root) {
 }
 
 /**
- * コメントと、文字列（'、"、`）の中身を、同じ長さの空白に置き換える（改行と引用符は残す）。括弧を数えるときに、
- * 文字列やコメントの中の括弧を数えないため。テンプレートの ${…} の中も文字列として空白にする
+ * コメントと、文字列（'、"、`）と正規表現のリテラルの中身を、同じ長さの空白に置き換える（改行と区切りの記号は
+ * 残す）。括弧を数えるときに、中の括弧や引用符を数えないため。テンプレートの ${…} の中はコードとして読む
+ * （入れ子のテンプレートも）
  */
 export function blankCommentsAndStrings(text) {
   let out = "";
-  let quote = null;
+  // 読んでいる場所の入れ子。"code" の要素は ${ で開いた中の { の深さを持つ。いちばん外はコード
+  const stack = [{ kind: "code", depth: 0 }];
+  const blank = (from, to) => text.slice(from, to).replace(/[^\n]/g, " ");
   for (let i = 0; i < text.length; i += 1) {
     const char = text[i];
-    if (quote) {
+    const top = stack[stack.length - 1];
+    if (top.kind === "template") {
       if (char === "\\") {
-        out += text[i + 1] === "\n" ? " \n" : "  ";
+        out += blank(i, i + 2);
         i += 1;
-      } else if (char === quote) {
+      } else if (char === "`") {
         out += char;
-        quote = null;
+        stack.pop();
+      } else if (char === "$" && text[i + 1] === "{") {
+        out += "${";
+        i += 1;
+        stack.push({ kind: "code", depth: 0 });
       } else {
         out += char === "\n" ? "\n" : " ";
       }
     } else if (char === "/" && text[i + 1] === "/") {
       const end = text.indexOf("\n", i);
       const stop = end < 0 ? text.length : end;
-      out += " ".repeat(stop - i);
+      out += blank(i, stop);
       i = stop - 1;
     } else if (char === "/" && text[i + 1] === "*") {
       const end = text.indexOf("*/", i + 2);
       const stop = end < 0 ? text.length : end + 2;
-      out += text.slice(i, stop).replace(/[^\n]/g, " ");
+      out += blank(i, stop);
       i = stop - 1;
-    } else if (char === "/" && BEFORE_REGEX.test(out.slice(-40))) {
-      // 正規表現のリテラル。中の引用符や括弧を数えないよう、中身を空白にする（フラグはそのまま残る）
+    } else if (char === "'" || char === '"') {
+      let j = i + 1;
+      while (j < text.length && text[j] !== char && text[j] !== "\n") j += text[j] === "\\" ? 2 : 1;
+      out += `${char}${blank(i + 1, Math.min(j, text.length))}${text[j] === char ? char : ""}`;
+      i = text[j] === char ? j : j - 1;
+    } else if (char === "`") {
+      out += char;
+      stack.push({ kind: "template" });
+    } else if (char === "{") {
+      out += char;
+      top.depth += 1;
+    } else if (char === "}") {
+      out += char;
+      if (top.depth > 0) top.depth -= 1;
+      else if (stack.length > 1) stack.pop();
+    } else if (char === "/" && startsRegex(out)) {
+      // 正規表現のリテラル。中身を空白にする（フラグはそのまま残る）
       let j = i + 1;
       let inClass = false;
       for (; j < text.length && text[j] !== "\n"; j += 1) {
@@ -121,18 +145,28 @@ export function blankCommentsAndStrings(text) {
         else if (text[j] === "]") inClass = false;
         else if (text[j] === "/" && !inClass) break;
       }
-      if (j >= text.length || text[j] !== "/") {
-        out += char;
-      } else {
-        out += `/${" ".repeat(j - i - 1)}/`;
+      if (text[j] === "/") {
+        out += `/${blank(i + 1, j)}/`;
         i = j;
+      } else {
+        out += char;
       }
     } else {
-      if (char === "'" || char === '"' || char === "`") quote = char;
       out += char;
     }
   }
   return out;
+}
+
+/** ここまでのコード（コメントと文字列は空白にしたもの）のあとの / が、正規表現のリテラルの始まりか */
+function startsRegex(code) {
+  const before = code.trimEnd();
+  if (before === "") return true;
+  // a++ / 2、a-- / 2 は割り算
+  if (/(?:\+\+|--)$/.test(before)) return false;
+  // m.get(k)! / 2（TypeScript の null でない印）は割り算
+  if (/[\w$)\]]!$/.test(before)) return false;
+  return BEFORE_REGEX.test(before.slice(-20));
 }
 
 /** `)` の位置から、対になる `(` の位置を返す。見つからなければ -1 */
@@ -225,6 +259,14 @@ export function elapsedOf(code) {
   }
 }
 
+/** 経過 < 上限、上限 > 経過 の形か（下限の 経過 > 下限 は外す） */
+function boundsAbove(text, measured) {
+  const compared = /^([^<>]*?)(<=?|(?<!=)>=?)([^<>]*)$/.exec(text);
+  if (!compared) return false;
+  const [, left, operator, right] = compared;
+  return operator.startsWith("<") ? measured(left) : measured(right);
+}
+
 /** 実の時間を上限と比べる expect のうち、timing の組で流れないものの行と中身を返す */
 export function findUnsortedTimingExpects(source) {
   const code = blankCommentsAndStrings(source);
@@ -247,8 +289,7 @@ export function findUnsortedTimingExpects(source) {
       (/^toBeGreaterThan/.test(match[1]) && measured(expected) && !measured(actual)) ||
       // expect(経過 < 上限).toBe(true)
       ((match[1] === "toBeTruthy" || (match[1] === "toBe" && /^\s*true\s*$/.test(expected))) &&
-        measured(actual) &&
-        /<|(?<!=)>/.test(actual));
+        boundsAbove(actual, measured));
     if (!upperBound || insideTimingCall(code, open)) continue;
     const line = lineOf(code, open);
     const marked = [lines[line - 1], lines[line - 2]].some((text) =>
