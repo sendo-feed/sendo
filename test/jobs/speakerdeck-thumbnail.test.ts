@@ -319,7 +319,8 @@ describe("RSS のフィードの Speaker Deck のスライドの記事（docs/de
     const t = await setup(
       () => [{ link: slideUrl(1) }],
       async (url, init) => {
-        await wait(60_000, init?.signal);
+        // 応答は 20 秒後。10 秒の時間切れより遅く、全体の期限より早いので、10 秒で切れなければ取れてしまう
+        await wait(20_000, init?.signal);
         return defaultPage(url, init);
       },
     );

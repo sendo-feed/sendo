@@ -417,7 +417,8 @@ describe("RSS のフィードの YouTube の動画の記事（docs/decisions/con
     const t = await setup(
       () => lobstersRss([{ link: `https://youtu.be/${videoId(1)}` }]),
       async (id, init) => {
-        await wait(60_000, init?.signal);
+        // 応答は 20 秒後。10 秒の時間切れより遅く、全体の期限より早いので、10 秒で切れなければ取れてしまう
+        await wait(20_000, init?.signal);
         return oembedJson(id);
       },
     );

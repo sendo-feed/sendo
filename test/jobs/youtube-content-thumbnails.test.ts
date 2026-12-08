@@ -280,7 +280,8 @@ describe("全文の中の YouTube の印（docs/decisions/content.md の 25）",
     const id = videoId(4);
     const t = await setUp({
       pageHtml: articlePage([iframe(`https://www.youtube.com/embed/${id}`)]),
-      oembed: (_, signal) => wait(60_000, signal).then(() => new Response("{}")),
+      // 応答は 20 秒後。10 秒の時間切れより遅く、全体の期限より早いので、10 秒で切れなければ取れてしまう
+      oembed: (id, signal) => wait(20_000, signal).then(() => oembedJson(id)),
     });
     await runWithFakeClock(() => extract(t));
 

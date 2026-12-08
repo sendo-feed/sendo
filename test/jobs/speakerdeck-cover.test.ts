@@ -342,7 +342,8 @@ describe("全文の中の Speaker Deck の印の表紙の画像（docs/decisions
     const id = slideId(3);
     const t = await setUp({
       pageHtml: articlePage([slideIframe(player(id))]),
-      player: (id, signal) => wait(60_000, signal).then(() => html(playerPage(cover(id)))),
+      // 応答は 20 秒後。10 秒の時間切れより遅く、全体の期限より早いので、10 秒で切れなければ取れてしまう
+      player: (id, signal) => wait(20_000, signal).then(() => html(playerPage(cover(id)))),
     });
     await runWithFakeClock(() => extract(t));
 
