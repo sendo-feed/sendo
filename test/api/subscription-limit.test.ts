@@ -14,7 +14,11 @@ import {
   recordingSyncUpdates,
   requestApp,
   statementHook,
+  useHostGateInterval,
 } from "../helpers";
+
+// 同じホストへの取得の間隔は確かめないので、1 秒を待たない（間隔は test/jobs/page-content.test.ts などで確かめる）
+useHostGateInterval(0);
 
 /*
  * 利用者ごとの購読の数の上限（docs/decisions/subscriptions.md）。REST の購読と OPML の取り込み。MCP は

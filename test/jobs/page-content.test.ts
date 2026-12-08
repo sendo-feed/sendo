@@ -7,6 +7,7 @@ import {
   recordFailedPageContent,
 } from "../../src/db/page-contents";
 import { articles } from "../../src/db/schema";
+import { hostGate } from "../../src/fetcher/polite-fetch";
 import { runJob } from "../../src/jobs";
 import { runFetchFeed } from "../../src/jobs/fetch-feed";
 import type { PageContentExtractor, Platform } from "../../src/platform";
@@ -20,12 +21,26 @@ import {
   requestApp,
   subscribeFeed,
   unusedReadArticlePage,
+  useHostGateInterval,
 } from "../helpers";
 
 /*
  * 記事のページの本文（docs/decisions/content.md の 10〜15）。抜く処理（Rust）は差し替えて、
  * それ以外（仕事、DB での読み書き、API）を確かめる。Rust の処理は test/platform/node/ で確かめる。
+ *
+ * 同じホストへの取得の間隔（docs/decisions/content.md の 17）は、ファイル全体では待たない（useHostGateInterval）。
+ * 間隔で期限までに拡大できる枚数が決まることを確かめる「同じホストへの取得が N ms かかるとき」だけ、その describe の
+ * 中で本番の間隔（1 秒）に戻す。describe を出ると 0 に戻り、ほかのテストには漏れない
  */
+
+/**
+ * 本番の hostGate の間隔。ファイルを読んだとき（どの beforeAll よりも前）に読むので、下の useHostGateInterval(0) で
+ * 縮める前の値になる（テストのファイルごとにモジュールを読み直す、Vitest の既定の isolate が前提）。決まった数ではなく hostGate から読むのは、本番の間隔が変わったら（0 にしたら）、間隔を
+ * 確かめるテストも同じ値で流れて落ちるようにするため
+ */
+const PRODUCTION_HOST_INTERVAL_MS = hostGate.intervalMs;
+
+useHostGateInterval(0);
 
 const PAGE_HTML = "<html><body><article><p>ページの本文</p></article></body></html>";
 const ARTICLE_TEXT = "抜いた本文には、記事の内容が段落ごとに書かれています。".repeat(6);
@@ -345,101 +360,105 @@ describe("取り込んだときに抜く", () => {
 });
 
 describe("画像を拡大したあとの本文", () => {
-  it.each([
-    { latency: 0, enlarged: 9, lastFetchAt: 26_000, abortsBody: false },
-    { latency: 750, enlarged: 8, lastFetchAt: 43_750, abortsBody: false },
-    { latency: 950, enlarged: 7, lastFetchAt: 44_850, abortsBody: true },
-  ])(
-    "同じホストへの取得が $latency ms かかるとき、期限までの $enlarged 枚を拡大する",
-    async ({ latency, enlarged, lastFetchAt, abortsBody }) => {
-      const origin = `https://${crypto.randomUUID()}.example.com`;
-      const images = Array.from({ length: 9 }, (_, index) => ({
-        thumbnail: `${origin}/thumb-${index}.jpg`,
-        target: `${origin}/view-${index}.html`,
-        full: `${origin}/full-${index}.jpg`,
-      }));
-      const tags = (image: (typeof images)[number], src: string) =>
-        `<a href="${image.target}" rel="noopener noreferrer nofollow"><img src="${src}"></a>`;
-      const t = await setUp({
-        extracted: `<p>${ARTICLE_TEXT}</p>${images.map((image) => tags(image, image.thumbnail)).join("")}`,
-      });
-      t.page.extractor.images = {
-        links: async () => images,
-        candidates: async ({ url }) =>
-          images.filter((image) => image.target === url).map(({ full }) => full),
-        compare: async (_thumbnail, full) => ({ eligible: true, matches: full !== null }),
-        replace: async (html, link, full) => html.replace(link.thumbnail, full),
-        leadImages: async () => ({ lead: [], later: [] }),
-        samePicture: async () => false,
-        removeImage: async (html) => html,
-      };
-      const firstImageFetch = Promise.withResolvers<number>();
-      const fetched: { url: string; startedAt: number }[] = [];
-      const readAbortedAt: number[] = [];
-      const fetchPage = t.platform.fetch;
-      t.platform.fetch = async (input, init) => {
-        const url = String(input);
-        if (!url.startsWith(`${origin}/`)) return fetchPage(input, init);
-        if (url === `${origin}/robots.txt`) return new Response(null, { status: 404 });
+  describe("同じホストへの取得の間隔（本番と同じ 1 秒）", () => {
+    useHostGateInterval(PRODUCTION_HOST_INTERVAL_MS);
 
-        const startedAt = Date.now();
-        fetched.push({ url, startedAt });
-        firstImageFetch.resolve(startedAt);
-        const isHtml = url.endsWith(".html");
-        const bytes = isHtml ? new TextEncoder().encode("<img>") : JPEG;
-        const headers = { "content-type": isHtml ? "text/html" : "image/jpeg" };
-        if (latency === 0) return new Response(bytes, { headers });
-
-        const signal = init?.signal;
-        const stream = new ReadableStream<Uint8Array>({
-          start(controller) {
-            const timer = setTimeout(() => {
-              signal?.removeEventListener("abort", abort);
-              controller.enqueue(bytes);
-              controller.close();
-            }, latency);
-            function abort() {
-              clearTimeout(timer);
-              readAbortedAt.push(Date.now());
-              controller.error(signal?.reason);
-            }
-            signal?.addEventListener("abort", abort, { once: true });
-          },
+    it.each([
+      { latency: 0, enlarged: 9, lastFetchAt: 26_000, abortsBody: false },
+      { latency: 750, enlarged: 8, lastFetchAt: 43_750, abortsBody: false },
+      { latency: 950, enlarged: 7, lastFetchAt: 44_850, abortsBody: true },
+    ])(
+      "同じホストへの取得が $latency ms かかるとき、期限までの $enlarged 枚を拡大する",
+      async ({ latency, enlarged, lastFetchAt, abortsBody }) => {
+        const origin = `https://${crypto.randomUUID()}.example.com`;
+        const images = Array.from({ length: 9 }, (_, index) => ({
+          thumbnail: `${origin}/thumb-${index}.jpg`,
+          target: `${origin}/view-${index}.html`,
+          full: `${origin}/full-${index}.jpg`,
+        }));
+        const tags = (image: (typeof images)[number], src: string) =>
+          `<a href="${image.target}" rel="noopener noreferrer nofollow"><img src="${src}"></a>`;
+        const t = await setUp({
+          extracted: `<p>${ARTICLE_TEXT}</p>${images.map((image) => tags(image, image.thumbnail)).join("")}`,
         });
-        return new Response(stream, { headers });
-      };
+        t.page.extractor.images = {
+          links: async () => images,
+          candidates: async ({ url }) =>
+            images.filter((image) => image.target === url).map(({ full }) => full),
+          compare: async (_thumbnail, full) => ({ eligible: true, matches: full !== null }),
+          replace: async (html, link, full) => html.replace(link.thumbnail, full),
+          leadImages: async () => ({ lead: [], later: [] }),
+          samePicture: async () => false,
+          removeImage: async (html) => html,
+        };
+        const firstImageFetch = Promise.withResolvers<number>();
+        const fetched: { url: string; startedAt: number }[] = [];
+        const readAbortedAt: number[] = [];
+        const fetchPage = t.platform.fetch;
+        t.platform.fetch = async (input, init) => {
+          const url = String(input);
+          if (!url.startsWith(`${origin}/`)) return fetchPage(input, init);
+          if (url === `${origin}/robots.txt`) return new Response(null, { status: 404 });
 
-      vi.useFakeTimers();
-      // Node の AbortSignal.timeout は内部のタイマーを使うため、HostGate と同じ時計に合わせる。
-      const timeout = vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
-        const controller = new AbortController();
-        setTimeout(() => controller.abort(), ms);
-        return controller.signal;
-      });
-      try {
-        const job = runJob(t.platform, { type: "extract-page", articleId: t.article.id });
-        const startedAt = await firstImageFetch.promise;
-        await vi.advanceTimersByTimeAsync(45_000 + 1_000);
-        await job;
+          const startedAt = Date.now();
+          fetched.push({ url, startedAt });
+          firstImageFetch.resolve(startedAt);
+          const isHtml = url.endsWith(".html");
+          const bytes = isHtml ? new TextEncoder().encode("<img>") : JPEG;
+          const headers = { "content-type": isHtml ? "text/html" : "image/jpeg" };
+          if (latency === 0) return new Response(bytes, { headers });
 
-        expect(fetched.at(-1)?.startedAt).toBe(startedAt + lastFetchAt);
-        expect(readAbortedAt).toEqual(abortsBody ? [startedAt + 45_000] : []);
-        expect(fetched.filter(({ url }) => url.includes("/full-")).map(({ url }) => url)).toEqual(
-          images.slice(0, enlarged + Number(abortsBody)).map(({ full }) => full),
-        );
-        const row = await getPageContent(t.platform.db, t.article.id);
-        expect(row).toMatchObject({
-          status: "extracted",
-          html: `<p>${ARTICLE_TEXT}</p>${images
-            .map((image, index) => tags(image, index < enlarged ? image.full : image.thumbnail))
-            .join("")}`,
+          const signal = init?.signal;
+          const stream = new ReadableStream<Uint8Array>({
+            start(controller) {
+              const timer = setTimeout(() => {
+                signal?.removeEventListener("abort", abort);
+                controller.enqueue(bytes);
+                controller.close();
+              }, latency);
+              function abort() {
+                clearTimeout(timer);
+                readAbortedAt.push(Date.now());
+                controller.error(signal?.reason);
+              }
+              signal?.addEventListener("abort", abort, { once: true });
+            },
+          });
+          return new Response(stream, { headers });
+        };
+
+        vi.useFakeTimers();
+        // Node の AbortSignal.timeout は内部のタイマーを使うため、HostGate と同じ時計に合わせる。
+        const timeout = vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+          const controller = new AbortController();
+          setTimeout(() => controller.abort(), ms);
+          return controller.signal;
         });
-      } finally {
-        timeout.mockRestore();
-        vi.useRealTimers();
-      }
-    },
-  );
+        try {
+          const job = runJob(t.platform, { type: "extract-page", articleId: t.article.id });
+          const startedAt = await firstImageFetch.promise;
+          await vi.advanceTimersByTimeAsync(45_000 + 1_000);
+          await job;
+
+          expect(fetched.at(-1)?.startedAt).toBe(startedAt + lastFetchAt);
+          expect(readAbortedAt).toEqual(abortsBody ? [startedAt + 45_000] : []);
+          expect(fetched.filter(({ url }) => url.includes("/full-")).map(({ url }) => url)).toEqual(
+            images.slice(0, enlarged + Number(abortsBody)).map(({ full }) => full),
+          );
+          const row = await getPageContent(t.platform.db, t.article.id);
+          expect(row).toMatchObject({
+            status: "extracted",
+            html: `<p>${ARTICLE_TEXT}</p>${images
+              .map((image, index) => tags(image, index < enlarged ? image.full : image.thumbnail))
+              .join("")}`,
+          });
+        } finally {
+          timeout.mockRestore();
+          vi.useRealTimers();
+        }
+      },
+    );
+  });
 
   it("長い画像 URL で上限を超えても、元の画像を残して本文を保存する", async () => {
     const original = `<p>${ARTICLE_TEXT}</p><a href="https://photos.example/view"><img src="https://photos.example/thumb.png"></a>`;

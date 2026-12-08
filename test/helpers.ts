@@ -500,7 +500,8 @@ function mibOf(bytes: number): number {
  * 同じホストへの取得の間隔（src/fetcher/polite-fetch.ts の hostGate。本番は 1 秒）を、呼んだ場所の範囲（ファイルの
  * 先頭ならファイル、describe の中ならその describe）の間だけ ms にする。間隔を確かめないテストが、本番と同じ間隔を
  * 実際に待たないようにするためのもの。範囲の後片付け（afterAll）で元に戻すので、次のテストのファイルには漏れない。
- * 間隔を確かめるテスト（test/jobs/page-content.test.ts など）では呼ばない
+ * 間隔を確かめるテストでは 0 にしない。同じファイルに混ざるときは、確かめるテストの describe の中で本番の値で呼び直す
+ * （test/jobs/page-content.test.ts）
  */
 export function useHostGateInterval(ms: number): void {
   let restore: (() => void) | undefined;

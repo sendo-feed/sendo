@@ -23,7 +23,11 @@ import {
   unusedNative,
   unusedStatusUpdates,
   unusedSyncUpdates,
+  useHostGateInterval,
 } from "../../helpers";
+
+// 同じホストへの取得の間隔は確かめないので、1 秒を待たない（間隔は test/jobs/page-content.test.ts などで確かめる）
+useHostGateInterval(0);
 
 const FEED_URL = "https://news.example.com/feed.xml";
 
