@@ -49,9 +49,13 @@ import {
   statementHook,
   subscribeFeed,
   unusedReadArticlePage,
+  useHostGateInterval,
   withStorageLimitBytes,
 } from "../helpers";
 import { timingTest } from "../timing";
+
+// 同じホストへの取得の間隔は確かめないので、1 秒を待たない（間隔は test/jobs/page-content.test.ts などで確かめる）
+useHostGateInterval(0);
 
 /*
  * 記事の URL が PDF のとき、PDF を保管して配る（docs/decisions/content.md の 27〜30）。取得の仕事で記事を取り込み、

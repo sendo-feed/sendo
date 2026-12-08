@@ -38,7 +38,11 @@ import {
   requestApp,
   statementHook,
   uniqueUrl,
+  useHostGateInterval,
 } from "../helpers";
+
+// 同じホストへの取得の間隔は確かめないので、1 秒を待たない（間隔は test/jobs/page-content.test.ts などで確かめる）
+useHostGateInterval(0);
 
 /*
  * 自動のタグ付けの判定し直し（docs/decisions/auto-tagging.md の 1、2、4、6、7）。記事は取得の仕事で入れ、

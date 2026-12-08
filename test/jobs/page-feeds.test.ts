@@ -30,16 +30,20 @@ import {
   setFeedStorageBudgetBytes,
   setStorageLimitBytes,
   subscribeFeed,
+  useHostGateInterval,
 } from "../helpers";
 import { createDevice, createPushService } from "../push-service";
+
+// 同じホストへの取得の間隔は確かめないので、1 秒を待たない（間隔は test/jobs/page-content.test.ts などで確かめる）
+useHostGateInterval(0);
 
 /*
  * 記事の一覧のページから作るフィード（docs/decisions/page-feeds.md の 1〜8、page-feed-discovery.md の 1、2、5、
  * 7、10〜12）。購読は REST API、一覧のページの取得と記事のページの仕事は仕事の表（本番と同じ SQLite の表）から
  * 動かす。カードを見つける処理と本文を抜く処理は本物（Rust）。DB の時計は止めて、テストが進める。
  *
- * 同じホストへの取得の順番（fetcher/host-gate.ts）は、前の取得から 1 秒空ける。Date だけを差し替えて止め、
- * 仕事を動かす前に進めて、待たずに済ませる。記事のページは、記事ごとに別のホストに置く。
+ * 同じホストへの取得の順番（fetcher/host-gate.ts）の間隔は、このファイルでは待たない（useHostGateInterval）。
+ * Date だけを差し替えて止め、仕事を動かす前にテストが進める。記事のページは、記事ごとに別のホストに置く。
  */
 
 const native = loadNativeModule(NATIVE_MODULE);
@@ -152,7 +156,10 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-/** 同じホストへの取得の間隔（1 秒）を過ぎたことにする */
+/**
+ * 同じホストへの取得の間隔（本番は 1 秒）を過ぎたことにする。このファイルでは間隔を 0 にしている（useHostGateInterval）
+ * ので待ちには効かない。止めた時計を進める呼び出しは、ほかの期待（記録される時刻の並び）を変えないよう残している
+ */
 function passHostInterval() {
   vi.setSystemTime(Date.now() + 2 * SECOND);
 }
