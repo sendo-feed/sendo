@@ -1,0 +1,8 @@
+[
+  "test/api/feed-preview.test.ts",
+  "test/api/tag-candidates.test.ts",
+  "test/fetcher/parse-feed.test.ts",
+  "test/fetcher/slow-server.test.ts",
+  "test/jobs/article-pdf.test.ts",
+  "test/platform/node/pdf-text.test.ts"
+]

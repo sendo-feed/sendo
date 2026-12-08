@@ -51,6 +51,7 @@ import {
   unusedReadArticlePage,
   withStorageLimitBytes,
 } from "../helpers";
+import { timingTest } from "../timing";
 
 /*
  * 記事の URL が PDF のとき、PDF を保管して配る（docs/decisions/content.md の 27〜30）。取得の仕事で記事を取り込み、
@@ -1364,31 +1365,34 @@ describe("保管した PDF から文字を抜き、全文にする（決定の 3
     },
   );
 
-  it("抜くのに時間のかかる PDF は、子のプロセスを止めて抜けなかったと記録し、仕事は止まらない。作業の領域は子が終わってから返す", async () => {
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    const slow = createPdfTextExtractor({
-      command: "/bin/sh",
-      prefixArgs: ["-c", "exec sleep 30", "sh"],
-      killMs: 300,
-    });
-    let heldWhileRunning = false;
-    const t = await setUp({
-      bytes: irPdf(),
-      pdfText: {
-        async extract(bytes) {
-          heldWhileRunning = rustWorkArea.inUse === 1;
-          return slow.extract(bytes);
+  timingTest(
+    "抜くのに時間のかかる PDF は、子のプロセスを止めて抜けなかったと記録し、仕事は止まらない。作業の領域は子が終わってから返す",
+    async () => {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      const slow = createPdfTextExtractor({
+        command: "/bin/sh",
+        prefixArgs: ["-c", "exec sleep 30", "sh"],
+        killMs: 300,
+      });
+      let heldWhileRunning = false;
+      const t = await setUp({
+        bytes: irPdf(),
+        pdfText: {
+          async extract(bytes) {
+            heldWhileRunning = rustWorkArea.inUse === 1;
+            return slow.extract(bytes);
+          },
         },
-      },
-    });
-    const started = Date.now();
-    await extractJob(t);
-    expect(Date.now() - started).toBeLessThan(10_000);
-    expect(heldWhileRunning).toBe(true);
-    expect(rustWorkArea.inUse).toBe(0);
-    expect(await getPageContent(t.platform.db, t.article.id)).toMatchObject({ status: "failed" });
-    expect(JSON.stringify(warn.mock.calls)).toContain("killed after the time limit");
-  });
+      });
+      const started = Date.now();
+      await extractJob(t);
+      expect(Date.now() - started).toBeLessThan(10_000);
+      expect(heldWhileRunning).toBe(true);
+      expect(rustWorkArea.inUse).toBe(0);
+      expect(await getPageContent(t.platform.db, t.article.id)).toMatchObject({ status: "failed" });
+      expect(JSON.stringify(warn.mock.calls)).toContain("killed after the time limit");
+    },
+  );
 
   it("子のプロセスを起こせなければ、抜けなかったとは記録せず、仕事をやり直す。やり直しは取りにいかずに保管した PDF から抜く", async () => {
     const t = await setUp({

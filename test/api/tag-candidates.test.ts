@@ -22,6 +22,7 @@ import {
   statementHook,
   uniqueUrl,
 } from "../helpers";
+import { timingTest } from "../timing";
 
 /*
  * タグの候補の一覧と却下（docs/decisions/tags.md の 1〜3、6）。記事は取得の仕事で入れ、候補は解析の仕事で
@@ -460,76 +461,82 @@ describe("却下の重なり", () => {
 });
 
 describe("集計の時間", () => {
-  it("見積もった実際の量（30 日で 18,000 件、候補 23 万行、60 フィード）でも、集計の p95 が 2 秒未満", async () => {
-    const t = await setup();
-    await t.feed([article("seed", ["Seed", "seed"])]);
-    // 実際の量に近いデータを直接入れる（作るのに手間がかかるため）。1 日約 600 件、記事あたり 13 個、
-    // 鍵は 5,000 種類。フィードは受信箱の行の側で 60 個に分け、各フィードに定型の語を 1 つ置く
-    const now = Date.now();
-    const feeds = Array.from({ length: 60 }, (_, i) => `perf-feed-${i}`);
-    for (const id of feeds) {
-      await insertFeed(t.platform.db, { id, url: `https://perf.example/${id}`, now: new Date() });
-    }
-    const rows = {
-      articles: [] as string[],
-      inbox: [] as string[],
-      analyses: [] as string[],
-      candidates: [] as string[],
-    };
-    for (let i = 0; i < 18_000; i++) {
-      const id = `perf${i}`;
-      const feed = feeds[i % feeds.length];
-      const at = now - (i % 29) * 86_400_000;
-      rows.articles.push(`('${id}', '${feed}', '${id}', ${at}, ${at})`);
-      rows.inbox.push(`('${t.user.id}', '${id}', '${feed}', ${at}, ${at}, ${1_000_000 + i})`);
-      rows.analyses.push(`('${id}', '${feed}', 1, 'done', 'g', 1, 'empty', ${at})`);
-      rows.candidates.push(`('${id}', 'g', 'boiler-${i % feeds.length}', 'Boiler', 'text', ${at})`);
-      for (let k = 0; k < 12; k++) {
-        const key = `w${(i * 7 + k * 131) % 5000}`;
-        rows.candidates.push(`('${id}', 'g', '${key}', '${key}', 'text', ${at})`);
+  timingTest(
+    "見積もった実際の量（30 日で 18,000 件、候補 23 万行、60 フィード）でも、集計の p95 が 2 秒未満",
+    async () => {
+      const t = await setup();
+      await t.feed([article("seed", ["Seed", "seed"])]);
+      // 実際の量に近いデータを直接入れる（作るのに手間がかかるため）。1 日約 600 件、記事あたり 13 個、
+      // 鍵は 5,000 種類。フィードは受信箱の行の側で 60 個に分け、各フィードに定型の語を 1 つ置く
+      const now = Date.now();
+      const feeds = Array.from({ length: 60 }, (_, i) => `perf-feed-${i}`);
+      for (const id of feeds) {
+        await insertFeed(t.platform.db, { id, url: `https://perf.example/${id}`, now: new Date() });
       }
-    }
-    const insert = async (head: string, values: string[]) => {
-      for (let i = 0; i < values.length; i += 1_000) {
-        await testDb.exec(`${head} VALUES ${values.slice(i, i + 1_000).join(",")}`);
+      const rows = {
+        articles: [] as string[],
+        inbox: [] as string[],
+        analyses: [] as string[],
+        candidates: [] as string[],
+      };
+      for (let i = 0; i < 18_000; i++) {
+        const id = `perf${i}`;
+        const feed = feeds[i % feeds.length];
+        const at = now - (i % 29) * 86_400_000;
+        rows.articles.push(`('${id}', '${feed}', '${id}', ${at}, ${at})`);
+        rows.inbox.push(`('${t.user.id}', '${id}', '${feed}', ${at}, ${at}, ${1_000_000 + i})`);
+        rows.analyses.push(`('${id}', '${feed}', 1, 'done', 'g', 1, 'empty', ${at})`);
+        rows.candidates.push(
+          `('${id}', 'g', 'boiler-${i % feeds.length}', 'Boiler', 'text', ${at})`,
+        );
+        for (let k = 0; k < 12; k++) {
+          const key = `w${(i * 7 + k * 131) % 5000}`;
+          rows.candidates.push(`('${id}', 'g', '${key}', '${key}', 'text', ${at})`);
+        }
       }
-    };
-    await insert(
-      "INSERT INTO articles (id, feed_id, guid, published_at, created_at)",
-      rows.articles,
-    );
-    await insert(
-      "INSERT INTO user_articles (user_id, article_id, feed_id, published_at, created_at, seq)",
-      rows.inbox,
-    );
-    await insert(
-      "INSERT INTO article_analyses (article_id, feed_id, candidate_revision, candidate_status, candidate_generation, embedding_revision, embedding_status, analyzed_at)",
-      rows.analyses,
-    );
-    await insert(
-      "INSERT INTO article_candidates (article_id, generation, key, surface, source, created_at)",
-      rows.candidates,
-    );
-    const { items } = await t.candidates();
-    expect(items).toHaveLength(100);
-    // 定型の語は外れる
-    expect(items.some((item) => item.key.startsWith("boiler-"))).toBe(false);
-    // 一覧は結果を使い回すので、集計そのもの（別のスレッド）の時間を測る
-    const times: number[] = [];
-    for (let i = 0; i < 20; i++) {
-      const started = performance.now();
-      const result = await aggregateTagCandidates(workerHeavyRead, {
-        userId: t.user.id,
-        candidateRevision: 1,
-      });
-      times.push(performance.now() - started);
-      expect(result.items).toHaveLength(200);
-    }
-    times.sort((a, b) => a - b);
-    // 決定は集計の時間に目安を置かない（別のスレッドで流すので、遅れるのは候補の一覧の応答だけ。
-    // docs/decisions/tags.md の理由と見直す条件）。配備では、いちばん受信箱の大きい利用者で、集計で持つ 200 件の
-    // 形が p95 約 980ms。CI の共有の機械では、ほかのテストと並んで流れ 1 秒の前後で揺れるので、ここでは
-    // ふだんの 2 倍ほどを超える遅くなり方（集計の形を壊したときなど）を捕まえる
-    expect(times[Math.ceil(times.length * 0.95) - 1]).toBeLessThan(2_000);
-  }, 120_000);
+      const insert = async (head: string, values: string[]) => {
+        for (let i = 0; i < values.length; i += 1_000) {
+          await testDb.exec(`${head} VALUES ${values.slice(i, i + 1_000).join(",")}`);
+        }
+      };
+      await insert(
+        "INSERT INTO articles (id, feed_id, guid, published_at, created_at)",
+        rows.articles,
+      );
+      await insert(
+        "INSERT INTO user_articles (user_id, article_id, feed_id, published_at, created_at, seq)",
+        rows.inbox,
+      );
+      await insert(
+        "INSERT INTO article_analyses (article_id, feed_id, candidate_revision, candidate_status, candidate_generation, embedding_revision, embedding_status, analyzed_at)",
+        rows.analyses,
+      );
+      await insert(
+        "INSERT INTO article_candidates (article_id, generation, key, surface, source, created_at)",
+        rows.candidates,
+      );
+      const { items } = await t.candidates();
+      expect(items).toHaveLength(100);
+      // 定型の語は外れる
+      expect(items.some((item) => item.key.startsWith("boiler-"))).toBe(false);
+      // 一覧は結果を使い回すので、集計そのもの（別のスレッド）の時間を測る
+      const times: number[] = [];
+      for (let i = 0; i < 20; i++) {
+        const started = performance.now();
+        const result = await aggregateTagCandidates(workerHeavyRead, {
+          userId: t.user.id,
+          candidateRevision: 1,
+        });
+        times.push(performance.now() - started);
+        expect(result.items).toHaveLength(200);
+      }
+      times.sort((a, b) => a - b);
+      // 決定は集計の時間に目安を置かない（別のスレッドで流すので、遅れるのは候補の一覧の応答だけ。
+      // docs/decisions/tags.md の理由と見直す条件）。配備では、いちばん受信箱の大きい利用者で、集計で持つ 200 件の
+      // 形が p95 約 980ms。CI の共有の機械では、ほかのテストと並べて流していたとき 1 秒の前後で揺れたので、ここでは
+      // ふだんの 2 倍ほどを超える遅くなり方（集計の形を壊したときなど）を捕まえる
+      expect(times[Math.ceil(times.length * 0.95) - 1]).toBeLessThan(2_000);
+    },
+    120_000,
+  );
 });

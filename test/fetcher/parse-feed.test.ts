@@ -8,6 +8,7 @@ import {
   parseFeed,
   stripTags,
 } from "../../src/fetcher/parse-feed";
+import { timingTest } from "../timing";
 
 const BASE = "https://example.com/feed.xml";
 
@@ -399,7 +400,7 @@ describe("cleanCategories", () => {
     expect(cleanCategories([" \t ", null, undefined])).toEqual([]);
   });
 
-  it("正規化する前に、長すぎるカテゴリと多すぎるカテゴリを読まない", () => {
+  timingTest("正規化する前に、長すぎるカテゴリと多すぎるカテゴリを読まない", () => {
     // U+FDFA は NFKC で 18 文字になる。2 MiB ほどのカテゴリでも、正規化せずにすぐ落とす
     const huge = "\ufdfa".repeat(700_000);
     const started = performance.now();

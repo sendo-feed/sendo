@@ -14,6 +14,7 @@ import {
   japanesePdf,
   objectStreamBomb,
 } from "../../fixtures/pdfs";
+import { timingTest } from "../../timing";
 
 /*
  * PDF の文字を、抜くたびに起こす子のプロセスで抜く（docs/decisions/content.md の 31）。本物の実行ファイル
@@ -111,7 +112,7 @@ describe("本物の実行ファイル", () => {
 });
 
 describe("子のプロセスの扱い", () => {
-  it("決めた時間で止め、子が終わってから failed を返す", async () => {
+  timingTest("決めた時間で止め、子が終わってから failed を返す", async () => {
     const started = Date.now();
     const result = await shell("exec sleep 30", 300).extract(irPdf());
     expect(result).toMatchObject({ status: "failed", reason: expect.stringContaining("killed") });
