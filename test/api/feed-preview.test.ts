@@ -11,6 +11,7 @@ import {
   createUser,
   fakeFetch,
   requestApp,
+  runWithFakeClock,
   useHostGateInterval,
 } from "../helpers";
 import { timeoutAfterWaiting } from "../timeouts";
@@ -589,7 +590,8 @@ describe("GET /api/v1/feeds/preview", () => {
  * サイトマップの区切りの候補（docs/decisions/page-feed-sitemaps.md の 2、4、13）。サイトマップの読み方の細かい
  * 規則（`<loc>` の数え方、実体、lastmod）は、crates/page-feed のテストで確かめる。このファイルでは同じホストへの
  * 取得の間隔を待たない（useHostGateInterval。間隔が締め切りに食い込むことを確かめるテストだけ 1 秒に戻す）。実の時間を待つテストは、待つ長さの分、時間の上限を延ばす。待つ長さは、
- * 長いもので、1 つのファイルの上限（FETCH_KINDS.sitemap.timeoutMs、10 秒）
+ * 1 つのファイルの上限（FETCH_KINDS.sitemap.timeoutMs、10 秒）より短い。その上限で切れることは、偽の時計
+ * （runWithFakeClock）で、実際には待たずに確かめる
  */
 
 const SLOW = timeoutAfterWaiting(FETCH_KINDS.sitemap.timeoutMs);
@@ -1608,31 +1610,28 @@ describe("GET /api/v1/feeds/preview（サイトマップ）", () => {
     SLOW,
   );
 
-  it(
-    "1 つのファイルの上限（10 秒）で時間切れになったら、422（fetch_failed）を返す",
-    async () => {
-      // 1 つのファイルの上限（10 秒）を、このテストの中だけ 50ms にする
-      const timeout = AbortSignal.timeout.bind(AbortSignal);
-      const spy = vi
-        .spyOn(AbortSignal, "timeout")
-        .mockImplementation((ms) => timeout(ms === 10_000 ? 50 : ms));
-      try {
-        const s = twoRootSite((path, _, init) =>
-          path === "/sitemap-1.xml" ? untilAborted(init) : undefined,
-        );
-        const { platform } = createTestPlatform({ fetch: s.fetch, pageFeed });
+  it("1 つのファイルの上限（10 秒）で時間切れになったら、422（fetch_failed）を返す", async () => {
+    // 上限は偽の時計で進め、10 秒を実際には待たない
+    let sentAt: number | undefined;
+    let abortedAt: number | undefined;
+    const s = twoRootSite((path, _, init) => {
+      if (path !== "/sitemap-1.xml") return undefined;
+      sentAt = Date.now();
+      init?.signal?.addEventListener("abort", () => {
+        abortedAt = Date.now();
+      });
+      return untilAborted(init);
+    });
+    const { platform } = createTestPlatform({ fetch: s.fetch, pageFeed });
 
-        const res = await preview(platform, `${s.origin}/news`);
+    const res = await runWithFakeClock(async () => preview(platform, `${s.origin}/news`));
 
-        expect(res.status).toBe(422);
-        expect(await res.json()).toMatchObject({ error: { code: "fetch_failed" } });
-        expect(paths(s.calls)).not.toContain("/sitemap-2.xml");
-      } finally {
-        spy.mockRestore();
-      }
-    },
-    SLOW,
-  );
+    expect(res.status).toBe(422);
+    expect(await res.json()).toMatchObject({ error: { code: "fetch_failed" } });
+    expect(paths(s.calls)).not.toContain("/sitemap-2.xml");
+    // 要求を送ってから、1 つのファイルの上限（10 秒）で切れた
+    expect((abortedAt ?? Number.NaN) - (sentAt ?? Number.NaN)).toBe(10_000);
+  });
 
   it.each([
     ["429 が返った", () => new Response("slow down", { status: 429 })],
