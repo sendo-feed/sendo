@@ -15,6 +15,7 @@ import {
   useHostGateInterval,
 } from "../helpers";
 import { timeoutAfterWaiting } from "../timeouts";
+import { timingTest } from "../timing";
 
 /*
  * 購読する前のプレビュー（docs/decisions/page-feed-discovery.md の 2〜4、7、11、12）。
@@ -999,7 +1000,7 @@ describe("GET /api/v1/feeds/preview（サイトマップ）", () => {
     SLOW,
   );
 
-  it.each([
+  timingTest.each([
     [
       "伸ばしたあとに 10MB を超える gzip",
       // 0 の並びはよく縮むので、64MB 分の gzip でも 64KB ほど。伸ばしきる前に止める

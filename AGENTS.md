@@ -106,6 +106,7 @@ Conventional Commits を土台にする。全文は https://github.com/sendo-fee
   - 途中で失敗する：失敗したあとに何が残るか、やり直すと正しい状態に戻るか
   - 境界のちょうど：上限・下限と同じ値、ゼロ、空
   - ほかの操作と重なる：処理の途中に、別のリクエストやジョブが入る
+- 実の時間を測って上限と比べるテスト（速さを確かめるテスト）は、`test/timing.ts` の `timingTest` か `timingDescribe` で書き、ほかのテストと並べずに流す（`scripts/check-timing-tests.mjs`）
 
 ## 変更の進め方
 

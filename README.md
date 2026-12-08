@@ -206,11 +206,11 @@ Sendo が OAuth の認可サーバーになり、許可の画面は sendo-reader
 | コマンド | すること |
 |---|---|
 | `pnpm dev` | 手元でサーバーを動かす（`.env` を読み、データは `.data/`） |
-| `pnpm check` | 型チェック、lint、設定の表の食い違いの検査、決定への参照の検査（`scripts/check-decision-refs.mjs`。sendo-reader の決定への参照は、別のワークフロー `decision-refs.yml` で確かめる）、AGENTS.md の検査、Rust の検査（`pnpm check:rust`）、ネイティブのモジュールのビルド、テストをまとめて実行する（変えたら、コミットの前に必ず通す） |
+| `pnpm check` | 型チェック、lint、設定の表の食い違いの検査、決定への参照の検査（`scripts/check-decision-refs.mjs`。sendo-reader の決定への参照は、別のワークフロー `decision-refs.yml` で確かめる）、AGENTS.md の検査、速さを確かめるテストの組の検査（`scripts/check-timing-tests.mjs`）、Rust の検査（`pnpm check:rust`）、ネイティブのモジュールのビルド、テストをまとめて実行する（変えたら、コミットの前に必ず通す） |
 | `pnpm typecheck` | 型チェック |
 | `pnpm lint` | lint と整形の確認（Biome） |
 | `pnpm format` | 整形して、直せる lint の指摘を直す |
-| `pnpm test` | テスト（Vitest、Node）。テストファイルごとに一時ディレクトリの SQLite を開き、マイグレーションを当てる（`test/db.ts`）。Rust を使うテストは `native/sendo.node` を読み込み、PDF のテストは `native/sendo-pdf-text` を起こすので、先に `pnpm build:native` が要る。本物の埋め込みのモデルを読み込むテスト（`test/platform/node/analysis-model.test.ts`）のために、`pnpm model:prepare` も要る |
+| `pnpm test` | テスト（Vitest、Node）。テストファイルごとに一時ディレクトリの SQLite を開き、マイグレーションを当てる（`test/db.ts`）。速さを確かめるテスト（`test/timing.ts`）は、ほかのテストが終わったあとに、並べずに流す。1 つのファイルだけを流すときは `pnpm test <ファイル>`。Rust を使うテストは `native/sendo.node` を読み込み、PDF のテストは `native/sendo-pdf-text` を起こすので、先に `pnpm build:native` が要る。本物の埋め込みのモデルを読み込むテスト（`test/platform/node/analysis-model.test.ts`）のために、`pnpm model:prepare` も要る |
 | `pnpm check:rust` | Rust（`crates/`）の整形の確認（rustfmt）、lint（clippy）、テスト（cargo test） |
 | `pnpm build:native` | Rust を napi-rs のネイティブのモジュール（`native/sendo.node`）と、PDF の文字を抜く実行ファイル（`native/sendo-pdf-text`。抜くたびに子のプロセスとして起こす）にする（`pnpm dev` とテストが使うので、その前に要る） |
 | `pnpm model:prepare` | 記事の解析の埋め込みのモデルを取り、SHA-256 を確かめて変換する（`pnpm dev` とテストの前に要る） |

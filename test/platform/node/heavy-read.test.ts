@@ -4,6 +4,7 @@ import { sql } from "drizzle-orm";
 import { afterAll, describe, expect, it } from "vitest";
 import { createWorkerHeavyRead } from "../../../src/platform/node/heavy-read";
 import { testDatabase, testDb } from "../../db";
+import { timingTest } from "../../timing";
 
 /*
  * 重い読み取り（docs/decisions/container.md の 5）。テストの DB のファイルを、別のスレッドで開いて読む
@@ -40,7 +41,7 @@ describe("重い読み取り", () => {
     expect(await testDb.prepare("SELECT count(*) AS n FROM heavy_read_writes").first("n")).toBe(0);
   });
 
-  it("流している間も主のスレッドは止まらず、主の接続で書ける", async () => {
+  timingTest("流している間も主のスレッドは止まらず、主の接続で書ける", async () => {
     // 別のスレッドと接続を先に用意しておく
     await heavyRead.all(sql`select 1 as one`);
     let maxLag = 0;

@@ -12,6 +12,7 @@ import { readSitemapFile } from "../../src/fetcher/sitemap";
 import { fetchYoutubeOembed } from "../../src/fetcher/youtube-oembed";
 import { createTestPlatform, runWithFakeClock, useHostGateInterval } from "../helpers";
 import { timeoutAfterWaiting } from "../timeouts";
+import { timingDescribe } from "../timing";
 
 /*
  * 本体を 1 秒に 1 バイトずつ返す相手への取得が、種類ごとの期限で止まり、決めた扱いになる（docs/decisions/fetch.md の 2）。
@@ -105,7 +106,7 @@ const expectFailure = {
   },
 } satisfies Record<keyof typeof fetchers, (result: unknown) => void>;
 
-describe("本物の手元のサーバーが本体を 1 秒に 1 バイトずつ返すとき", () => {
+timingDescribe("本物の手元のサーバーが本体を 1 秒に 1 バイトずつ返すとき", () => {
   /** このまとまりの間だけの期限。本体が 2 バイト届いたあと、3 バイト目の前に切れる */
   const SHORT_MS = 2500;
   /** 期限を短くする種類（robots.txt はすぐに 404 を返すので、期限に届かない） */

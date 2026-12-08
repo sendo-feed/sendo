@@ -95,6 +95,13 @@ jobs:
         if: steps.changes.outputs.docs_only != 'true'
         run: node scripts/check-db-writes.mjs
 
+      # 実の時間を測って上限と比べるテストが、ほかのテストと並べない組（test/timing.ts）で流れるか。
+      # 検査の道具が依存を読み込んだらこの PR で落ちるよう、依存を入れる前に Node だけで動かす
+      # （docs/decisions/container.md の 12）
+      - name: Check timing tests
+        if: steps.changes.outputs.docs_only != 'true'
+        run: node scripts/check-timing-tests.mjs
+
       - name: Check Reader environment in Compose
         if: steps.changes.outputs.docs_only != 'true'
         run: |
