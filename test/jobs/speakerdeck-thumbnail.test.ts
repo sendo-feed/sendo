@@ -430,7 +430,7 @@ describe("RSS のフィードの Speaker Deck のスライドの記事（docs/de
       coverUrl(3),
       null,
     ]);
-    // 偽の時計の上の長さ（実の時間ではない）。check-timing-tests: 偽の時計
+    // 偽の時計の上の長さ（実の時間ではない）。check-timing-tests: 実の時間でない
     expect(elapsed).toBeLessThan(31_000);
     // 4 件目は、リダイレクト先の robots.txt を待つ場面を通った
     expect(t.pageCalls()).toContain(slideUrl(4));

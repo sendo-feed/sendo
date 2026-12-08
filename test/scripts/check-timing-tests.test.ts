@@ -90,6 +90,52 @@ describe("速さを確かめるテストの組の検査", () => {
     expect(times[Math.ceil(times.length * 0.95) - 1]).toBeLessThan(2_000);`,
     ],
     [
+      "終わりの時刻を名前に入れてから、始まりとの差を比べる",
+      `    const started = Date.now();
+    const finished = Date.now();
+    expect(finished - started).toBeLessThan(1000);`,
+    ],
+    [
+      "経過を足し込んでから比べる",
+      `    let total = 0;
+    const s = performance.now();
+    total += performance.now() - s;
+    expect(total).toBeLessThan(1000);`,
+    ],
+    [
+      "包んだ経過を積んでから比べる",
+      `    const times: number[] = [];
+    const s = performance.now();
+    times.push(Math.round(performance.now() - s));
+    expect(Math.max(...times)).toBeLessThan(1000);`,
+    ],
+    [
+      "経過の名前から、上限と比べる値を作る（タイマーの中の遅れ）",
+      `    let maxLag = 0;
+    let last = performance.now();
+    const now = performance.now();
+    maxLag = Math.max(maxLag, now - last - 10);
+    last = now;
+    expect(maxLag).toBeLessThan(100);`,
+    ],
+    [
+      "真偽で比べる",
+      `    const s = Date.now();
+    expect(Date.now() - s < 1000).toBe(true);`,
+    ],
+    [
+      "向きを逆にして、上限の側を expect に入れる",
+      `    const s = Date.now();
+    expect(1000).toBeGreaterThan(Date.now() - s);`,
+    ],
+    [
+      "正規表現のリテラルの中の引用符のあと（ファイルの後ろの部分）で比べる",
+      `    expect("a'b").toMatch(/'/);
+    expect("(").toMatch(/\\(/);
+    const s = Date.now();
+    expect(Date.now() - s).toBeLessThan(1000);`,
+    ],
+    [
       "オブジェクトの欄に入れた経過を比べる",
       `    const started = Date.now();
     const timed = { ms: Date.now() - started };
@@ -178,10 +224,29 @@ timingDescribe("足したまとまり", () => {
     const elapsed = Date.now() - started;
 ${mark}    expect(elapsed).toBeLessThan(31_000);`;
     const marked = checkChange((root) =>
-      edit(root, PLAIN, appendTest(body("    // check-timing-tests: 偽の時計\n"))),
+      edit(root, PLAIN, appendTest(body("    // check-timing-tests: 実の時間でない\n"))),
     );
     expect(marked.status).toBe(0);
     expect(checkChange((root) => edit(root, PLAIN, appendTest(body("")))).status).toBe(1);
+  });
+
+  it("割り算は正規表現と読まない（割った経過を比べると落ちる）", () => {
+    const result = checkChange((root) =>
+      edit(
+        root,
+        PLAIN,
+        appendTest(`    const s = Date.now();
+    const seconds = (Date.now() - s) / 1000 / 2;
+    expect(seconds).toBeLessThan(1);`),
+      ),
+    );
+    expect(result.status).toBe(1);
+  });
+
+  it("一覧に test/ の *.test.ts でないファイルを書くと落ちる", () => {
+    const result = checkChange((root) => writeList(root, [...readList(root), "test/timing.ts"]));
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain(`${LIST} の test/timing.ts がない`);
   });
 
   it("コメントと文字列の中の expect は数えない", () => {
@@ -221,7 +286,9 @@ ${mark}    expect(elapsed).toBeLessThan(31_000);`;
       writeList(root, [...readList(root), "test/fetcher/gone.test.ts"]),
     );
     expect(result.status).toBe(1);
-    expect(result.stderr).toContain(`${LIST} の test/fetcher/gone.test.ts がない`);
+    expect(result.stderr).toContain(
+      `${LIST} の test/fetcher/gone.test.ts がない（test/ の *.test.ts のファイルを書く）`,
+    );
   });
 
   it.each([
