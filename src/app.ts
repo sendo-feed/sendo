@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { createApi } from "./api";
+import { checkApiVersion } from "./api/api-version";
 import { errorBody } from "./api/schemas";
 import { isStorageLimitError } from "./db/storage";
 import { loggableError } from "./lib/log-error";
@@ -16,6 +17,9 @@ import type { Platform } from "./platform";
 export function createApp(platform: Platform) {
   const app = new Hono();
 
+  // 画面が名乗った API の版を、どの処理（認証、状態を変えるリクエストの確かめ、同時の数の上限、本文を
+  // 読むこと）よりも先に比べる。ほかの入口とミドルウェアより先に登録する（docs/decisions/api-version.md の 3）
+  app.use("*", checkApiVersion);
   app.get("/healthz", (c) => c.json({ status: "ok" }));
   app.route("/api/v1", createApi(platform));
   // リモート MCP サーバー（/mcp。docs/decisions/mcp.md）

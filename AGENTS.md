@@ -25,7 +25,7 @@ Sendo のサーバー本体。REST API、MCP、フィードの取得ジョブを
 - `pnpm model:prepare`：埋め込みのモデルを用意する（`scripts/prepare-embedding-model.mjs`）
 - `pnpm build`：バンドルを作る
 - `pnpm config:docs`：`src/platform/config-values.ts` を変えたら、`.env.example` と手引きの表を作り直して一緒にコミットする
-- `pnpm openapi:generate`：API（`src/api/`）を変えたら `spec/openapi.json` を書き出して一緒にコミットする
+- `pnpm openapi:generate`：API（`src/api/`）を変えたら `spec/openapi.json` を書き出して一緒にコミットする。変わったら `src/api/api-versions.ts` の版も上げる（docs/decisions/api-version.md の 4）
 - `pnpm db:generate`：スキーマ（`src/db/schema.ts` と、それが読み出し直す分野ごとのファイル）を変えたらマイグレーションを作り、`pnpm db:schema` で `spec/db-schema.sql` を書き出して一緒にコミットする（マイグレーションを手で足したときも）。作ったものは手で直さない。マージ済みのマイグレーションは書き換えず、直すときは新しいマイグレーションを足す（`scripts/check-migrations.mjs` が CI で止める）
 - `pnpm dev`：手元で動かす。準備は `scripts/dev.mjs` の先頭のコメント
 

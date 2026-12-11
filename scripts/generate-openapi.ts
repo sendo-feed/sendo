@@ -11,7 +11,7 @@
 import { writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { createApi, OPENAPI_CONFIG } from "../src/api";
+import { apiDocument, createApi } from "../src/api";
 import type { Platform } from "../src/platform";
 
 /** 取り出すことはできるが、呼んだら失敗する値（ルーターは組み立てるときに platform.db などを取り出す） */
@@ -24,9 +24,7 @@ function unavailable(name: string): unknown {
   });
 }
 
-const document = createApi(unavailable("platform") as Platform).getOpenAPI31Document(
-  OPENAPI_CONFIG,
-);
+const document = apiDocument(createApi(unavailable("platform") as Platform));
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const output = path.join(root, "spec", "openapi.json");
