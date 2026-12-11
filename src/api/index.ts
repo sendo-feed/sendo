@@ -5,6 +5,9 @@
  *   持たない。新しい機能に対応する前の Sendo と組み合わさる間は、クライアントが呼んで失敗したら使わない形で扱う
  *   （docs/decisions/container.md の 3）
  * - 認証は auth.ts のミドルウェア（アクセストークンか、ブラウザのセッションのクッキー）
+ * - API の版（OpenAPI の info.version）は api-versions.ts、画面が名乗る版の確かめは api-version.ts
+ *   （docs/decisions/api-version.md）。
+ *   OpenAPI の定義は apiDocument で作り、/api/v1/openapi.json と spec/openapi.json で同じものを出す
  */
 import { createRoute, OpenAPIHono, z } from "@hono/zod-openapi";
 import { MCP_ICON_PATH, MCP_ICON_PNG, MCP_ICON_TYPE } from "../mcp/icon";
@@ -12,6 +15,8 @@ import type { Platform } from "../platform";
 import { activityApi } from "./activity";
 import { activitySummaryApi } from "./activity-summary";
 import { adminApi } from "./admin";
+import { withApiVersion } from "./api-version";
+import { API_VERSION } from "./api-versions";
 import { articleTagsApi } from "./article-tags";
 import { articlesApi } from "./articles";
 import { authenticate, SESSION_COOKIE } from "./auth";
@@ -41,7 +46,8 @@ import { workspacesApi } from "./workspaces";
 /** OpenAPI の定義の、paths 以外の部分。/api/v1/openapi.json と spec/openapi.json で同じものを使う */
 export const OPENAPI_CONFIG = {
   openapi: "3.1.0",
-  info: { title: "Sendo API", version: "0.0.0" },
+  // API の版（docs/decisions/api-version.md の 2）
+  info: { title: "Sendo API", version: String(API_VERSION) },
   // paths は /api/v1 からの相対で書かれる。クライアントが正しい URL を組み立てられるように示す
   servers: [{ url: "/api/v1" }],
   // アクセストークンか、ブラウザのセッションのクッキーのどちらか
@@ -61,6 +67,11 @@ const mcpIconRoute = createRoute({
   },
 });
 
+/** OpenAPI の定義。版のヘッダーと断る応答も載せる（docs/decisions/api-version.md の 2、3） */
+export function apiDocument(api: OpenAPIHono) {
+  return withApiVersion(api.getOpenAPI31Document(OPENAPI_CONFIG));
+}
+
 /**
  * REST API（/api/v1）。機能はすべてここから使えるようにする（API ファースト）。
  * 定義（OpenAPI）は /api/v1/openapi.json で公開し、spec/openapi.json にも書き出す
@@ -70,7 +81,7 @@ export function createApi(platform: Platform) {
   const api = new OpenAPIHono({ defaultHook });
 
   // 定義は認証なしで読めるようにする（中身に秘密はない）
-  api.doc31("/openapi.json", OPENAPI_CONFIG);
+  api.get("/openapi.json", (c) => c.json(apiDocument(api)));
   api.openAPIRegistry.registerComponent("securitySchemes", "bearerAuth", {
     type: "http",
     scheme: "bearer",

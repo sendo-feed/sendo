@@ -89,6 +89,15 @@ jobs:
         if: steps.changes.outputs.docs_only != 'true'
         run: node scripts/check-migrations.mjs --base HEAD^1
 
+      # spec/openapi.json を変えたのに、API の版（info.version）を上げていないか。比べる相手は HEAD^1
+      # （PR ではマージ先、main への push では 1 つ前のコミット）。main への push で確かめるのは、並んだ
+      # 2 本の PR が同じ版に上げたまま両方入ったのを見つけるため（docs/decisions/api-version.md の 4）。
+      # 検査の道具が依存を読み込んだらこの PR で落ちるよう、依存を入れる前に Node だけで動かす
+      # （docs/decisions/container.md の 12）
+      - name: Check API version
+        if: steps.changes.outputs.docs_only != 'true'
+        run: node scripts/check-api-version.mjs --base HEAD^1
+
       # REST API と MCP が db の書き込みの関数を直に読み込んでいないか。検査の道具が依存を読み込んだら
       # この PR で落ちるよう、依存を入れる前に Node だけで動かす（docs/decisions/container.md の 12）
       - name: Check db writes from api and mcp

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import spec from "../../spec/openapi.json";
+import { API_VERSION, MIN_CLIENT_API_VERSION } from "../../src/api/api-versions";
 import { insertArticles } from "../../src/db/articles";
 import { deliverNewArticles } from "../../src/db/inbox";
 import { articlesCursor, standardBase64 } from "../cursor-formats";
@@ -27,6 +28,36 @@ describe("認証", () => {
     const res = await requestApp(platform, "/api/v1/openapi.json", { token: null });
 
     expect(await res.json()).toEqual(spec);
+  });
+
+  it("info.version は API の版で、どの操作にも版のヘッダーと 412 の応答が載る", async () => {
+    expect(spec.info.version).toBe(String(API_VERSION));
+    // 受け入れる最も古い画面の版は、API の版より大きくしない（docs/decisions/api-version.md の 1）
+    expect(MIN_CLIENT_API_VERSION).toBeGreaterThanOrEqual(1);
+    expect(MIN_CLIENT_API_VERSION).toBeLessThanOrEqual(API_VERSION);
+    expect(spec.components.schemas).toHaveProperty("Error");
+    const operations = Object.values(spec.paths).flatMap((item) => Object.values(item));
+    expect(operations.length).toBeGreaterThan(0);
+    for (const operation of operations as {
+      parameters?: unknown[];
+      responses: Record<string, unknown>;
+    }[]) {
+      expect(operation.parameters).toContainEqual({
+        $ref: "#/components/parameters/SendoApiVersion",
+      });
+      expect(operation.responses["412"]).toEqual({
+        $ref: "#/components/responses/ApiVersionRejected",
+      });
+    }
+  });
+
+  it("今の API の版を名乗ったリクエストは、今までどおり処理する", async () => {
+    const { platform } = createTestPlatform();
+    const res = await requestApp(platform, "/api/v1/feeds", {
+      headers: { "Sendo-Api-Version": String(API_VERSION) },
+    });
+
+    expect(res.status).toBe(200);
   });
 
   it("OpenAPI の定義は認証なしで読める", async () => {

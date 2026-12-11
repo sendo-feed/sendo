@@ -217,7 +217,7 @@ Sendo が OAuth の認可サーバーになり、許可の画面は sendo-reader
 | `pnpm build` | バンドル（`dist/node/sendo.mjs`）を作る（`DATA_DIR=<ディレクトリ> pnpm start` で動かせる） |
 | `pnpm start` | バンドルを手元の Node で動かす（`DATA_DIR` にデータを置く） |
 | `pnpm config:docs` | 設定できる数の値の一覧（`src/platform/config-values.ts`）から、`.env.example` とセルフホストの手引きの表を作り直す（一覧を変えたら、一緒にコミットする。CI で食い違いを検査している） |
-| `pnpm openapi:generate` | API の定義を `spec/openapi.json` に書き出す（API を変えたら、一緒にコミットする。sendo-reader はこのファイルから型を作る。CI で食い違いを検査している） |
+| `pnpm openapi:generate` | API の定義を `spec/openapi.json` に書き出す（API を変えたら、一緒にコミットする。sendo-reader はこのファイルから型を作る。CI で食い違いを検査している）。中身が変わったら、`src/api/api-versions.ts` の API の版も上げる（CI で検査している） |
 | `pnpm db:generate` | `src/db/schema.ts` からマイグレーションの SQL を作る（起動時に当たる。スキーマを変えたら、一緒にコミットする。作ったマイグレーションは手で直さない。CI で食い違いを検査している） |
 | `pnpm db:schema` | すべてのマイグレーションを空の DB に当て、表、索引、トリガー、ビューを `spec/db-schema.sql` に書き出す（マイグレーションを足したら、一緒にコミットする。今あるトリガーを PR の差分で見るためのもので、正本はマイグレーション。CI で食い違いを検査している） |
 | `pnpm token:create --email <メール>` | 手元の DB に、ユーザーとアクセストークンを作る（`--mcp` で MCP 用） |
