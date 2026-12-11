@@ -24,7 +24,7 @@ Sendo は、コンテナ（Node ＋ SQLite）だけで動かす（[テックス�
    - [記事の翻訳](translation.md)は、Claude API のキー（`ANTHROPIC_API_KEY`）があるときだけ翻訳の行を作り、外へ送る。クライアントは、差分同期で配る記事ごとの翻訳の状態があるときに、翻訳の表示と操作を出す。キーを外したあとも残る行への翻訳の求めは 503（`translation_unavailable`）で断る（同じく 15）
    - [Discord チャンネルの購読](discord.md)には、`DISCORD_CLIENT_ID`、`DISCORD_CLIENT_SECRET`、`DISCORD_BOT_TOKEN` と、コールバック先に使う `READER_URL` の設定が要る。使える設定がそろっているかは `GET /api/v1/integrations/discord` の `available` で伝える。設定がそろっていなければ、接続・コールバック・新規購読の入口は 501（`feature_unavailable`）を返す
    - ベルの[通知](notifications.md)を送る [Web Push](web-push.md) には、VAPID の `sub` に使う `VAPID_SUBJECT` と、通知から記事を開く URL に使う `READER_URL` の設定が要る。使える設定がそろっているかは `GET /api/v1/push` の `available` で伝える。設定がそろっていなければ、端末の登録（`PUT`）は 501（`feature_unavailable`）を返す（[Web Push](web-push.md)の 3）
-   - 版を名乗る画面（sendo-reader）が、前提より古い API の版の Sendo と組み合わさったときは、[API の版](api-version.md)の 3 で断る。版を名乗らないクライアント（API トークンのクライアントなど）は、新しい機能に対応する前の Sendo と組み合わさる間、その機能を呼んで失敗したら使わずに動き続ける形で扱う
+   - 新しい機能に対応する前の Sendo と組み合わさる間は、その機能を呼んで失敗したら使わずに動き続ける形で扱う（例：[差分同期](sync.md)の 9 の通知）。ただし、版を名乗る画面が、前提より古い API の版の Sendo に送ったリクエストは、[API の版](api-version.md)の 3 で断られる。この扱いに入るのは、版を確かめる前の Sendo との組み合わせと、版を名乗らないクライアント（API トークンのクライアントなど）と、ヘッダーを付けられないリクエスト（同期の通知の WebSocket など）になる
 
 ### 動かし方
 
@@ -112,7 +112,7 @@ Sendo がほかの RSS リーダーと違う価値を出すのは、CPU を多�
 - **ネイティブのモジュールを必ず読み込む：** 機能を欠いたまま動くと、ページの本文や言語判定が静かに止まり、気づきにくい。イメージには必ず入っているので、読み込めないのは壊れたときだけ。起動を止めて知らせるほうがよい。PDF の文字を抜く実行ファイルも、起こせないか必ず落ちるまま動くと、PDF の記事の全文がすべて戻らないので、起動するときに本番と同じ上限の下で実際に小さな PDF を抜いて確かめる。ファイルがあるかだけでは、CPU の種類の違い、実行の権限、上限の当て方の誤りに気づけない。
 - **設定による機能の有無は、その機能の API で伝える。**
   - 配布するイメージは全機能を載せる。デプロイごとの設定で有無が分かれる翻訳、Discord、Web Push は、画面がその機能のために読む応答で判断できる。翻訳の表示は記事ごとの状態、Discord の接続と新規購読の操作は連携状態の `available`、通知の許可とベルの操作は Web Push の `available` で出すかどうかを決められる
-  - Sendo と reader は compose で一緒に更新するが、イメージは別々に出るので、新旧が混ざることがある。画面と Sendo の組み合わせは、画面が版を名乗って Sendo が確かめる（[API の版](api-version.md)の 3）。自動の更新の例で新しい reader を戻したときの、古い reader と新しい Sendo の組（13）は、画面の版が受け入れる最も古い版より古くなければ、そのまま動く。版を名乗らないクライアントは、呼んで失敗したら使わない、で足りる
+  - Sendo と reader は compose で一緒に更新するので、新旧が混ざるのは更新の途中の短い間だけ。その間は、呼んで失敗したら使わない、で足りる。自動の更新の例で新しい reader を戻したときは、古い reader と新しい Sendo の組が上流が直すまで続くが、これも同じ扱いで足りる（13）。混ざった組み合わせのうち、版を名乗る画面が前提にする API の版と合わないものは、Sendo が処理する前に見分けて断る（[API の版](api-version.md)の 3）
   - sendo-reader は、全文の取得を常に使える機能として扱う（sendo-reader の[コンテナ版](https://github.com/sendo-feed/sendo-reader/blob/main/docs/decisions/container.md)の 8）。古い版の画面（Service Worker に残った版）が `GET /api/v1/features` を呼んで 404 を受けても、全文の取得を出さないだけで動き続ける
 - **Node を使う：**
   - LTS の期間が長く、開発の道具（`.node-version`）でもすでに使っている
