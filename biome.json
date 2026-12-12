@@ -63,7 +63,26 @@
       }
     },
     {
-      "includes": ["src/**", "!src/lib/crypto.ts", "!src/lib/cursor.ts"],
+      "includes": ["src/**", "!src/lib/crypto.ts", "!src/lib/cursor.ts", "!src/platform/node/**"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedGlobals": {
+              "level": "error",
+              "options": {
+                "deniedGlobals": {
+                  "btoa": "base64 は src/lib/crypto.ts の関数を使う。ページ送りのカーソルは src/lib/cursor.ts で作る",
+                  "atob": "base64 は src/lib/crypto.ts の関数を使う。ページ送りのカーソルは src/lib/cursor.ts で作る",
+                  "Buffer": "Node の API は src/platform/node/ の外で使わない。base64 は src/lib/crypto.ts の関数を使い、ページ送りのカーソルは src/lib/cursor.ts で作る"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "includes": ["src/platform/node/**"],
       "linter": {
         "rules": {
           "style": {
@@ -81,6 +100,23 @@
       }
     },
     {
+      "includes": ["src/lib/crypto.ts", "src/lib/cursor.ts"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedGlobals": {
+              "level": "error",
+              "options": {
+                "deniedGlobals": {
+                  "Buffer": "Node の API は src/platform/node/ の外で使わない。base64 は btoa と atob で書く"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
       "includes": ["src/**", "!src/jobs/after-ingest.ts"],
       "linter": {
         "rules": {
@@ -90,8 +126,8 @@
               "options": {
                 "patterns": [
                   {
-                    "group": ["**/db/inbox", "./inbox"],
-                    "importNamePattern": "deliverNewArticles",
+                    "group": ["**/db/inbox", "**/db/inbox.*", "./inbox", "./inbox.*"],
+                    "importNamePattern": "deliverNewArticles|\\*",
                     "message": "記事を取り込んだあとの処理は src/jobs/after-ingest.ts の afterIngest から呼ぶ"
                   }
                 ]
@@ -111,12 +147,19 @@
               "options": {
                 "patterns": [
                   {
-                    "group": ["**/db/inbox", "./inbox"],
-                    "importNamePattern": "deliverNewArticles",
+                    "group": ["**/db/inbox", "**/db/inbox.*", "./inbox", "./inbox.*"],
+                    "importNamePattern": "deliverNewArticles|\\*",
                     "message": "記事を取り込んだあとの処理は src/jobs/after-ingest.ts の afterIngest から呼ぶ"
                   },
                   {
-                    "group": ["../jobs", "../jobs/**"],
+                    "group": [
+                      "../jobs",
+                      "../jobs/**",
+                      "**/../jobs",
+                      "**/../jobs/**",
+                      "**/src/jobs",
+                      "**/src/jobs/**"
+                    ],
                     "message": "fetcher は jobs を読み込まない。仕事を積むのと jobs の確かめは、呼ぶ側が渡す（src/jobs/after-extract.ts）"
                   }
                 ]

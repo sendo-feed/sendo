@@ -22,7 +22,9 @@ import { enqueueDecideTranslations } from "./translations";
  * 記事を取り込んだあとの処理（受信箱に配る、タグの判定、ベル、ページを抜く、言語の判定、訳すか、解析、検索の索引、
  * 保存容量で断られたときの扱いと片付けを積むか）。取り込みの入口（公開フィード、Discord、一覧のページの記事）は、
  * 取り込んだあとの処理をここの afterIngest だけから呼ぶ。入口ごとの違いは、入口の種類（IngestEntry の kind）として
- * ここに書く。受信箱に配る deliverNewArticles を名前で読み込めるのは、このモジュールだけ（biome.json の noRestrictedImports）。
+ * ここに書く。受信箱に配る deliverNewArticles を読み込めるのは、このモジュールだけ。名前でも、db/inbox を名前空間
+ * （import * as や、動的な import の戻り値）で読み込むのでも、拡張子を付けたパスでも止める（biome.json の
+ * noRestrictedImports）。
  *
  * - 受信箱に配る：記事を入れ終えてから配る。配り終えてから、呼ぶ側が取得済みとして記録する。配る途中で落ちたら、
  *   次の取得（304 と保存容量の回も配る）か、記事のページの仕事の続きがやり直す

@@ -13,7 +13,8 @@
  * どちらの状態も、プロセスのメモリに持つ（Sendo は 1 つのプロセスで動く）。
  *
  * 抜いたあとに積む仕事と、保存容量・開いたときの仕事の確かめは、呼ぶ側が渡す PageContentHooks で行う（作るのは
- * jobs/after-extract.ts の pageContentHooks）。fetcher は jobs を読み込まない（biome.json の noRestrictedImports）
+ * jobs/after-extract.ts の pageContentHooks）。fetcher は jobs を読み込まない（../../src/jobs のような回り道のパスでも。
+ * biome.json の noRestrictedImports）
  */
 import { getArticlePdfKey, reservePdfFetch } from "../db/article-pdfs";
 import { getArticlePageUrl } from "../db/articles";
