@@ -98,6 +98,9 @@ describe("古い版の sendo-reader のための分岐の検査", () => {
     "古いリーダーが送る",
     "前のバージョンの reader",
     "古いバージョンの画面",
+    "直前の版の reader",
+    "手前のバージョンの画面",
+    "以前の版の画面",
   ])("言い回し「%s」で落ちる", (phrase) => {
     const root = copied();
     append(root, ACTIVITY, `// ${phrase}\n`);
