@@ -66,10 +66,9 @@ function client(platform: Platform, token: string) {
     expect(response.status).toBe(200);
     return ((await response.json()) as { items: ListedArticle[] }).items;
   };
-  const sync = async (cursor?: string, include = true) => {
+  const sync = async (cursor?: string) => {
     const query = new URLSearchParams();
     if (cursor !== undefined) query.set("cursor", cursor);
-    if (include) query.set("includeTags", "true");
     const response = await request(`/sync?${query}`);
     expect(response.status).toBe(200);
     return (await response.json()) as SyncPage;
@@ -303,10 +302,9 @@ describe("記事の一覧と差分同期", () => {
     expect(await runCleanUp(t.platform)).toMatchObject({ articleTags: 0 });
     now = new Date("2026-12-01T00:00:00.001Z");
     expect(await runCleanUp(t.platform)).toMatchObject({ articleTags: 1 });
-    const expired = await t.request(`/sync?includeTags=true&cursor=${before.cursor}`);
+    const expired = await t.request(`/sync?cursor=${before.cursor}`);
     expect(expired.status).toBe(400);
     expect(await expired.json()).toMatchObject({ error: { code: "invalid_cursor" } });
-    expect((await t.request(`/sync?cursor=${before.cursor}`)).status).toBe(200);
     expect((await t.sync(current.cursor)).articleTags).toEqual([]);
   });
 });

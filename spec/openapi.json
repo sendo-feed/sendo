@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Sendo API",
-    "version": "1"
+    "version": "2"
   },
   "servers": [
     {
@@ -2051,7 +2051,7 @@
             "enum": [
               true
             ],
-            "description": "includeWorkspaces=true のとき付く。購読先の省略はデフォルトを使う"
+            "description": "いつも付く。購読先の省略はデフォルトを使う"
           }
         },
         "required": [
@@ -2060,7 +2060,13 @@
           "folders",
           "feeds",
           "articles",
-          "settings"
+          "settings",
+          "savedPages",
+          "workspaces",
+          "bells",
+          "tags",
+          "articleTags",
+          "defaultWorkspaceOnSubscribe"
         ]
       },
       "SyncFolder": {
@@ -2205,11 +2211,11 @@
               "string",
               "null"
             ],
-            "description": "includeWorkspaces=true の有効な購読に付く。未割り当てなら null"
+            "description": "有効な購読に付く。未割り当てなら null"
           },
           "subscriptionId": {
             "type": "string",
-            "description": "includeWorkspaces=true の有効な購読に付く。購読し直すと変わる"
+            "description": "有効な購読に付く。購読し直すと変わる"
           },
           "createdAt": {
             "type": "string",
@@ -3682,7 +3688,7 @@
         "schema": {
           "type": "string",
           "pattern": "^[1-9][0-9]{0,8}$",
-          "example": "1"
+          "example": "2"
         }
       }
     },
@@ -7520,56 +7526,8 @@
     "/sync": {
       "get": {
         "summary": "前回の同期からの差分を取る",
-        "description": "カーソルなしで呼ぶと、最初の同期を始める（消した印の付いていないフォルダ・購読・設定、未読・スター・直近 30 日の記事）。\n応答の cursor を次に渡すと、そのあとに変わったものだけを返す。hasMore が true なら、すぐにもう一度呼ぶ。\n配列は変更番号の順に並んでいる。同じ id が続けて来たら、後のものを採る。\ndeleted が true のものは手元から消す。手元の行を消すのは、その行の deleted が届いたときだけにする。購読をやめた（feeds の deleted）からといって、そのフィードの記事を消さない（配列ごとにページを送るので、配列をまたいだ順序は保証されない）。\nsettings には、どの端末の種類の項目も届く。クライアントは、自分の種類の分だけを使えばよい。\nincludeSaved=true なら、あとで読むページの新規保存と解除も savedPages に載せる。\nincludeWorkspaces=true なら、workspaces と、有効な feeds の workspaceId・subscriptionId を返す。対応する位置がない既存のカーソルでは、購読とワークスペースだけを番号0から返す。差分の有無にかかわらず、購読先の省略に対応した印 defaultWorkspaceOnSubscribe を返す。\nincludeBells=true なら、通知のベルの付けたものと外したものも bells に載せる。ベルの位置がない既存のカーソルでは、ベルだけを最初から送る。購読をやめると、その購読のベルも deleted で届く。\nincludeTags=true なら、タグの作ったもの・変えたものと消したものを tags に、記事のタグ（手で外したものも）と消したものを articleTags に載せる。それぞれの位置がない既存のカーソルでは、その表だけを最初から送る。記事のタグの最初の同期は、受信箱の最初の同期と同じ範囲の記事の分だけを送るので、手元のほかの記事の記事のタグは GET /articles で補う。\ncursor の中身には意味を持たせていないので、クライアントはそのまま送り返すだけにする。",
+        "description": "カーソルなしで呼ぶと、最初の同期を始める（消した印の付いていないフォルダ・購読・設定、未読・スター・直近 30 日の記事）。\n応答の cursor を次に渡すと、そのあとに変わったものだけを返す。hasMore が true なら、すぐにもう一度呼ぶ。\n配列は変更番号の順に並んでいる。同じ id が続けて来たら、後のものを採る。\ndeleted が true のものは手元から消す。手元の行を消すのは、その行の deleted が届いたときだけにする。購読をやめた（feeds の deleted）からといって、そのフィードの記事を消さない（配列ごとにページを送るので、配列をまたいだ順序は保証されない）。\nsettings には、どの端末の種類の項目も届く。クライアントは、自分の種類の分だけを使えばよい。\nあとで読むページの新規保存と解除を savedPages に載せる。\nworkspaces と、有効な feeds の workspaceId・subscriptionId を返す。差分の有無にかかわらず、購読先の省略に対応した印 defaultWorkspaceOnSubscribe を返す。\n通知のベルの付けたものと外したものを bells に載せる。購読をやめると、その購読のベルも deleted で届く。\nタグの作ったもの・変えたものと消したものを tags に、記事のタグ（手で外したものも）と消したものを articleTags に載せる。記事のタグの最初の同期は、受信箱の最初の同期と同じ範囲の記事の分だけを送るので、手元のほかの記事の記事のタグは GET /articles で補う。\n同期する表は、いつもすべて送る。送る表を選ぶ問い合わせの値はなく、ほかの知らない値と同じく、送られても無視する。\n同期する表のどれかの位置を持たない cursor（その表を同期に足す前の sendo が返したものなど）は、400 invalid_cursor で断る。cursor なしで最初から同期し直す。\ncursor の中身には意味を持たせていないので、クライアントはそのまま送り返すだけにする。",
         "parameters": [
-          {
-            "schema": {
-              "type": "string",
-              "enum": [
-                "true",
-                "false"
-              ]
-            },
-            "required": false,
-            "name": "includeSaved",
-            "in": "query"
-          },
-          {
-            "schema": {
-              "type": "string",
-              "enum": [
-                "true",
-                "false"
-              ]
-            },
-            "required": false,
-            "name": "includeWorkspaces",
-            "in": "query"
-          },
-          {
-            "schema": {
-              "type": "string",
-              "enum": [
-                "true",
-                "false"
-              ]
-            },
-            "required": false,
-            "name": "includeBells",
-            "in": "query"
-          },
-          {
-            "schema": {
-              "type": "string",
-              "enum": [
-                "true",
-                "false"
-              ]
-            },
-            "required": false,
-            "name": "includeTags",
-            "in": "query"
-          },
           {
             "schema": {
               "type": "string",
@@ -7597,7 +7555,7 @@
             }
           },
           "400": {
-            "description": "カーソルが読めないか、古すぎて消した記録を送れない（最初から同期し直す）",
+            "description": "カーソルが読めないか、同期する表の位置が欠けているか、古すぎて消した記録を送れない（最初から同期し直す）",
             "content": {
               "application/json": {
                 "schema": {

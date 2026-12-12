@@ -11,7 +11,7 @@ import { syncTableSpecs } from "../../src/db/sync-tables";
  *
  * - src/db/sync.ts と src/api/sync.ts は、宣言の一覧を回して作り、同期する表を名前で書かない。書くと、表を足す
  *   ときに直す場所が宣言の一覧の外にも増える（一覧を回す形から戻ってしまう）。名前は、宣言の項目の名前、DB の
- *   表の名前、drizzle の表の変数の名前、応答の鍵、include の旗。コメントは見ない
+ *   表の名前、drizzle の表の変数の名前、応答の鍵。コメントは見ない
  * - 宣言の項目から、/sync に要るもの（読み手など）を消すと、型で落ちる
  */
 
@@ -30,7 +30,6 @@ function namesOf(spec: (typeof syncTableSpecs)[number]): string[] {
     getTableName(spec.table),
     ...(variable ? [variable] : []),
     spec.response.key,
-    ...(spec.include ? [spec.include] : []),
     ...extra,
   ];
 }
@@ -112,7 +111,6 @@ describe("宣言の項目の型（#767）", () => {
     const { reader: _reader, ...withoutReader } = spec;
     const { limit: _limit, ...withoutLimit } = spec;
     const { horizon: _horizon, ...withoutHorizon } = spec;
-    const { include: _include, ...withoutInclude } = spec;
     const { cursorKey: _cursorKey, ...withoutCursorKey } = spec;
     const { response: _response, ...withoutResponse } = spec;
     // 型の検査（pnpm typecheck）で、どれも落ちることを確かめる。落ちなければ @ts-expect-error が余って落ちる
@@ -122,8 +120,6 @@ describe("宣言の項目の型（#767）", () => {
     defineSyncTable(withoutLimit);
     // @ts-expect-error horizon がない
     defineSyncTable(withoutHorizon);
-    // @ts-expect-error include の旗がない
-    defineSyncTable(withoutInclude);
     // @ts-expect-error カーソルの鍵がない
     defineSyncTable(withoutCursorKey);
     // @ts-expect-error 応答の鍵とスキーマがない
@@ -137,15 +133,6 @@ describe("宣言の項目の型（#767）", () => {
     for (const key of keys) expect(key).toMatch(/^[a-z]$/);
     expect(keys).not.toContain("v");
     expect(new Set(keys).size).toBe(keys.length);
-  });
-
-  it("whenMissing で送り直す表は、いつも送る表の宣言の名前", () => {
-    // include の旗で送る表を挙げると、旗がなくても位置が入って読んでしまう。書き間違いは何も効かない
-    const always = syncTableSpecs.filter((spec) => spec.include === null).map((spec) => spec.name);
-    for (const spec of syncTableSpecs) {
-      const restart = "whenMissing" in spec ? spec.whenMissing.restart : [];
-      for (const name of restart) expect(always, spec.name).toContain(name);
-    }
   });
 
   it("どの項目の名前と応答の鍵も、ほかと重ならない", () => {

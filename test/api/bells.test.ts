@@ -3,6 +3,7 @@ import { decodeSyncCursor } from "../../src/api/sync";
 import { MAX_BELLS } from "../../src/db/bells";
 import { runCleanUp } from "../../src/jobs/clean-up";
 import type { Platform } from "../../src/platform";
+import { readSyncCursor, syncCursor } from "../cursor-formats";
 import { testDb } from "../db";
 import {
   createTestPlatform,
@@ -69,10 +70,9 @@ function client(platform: Platform, token: string) {
     return ((await response.json()) as { items: Bell[] }).items;
   };
   const remove = (id: string) => request(`/bells/${id}`, "DELETE");
-  const sync = async (cursor?: string, include = true) => {
+  const sync = async (cursor?: string) => {
     const query = new URLSearchParams();
     if (cursor !== undefined) query.set("cursor", cursor);
-    if (include) query.set("includeBells", "true");
     const response = await request(`/sync?${query}`);
     expect(response.status).toBe(200);
     return (await response.json()) as SyncPage;
@@ -561,27 +561,20 @@ describe("ほかの操作と重なる", () => {
 });
 
 describe("ベルの差分同期", () => {
-  it("includeBells を指定しないと bells もベルの位置も返さず、位置のないカーソルではベルを最初から送る", async () => {
-    const { subscribe, added, sync, remove } = await setup();
-    const feed = await subscribe();
-    const removed = await added({ feedId: (await subscribe()).id });
-    expect((await remove(removed.id)).status).toBe(204);
-    const bell = await added({ feedId: feed.id });
+  it("ベルの位置を持たないカーソルは invalid_cursor で断り、カーソルなしで取り直すとベルの位置が付く", async () => {
+    const { subscribe, added, sync, request } = await setup();
+    const bell = await added({ feedId: (await subscribe()).id });
+    const first = await sync();
+    expect(first.bells).toEqual([{ ...bell, deleted: false }]);
+    const { b: _bells, ...withoutBells } = readSyncCursor(first.cursor) as Record<string, unknown>;
 
-    const legacy = await sync(undefined, false);
-    expect(legacy).not.toHaveProperty("bells");
-    expect(decodeSyncCursor(legacy.cursor)?.bells).toBeUndefined();
+    const legacy = await request(`/sync?cursor=${encodeURIComponent(syncCursor(withoutBells))}`);
+    expect(legacy.status).toBe(400);
+    expect(await legacy.json()).toMatchObject({ error: { code: "invalid_cursor" } });
 
-    // ベルの位置のない古いカーソルでは、今あるベルだけを送る（外したベルの印は送らない）
-    const upgraded = await sync(legacy.cursor);
-    expect(upgraded.bells).toEqual([{ ...bell, deleted: false }]);
-    expect(decodeSyncCursor(upgraded.cursor)?.bells).toBeDefined();
-    expect((await sync(upgraded.cursor)).bells).toEqual([]);
-
-    // 指定を外すと、ベルの位置を持たないカーソルに戻る
-    const dropped = await sync(upgraded.cursor, false);
-    expect(dropped).not.toHaveProperty("bells");
-    expect(decodeSyncCursor(dropped.cursor)?.bells).toBeUndefined();
+    const again = await sync();
+    expect(again.bells).toEqual([{ ...bell, deleted: false }]);
+    expect(decodeSyncCursor(again.cursor)?.bells).toBeDefined();
   });
 
   it("外したベルの行は 30 日たつと片付けで消え、それより古いベルのカーソルは invalid_cursor", async () => {
@@ -619,12 +612,10 @@ describe("ベルの差分同期", () => {
 
     // 購読をやめて付いた印の回収も、下限に記録する（その印より前のカーソルは続けられない）
     for (const cursor of [before.cursor, middle.cursor]) {
-      const expired = await request(`/sync?includeBells=true&cursor=${cursor}`);
+      const expired = await request(`/sync?cursor=${cursor}`);
       expect(expired.status).toBe(400);
       expect(await expired.json()).toMatchObject({ error: { code: "invalid_cursor" } });
     }
-    // ベルを受け取らないクライアントには、関係がない
-    expect((await request(`/sync?cursor=${before.cursor}`)).status).toBe(200);
     // 回収したあとのカーソルは、そのまま続けられる
     expect((await sync(current.cursor)).bells).toEqual([]);
     expect((await sync()).bells).toEqual([]);

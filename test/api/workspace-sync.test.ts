@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
 import { decodeSyncCursor } from "../../src/api/sync";
+import { readSyncCursor, syncCursor } from "../cursor-formats";
 import { testDb } from "../db";
 import { createTestPlatform, createUser, fakeFetch, requestApp } from "../helpers";
 
@@ -30,10 +31,9 @@ async function setup() {
   const user = await createUser();
   const request = (path: string, method = "GET", json?: unknown, token = user.token) =>
     requestApp(platform, `/api/v1${path}`, { method, json, token });
-  const sync = async (cursor?: string, include = true) => {
+  const sync = async (cursor?: string) => {
     const query = new URLSearchParams();
     if (cursor !== undefined) query.set("cursor", cursor);
-    if (include) query.set("includeWorkspaces", "true");
     const response = await request(`/sync?${query}`);
     expect(response.status).toBe(200);
     return (await response.json()) as SyncPage;
@@ -65,19 +65,21 @@ async function setup() {
   return { sync, list, create, subscribe, move, request, initial, user };
 }
 
-it("初回・既存カーソルの同期で所属を返し、指定のない従来の同期は同じ形を保つ", async () => {
-  const { initial, sync, list, subscribe, move } = await setup();
+it("旗を付けない初回の同期で所属を返し、ワークスペースの位置のないカーソルは断る", async () => {
+  const { initial, sync, list, subscribe, move, request } = await setup();
   const other = await createUser();
   const feed = await subscribe("https://github.blog/feed/");
   await move(feed, initial.id);
-  const legacy = await sync(undefined, false);
-  expect(legacy.workspaces).toBeUndefined();
-  expect(legacy.defaultWorkspaceOnSubscribe).toBeUndefined();
-  expect(legacy.feeds[0]).not.toHaveProperty("workspaceId");
-  expect(legacy.feeds[0]).not.toHaveProperty("subscriptionId");
+  const first = await sync();
+  const { w: _workspaces, ...withoutWorkspaces } = readSyncCursor(first.cursor) as Record<
+    string,
+    unknown
+  >;
+  const legacy = await request(`/sync?cursor=${encodeURIComponent(syncCursor(withoutWorkspaces))}`);
+  expect(legacy.status).toBe(400);
+  expect(await legacy.json()).toMatchObject({ error: { code: "invalid_cursor" } });
 
-  for (const cursor of [undefined, legacy.cursor]) {
-    const page = await sync(cursor);
+  for (const page of [first, await sync()]) {
     expect(page.defaultWorkspaceOnSubscribe).toBe(true);
     expect(page.workspaces).toEqual([
       {
@@ -101,7 +103,7 @@ it("初回・既存カーソルの同期で所属を返し、指定のない従�
   expect((await list(other.token)).map((workspace) => workspace.id)).not.toContain(initial.id);
 });
 
-it("差分や指定を戻したときに削除の印と購読の移動が届く", async () => {
+it("差分で削除の印と購読の移動が届く", async () => {
   const { initial, sync, subscribe, move, request, create } = await setup();
   const feed = await subscribe("https://github.blog/feed/");
   const before = await sync();
@@ -136,15 +138,7 @@ it("差分や指定を戻したときに削除の印と購読の移動が届く"
   expect(renamed.workspaces).toEqual([current]);
   expect(renamed.feeds).toEqual([]);
 
-  const optedOut = await sync(renamed.cursor, false);
-  expect(decodeSyncCursor(optedOut.cursor)?.workspaces).toBeUndefined();
-  const restored = await sync(optedOut.cursor);
-  expect(restored.workspaces).toContainEqual(current);
-  expect(restored.workspaces).toContainEqual({ id: initial.id, deleted: true });
-  expect(restored.feeds).toMatchObject([{ id: feed.id, workspaceId: next.id }]);
-  expect(restored.folders).toEqual([]);
-  expect(restored.articles).toEqual([]);
-  const done = await sync(restored.cursor);
+  const done = await sync(renamed.cursor);
   expect(done.workspaces).toEqual([]);
   expect(done.defaultWorkspaceOnSubscribe).toBe(true);
   expect(done.feeds).toEqual([]);
@@ -185,20 +179,19 @@ it("デフォルトの切り替えの両方の印をページをまたいで届�
   expect((await sync(second.cursor)).workspaces).toEqual([]);
 });
 
-it("旧カーソルから購読を再送するとき、購読し直したフィードの古い削除印を返さない", async () => {
+it("差分で購読を送るとき、購読し直したフィードの古い削除印を返さない", async () => {
   const { sync, subscribe, request } = await setup();
   const reopened = await subscribe("https://github.blog/feed/");
   const removed = await subscribe("https://www.w3.org/blog/feed/");
-  const legacy = await sync(undefined, false);
+  const before = await sync();
   for (const feed of [reopened, removed]) {
     expect((await request(`/feeds/${feed.id}`, "DELETE")).status).toBe(204);
   }
   const current = await subscribe(reopened.url);
   expect(current.subscriptionId).not.toBe(reopened.subscriptionId);
 
-  const legacyDelta = await sync(legacy.cursor, false);
-  expect(legacyDelta.hasMore).toBe(false);
-  const page = await sync(legacyDelta.cursor);
+  const page = await sync(before.cursor);
+  expect(page.hasMore).toBe(false);
   expect(page.feeds).toHaveLength(2);
   expect(page.feeds).toEqual(
     expect.arrayContaining([
@@ -216,11 +209,11 @@ it("旧カーソルから購読を再送するとき、購読し直したフィ�
 
 it("同じ変更番号で複数ページに分かれても最後まで届ける", async () => {
   const { sync, user } = await setup();
-  const legacy = await sync(undefined, false);
+  const before = await sync();
   await testDb
     .prepare(`
     WITH RECURSIVE numbers(n) AS (
-      SELECT 1 UNION ALL SELECT n + 1 FROM numbers WHERE n < 501
+      SELECT 1 UNION ALL SELECT n + 1 FROM numbers WHERE n < 502
     )
     INSERT INTO workspaces (id, user_id, name, created_at, seq)
     SELECT printf('group-%04d', n), ?, printf('Group %04d', n), 0, 1000 FROM numbers
@@ -228,10 +221,10 @@ it("同じ変更番号で複数ページに分かれても最後まで届ける"
     .bind(user.id)
     .run();
 
-  const first = await sync(legacy.cursor);
+  const first = await sync(before.cursor);
   expect(first.hasMore).toBe(true);
   expect(first.workspaces).toHaveLength(500);
   const last = await sync(first.cursor);
   expect(last.hasMore).toBe(false);
-  expect(last.workspaces?.map((workspace) => workspace.id)).toEqual(["group-0500", "group-0501"]);
+  expect(last.workspaces?.map((workspace) => workspace.id)).toEqual(["group-0501", "group-0502"]);
 });

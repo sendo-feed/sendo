@@ -1,5 +1,4 @@
 import { describe, expect, it } from "vitest";
-import { decodeSyncCursor } from "../../src/api/sync";
 import { MAX_TAGS } from "../../src/db/tags";
 import { runCleanUp } from "../../src/jobs/clean-up";
 import type { Platform } from "../../src/platform";
@@ -49,10 +48,9 @@ function client(platform: Platform, token: string) {
   const update = (id: string, json: Record<string, unknown>) =>
     request(`/tags/${id}`, "PATCH", json);
   const remove = (id: string) => request(`/tags/${id}`, "DELETE");
-  const sync = async (cursor?: string, include = true) => {
+  const sync = async (cursor?: string) => {
     const query = new URLSearchParams();
     if (cursor !== undefined) query.set("cursor", cursor);
-    if (include) query.set("includeTags", "true");
     const response = await request(`/sync?${query}`);
     expect(response.status).toBe(200);
     return (await response.json()) as SyncPage;
@@ -309,27 +307,6 @@ describe("消す文と変える文の重なり", () => {
 });
 
 describe("タグの差分同期", () => {
-  it("includeTags を指定しないと tags もタグの位置も返さず、位置のないカーソルではタグを最初から送る", async () => {
-    const { created, sync, remove } = await setup();
-    const removed = await created({ name: "消したタグ" });
-    expect((await remove(removed.id)).status).toBe(204);
-    const tag = await created({ name: "Rust" });
-
-    const legacy = await sync(undefined, false);
-    expect(legacy).not.toHaveProperty("tags");
-    expect(decodeSyncCursor(legacy.cursor)?.tags).toBeUndefined();
-
-    // タグの位置のない古いカーソルでは、今あるタグだけを送る（消したタグの印は送らない）
-    const upgraded = await sync(legacy.cursor);
-    expect(upgraded.tags).toEqual([{ ...tag, deleted: false }]);
-    expect(decodeSyncCursor(upgraded.cursor)?.tags).toBeDefined();
-    expect((await sync(upgraded.cursor)).tags).toEqual([]);
-
-    const dropped = await sync(upgraded.cursor, false);
-    expect(dropped).not.toHaveProperty("tags");
-    expect(decodeSyncCursor(dropped.cursor)?.tags).toBeUndefined();
-  });
-
   it("消したタグの行は 30 日たつと片付けで消え、それより古いタグのカーソルは invalid_cursor", async () => {
     let now = new Date("2026-11-01T00:00:00Z");
     const { platform, created, remove, sync, request } = await setup({ now: () => now });
@@ -349,11 +326,9 @@ describe("タグの差分同期", () => {
     ).toBe(0);
     expect((await remove(tag.id)).status).toBe(404);
 
-    const expired = await request(`/sync?includeTags=true&cursor=${before.cursor}`);
+    const expired = await request(`/sync?cursor=${before.cursor}`);
     expect(expired.status).toBe(400);
     expect(await expired.json()).toMatchObject({ error: { code: "invalid_cursor" } });
-    // タグを受け取らないクライアントには、関係がない
-    expect((await request(`/sync?cursor=${before.cursor}`)).status).toBe(200);
     // 回収したあとのカーソルは、そのまま続けられる
     expect((await sync(current.cursor)).tags).toEqual([]);
   });
