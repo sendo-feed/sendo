@@ -1,7 +1,7 @@
 # API の版
 
 - 状態：提案中
-- 関連：[コンテナ版](container.md)（3 の機能の有無、7 の中継、11 の値の一覧、13 の自動の更新の例）、[差分同期](sync.md)（2 の同期する表とカーソル、5 の操作キュー、9 の通知の WebSocket）、[記事の閲覧の記録](activity.md)（6 の古い画面の形）、sendo-reader の[コンテナ版](https://github.com/sendo-feed/sendo-reader/blob/main/docs/decisions/container.md)の 10（組み合わせる sendo の版と、古い sendo のための分岐を止める検査）、sendo-reader の [UI とツール](https://github.com/sendo-feed/sendo-reader/blob/main/docs/decisions/ui.md)の 5（新しい版への切り替え）、sendo-reader の[ローカルファースト](https://github.com/sendo-feed/sendo-reader/blob/main/docs/decisions/local-first.md)（断られたときの画面の扱い）
+- 関連：[コンテナ版](container.md)（3 の機能の有無、7 の中継、11 の値の一覧、13 の自動の更新の例）、[差分同期](sync.md)（2 の同期する表とカーソル、5 の操作キュー、9 の通知の WebSocket）、[記事の閲覧の記録](activity.md)（6 の古い画面の形）、sendo-reader の[コンテナ版](https://github.com/sendo-feed/sendo-reader/blob/main/docs/decisions/container.md)の 10（組み合わせる sendo の版と、古い sendo のための分岐を持たないこと）、sendo-reader の [UI とツール](https://github.com/sendo-feed/sendo-reader/blob/main/docs/decisions/ui.md)の 5（新しい版への切り替え）、sendo-reader の[ローカルファースト](https://github.com/sendo-feed/sendo-reader/blob/main/docs/decisions/local-first.md)（断られたときの画面の扱い）
 
 sendo と sendo-reader のイメージは別々に出るので、新しい画面と古い sendo、古い画面と新しい sendo が組み合わさることがある。画面が前提にしている API の版を sendo に名乗らせ、sendo が処理する前に比べて、合わなければ断る。断られたあとの画面の扱い（操作キューを止めて残す、どちらが古いかを見分けて知らせる）は、sendo-reader の決定で決める。
 
@@ -26,15 +26,15 @@ sendo と sendo-reader のイメージは別々に出るので、新しい画面
 6. **受け入れる最も古い画面の版は、古い画面との互換を消すときに上げる。** 版を名乗る画面のうち、消す互換に頼る版までを断る。
    - sendo は、古い版の sendo-reader のための形と分岐を、版を答える口（2）と版の確かめ（3）のほかに持たない。古い画面が頼る形や意味を変えるときは、古い画面のための分岐を足さずに、受け入れる最も古い画面の版を上げる（5）
    - 差分同期で、表を選ぶ旗を無視し、位置を持たない表のあるカーソルを断る扱い（[差分同期](sync.md)の 2）と、閲覧の記録で、古い画面の形を形の合わない項目として捨てる扱い（[記事の閲覧の記録](activity.md)の 6）では、受け入れる最も古い画面の版を 1 のまま上げない。版を名乗る画面（版 1 から）は、どの表も求めて旗の有無で困らず、古い形の閲覧を送らない。前の sendo から受けた、位置の足りないカーソルを持っていても、断られて最初から同期し直すだけで、操作キューの操作は残る
-   - 版を名乗らない画面（この決まりより前の画面）は、最も古い画面の版を上げても断れない。この画面が送る古い形の閲覧は、形の合わない項目として捨てられ（もともと記録していなかったので、失うものはない）、位置の足りないカーソルは断られて、最初から同期し直す。こうした画面は、新しい版への切り替え（sendo-reader の [UI とツール](https://github.com/sendo-feed/sendo-reader/blob/main/docs/decisions/ui.md)の 5）でなくなっていくので、これを受け入れる
-   - 古い画面のための分岐が戻らないよう、sendo の `src/` に、古い版の sendo-reader を指す言い回し（「前の版の reader」「古い reader」など）を書くと、`pnpm check` と CI の検査で落とす（sendo-reader の[コンテナ版](https://github.com/sendo-feed/sendo-reader/blob/main/docs/decisions/container.md)の 10 の、古い sendo を指す言い回しの検査と同じ形）。DB に残った、前の版の sendo が取った行の読み方は、古い画面のためではないので当たらない
+   - 版を名乗らない画面（この決まりより前の画面）は、最も古い画面の版を上げても断れない。この画面が送る古い形の閲覧は、形の合わない項目として捨てられ（もともと記録していなかったので、失うものはない）、位置の足りないカーソルは断られて、最初から同期し直す。ある表の旗を送らない、その表に対応する前の画面は、同期し直したあと、その表の行を読まずにカーソルを進めるので、新しい版に読み込み直したあと、それより前のその表の行が手元に届かない（もう一度最初から同期し直すまで）。こうした画面は、新しい版への切り替え（sendo-reader の [UI とツール](https://github.com/sendo-feed/sendo-reader/blob/main/docs/decisions/ui.md)の 5）でなくなっていくので、これを受け入れる
+   - 古い画面のための分岐が戻らないよう、sendo の `src/` に、古い版の sendo-reader を指す言い回し（「前の版の reader」「古い reader」など）を書くと、`pnpm check` と CI の検査で落とす（sendo-reader が、古い sendo を指す言い回しで[コンテナ版](https://github.com/sendo-feed/sendo-reader/blob/main/docs/decisions/container.md)の 10 の分岐を止める検査と同じ形）。版を答える口（2）と版の確かめ（3）の処理と説明、DB に残った、前の版の sendo が取った行の読み方は、古い画面のための分岐ではないので当たらない。どう見分けて通すか（印のコメントなど）は、検査の作りで決める
    - 最も古い画面の版を上げた sendo に、それより古い sendo-reader のコンテナ（自動の更新の例で戻したもの。[コンテナ版](container.md)の 13）が組み合わさると、その画面のリクエストはすべて `client_outdated` で断られる。画面は動かないが、操作を捨てずに古いことを知らせられるので、これを受け入れる
 7. **2 つの版は、設定できる値の一覧（`src/platform/config-values.ts`）に載せない。** API のモジュール（`src/api/`）の 1 か所に置き、OpenAPI の `info.version` と 3 の比べ方は、そこから読む。
 8. **この決まりより前の sendo と、この決まりのあとの sendo-reader の組み合わせは、見つけられない。** 前の sendo はヘッダーを読まずに処理する。sendo-reader の[コンテナ版](https://github.com/sendo-feed/sendo-reader/blob/main/docs/decisions/container.md)の 10 で支えない組み合わせなので、手当てはしない。
 
 ## 理由
 
-- **整数の版を 2 つ持つ（1）：** 画面が古いのか sendo が古いのかを、どちらの向きでも見分けられる。sendo が新しくても、互換を残している間は古い画面を通せる。ビルドの印は、sendo と sendo-reader のイメージが別々に出るので互いに比べられず、OpenAPI のハッシュは違うかどうかしか分からないので、同じかそれより新しい sendo を通せない。
+- **整数の版を 2 つ持つ（1）：** 画面が古いのか sendo が古いのかを、どちらの向きでも見分けられる。sendo が新しくても、形を足しただけで古い画面が困らない間は、古い画面を通せる。ビルドの印は、sendo と sendo-reader のイメージが別々に出るので互いに比べられず、OpenAPI のハッシュは違うかどうかしか分からないので、同じかそれより新しい sendo を通せない。
 - **OpenAPI に出す（2）：** sendo-reader は、型を作るために `spec/openapi.json` をすでに写している。同じファイルから版を読めば、写し忘れて型と版がずれることがない。
 - **sendo で、処理する前に比べる（3）：** 画面が先に版を聞いてから送る形だと、聞いてから送るまでの間に sendo が入れ替わると、古い形の操作が通ってしまう。確かめと書き込みを同じリクエストに入れれば、その隙間がない。どの処理よりも前に比べるので、断ったリクエストは何も変えず、画面は操作を残したまま送り直せる。
 - **412 にする（3）：** リクエストに付けた前提の条件（版のヘッダー）が合わなかったことを表す。sendo のほかの応答で使っておらず、画面は状態コードとコードで、ほかの失敗と取り違えずに見分けられる。400 は、sendo-reader の操作キューがやり直しても変わらない誤りとして操作を捨てる（[記事の閲覧の記録](activity.md)の理由）ので使わない。409 は、ぶつかったときの扱いと混ざる。5xx と 429 は、待てば直るものとして送り直し続けるが、版が合わないのは待っても直らない。
@@ -49,7 +49,7 @@ sendo と sendo-reader のイメージは別々に出るので、新しい画面
 ## 検討した代替案
 
 - **ビルドの印（コミットやイメージのタグ）を比べる**：sendo と sendo-reader のイメージは別々に出るので、互いの印を比べられない。
-- **OpenAPI の中身のハッシュを比べる**：違うことしか分からず、同じかそれより新しい sendo（古い画面との互換を残した sendo）を通せない。
+- **OpenAPI の中身のハッシュを比べる**：違うことしか分からず、同じかそれより新しい sendo（形を足しただけで、古い画面が困らない sendo）を通せない。
 - **画面が先に版を聞いてから送る**：聞いてから送るまでの間に sendo が入れ替わると見つけられない。版を聞く口のための往復も増える。
 - **版を名乗らないリクエストを断る**：API トークンのクライアント、MCP、この決まりより前の画面が使えなくなる。
 - **版の合わない応答を 400、409、5xx にする**：sendo-reader が今の扱い（操作を捨てる、ぶつかったとする、送り直し続ける）と取り違える（理由の「412 にする」）。
