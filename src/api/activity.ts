@@ -43,24 +43,8 @@ const LinkOpenedEventSchema = z
   })
   .openapi("LinkOpenedEvent");
 
-/** 前の版の reader が送る形。誤りにせず、記録しない（docs/decisions/activity.md の 6） */
-const LegacyArticleOpenEventSchema = z
-  .object({
-    id: z.uuid(),
-    articleId: z.string().min(1).max(64),
-    occurredAt: z.iso.datetime({ offset: true }),
-  })
-  .openapi("LegacyArticleOpenEvent", {
-    description:
-      "前の版の reader が送る形。誤りにせず受けるが、記録しない。新しいクライアントは送らない",
-  });
-
 /** 1 つの項目。種類ごとに足していく */
-const ActivityEventSchema = z.union([
-  ArticleViewEventSchema,
-  LinkOpenedEventSchema,
-  LegacyArticleOpenEventSchema,
-]);
+const ActivityEventSchema = z.union([ArticleViewEventSchema, LinkOpenedEventSchema]);
 
 /**
  * リクエストでは項目を確かめず、ハンドラーで 1 つずつ確かめる。形・値の範囲が合わない項目と、
@@ -72,7 +56,6 @@ const ActivityEventInputSchema = z.unknown().openapi({
   anyOf: [
     { $ref: "#/components/schemas/ArticleViewEvent" },
     { $ref: "#/components/schemas/LinkOpenedEvent" },
-    { $ref: "#/components/schemas/LegacyArticleOpenEvent" },
   ],
 });
 
@@ -110,7 +93,6 @@ export function activityApi(platform: Platform) {
   const app = new OpenAPIHono<{ Variables: AuthVariables }>({ defaultHook });
   app.openAPIRegistry.register("ArticleViewEvent", ArticleViewEventSchema);
   app.openAPIRegistry.register("LinkOpenedEvent", LinkOpenedEventSchema);
-  app.openAPIRegistry.register("LegacyArticleOpenEvent", LegacyArticleOpenEventSchema);
   return app.openapi(route, async (c) => {
     const now = platform.now();
     const earliest = now.getTime() - ACTIVITY_RETENTION_MS;
@@ -128,7 +110,6 @@ export function activityApi(platform: Platform) {
       const parsed = ActivityEventSchema.safeParse(item);
       if (!parsed.success) continue;
       const event = parsed.data;
-      if (!("type" in event)) continue;
       if (!inWindow(event.type === "article_opened" ? event.startedAt : event.openedAt)) continue;
       const id = event.id.toLowerCase();
       const firstType = firstTypes.get(id);

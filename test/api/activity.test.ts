@@ -445,7 +445,7 @@ describe("記事の閲覧の記録（docs/decisions/activity.md）", () => {
     expect(await storedRow(user.id, newest)).not.toBeNull();
   });
 
-  it("合わない項目だけを捨て、51 件は断る。前の版の形は誤りにせず記録しない", async () => {
+  it("合わない項目だけを捨て、51 件は断る。occurredAt の形も、合わない項目として捨てる", async () => {
     const now = new Date("2026-12-01T03:00:00Z");
     const { platform } = createTestPlatform({ now: () => now });
     const user = await createUser();
@@ -479,11 +479,31 @@ describe("記事の閲覧の記録（docs/decisions/activity.md）", () => {
     expect(tooMany.status).toBe(400);
     expect((await send(platform, user, [])).status).toBe(400);
 
+    // 始めた時刻の代わりに occurredAt を持ち、読んでいた時間を持たない形（docs/decisions/activity.md の 6）は、
+    // 誤りにせず、その項目だけを記録しない。種類を付けても同じ
+    const occurredAt = "2026-12-01T02:59:00Z";
+    expect(
+      await recorded(platform, user, [{ id: crypto.randomUUID(), articleId, occurredAt }]),
+    ).toBe(0);
+    const viewId = crypto.randomUUID();
+    const linkId = crypto.randomUUID();
     expect(
       await recorded(platform, user, [
-        { id: crypto.randomUUID(), articleId, occurredAt: "2026-12-01T02:59:00Z" },
+        view(articleId, { id: viewId, startedAt, activeSeconds: 30, depth: 10 }),
+        { id: crypto.randomUUID(), articleId, occurredAt },
+        { id: crypto.randomUUID(), type: "article_opened", articleId, occurredAt },
+        {
+          id: linkId,
+          type: "link_opened",
+          articleId,
+          openedAt: occurredAt,
+          kind: "original",
+          url: "https://example.com/a",
+        },
       ]),
-    ).toBe(0);
+    ).toBe(2);
+    expect(await storedRow(user.id, viewId)).toMatchObject({ active_seconds: 30, depth: 10 });
+    expect(await storedRow(user.id, linkId)).not.toBeNull();
   });
 
   it("ほかの人の記事、受信箱にない記事、期間の外の時刻は記録しない", async () => {
