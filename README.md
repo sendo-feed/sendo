@@ -206,7 +206,7 @@ Sendo が OAuth の認可サーバーになり、許可の画面は sendo-reader
 | コマンド | すること |
 |---|---|
 | `pnpm dev` | 手元でサーバーを動かす（`.env` を読み、データは `.data/`） |
-| `pnpm check` | 型チェック、lint、設定の表の食い違いの検査、決定への参照の検査（`scripts/check-decision-refs.mjs`。sendo-reader の決定への参照は、別のワークフロー `decision-refs.yml` で確かめる）、AGENTS.md の検査、速さを確かめるテストの組の検査（`scripts/check-timing-tests.mjs`）、Rust の検査（`pnpm check:rust`）、ネイティブのモジュールのビルド、テストをまとめて実行する（変えたら、コミットの前に必ず通す） |
+| `pnpm check` | 型チェック、lint、設定の表の食い違いの検査、決定への参照の検査（`scripts/check-decision-refs.mjs`。sendo-reader の決定への参照は、別のワークフロー `decision-refs.yml` で確かめる）、AGENTS.md の検査、速さを確かめるテストの組の検査（`scripts/check-timing-tests.mjs`）、古い版の sendo-reader のための言い回しの検査（`scripts/check-old-reader.mjs`）、Rust の検査（`pnpm check:rust`）、ネイティブのモジュールのビルド、テストをまとめて実行する（変えたら、コミットの前に必ず通す） |
 | `pnpm typecheck` | 型チェック |
 | `pnpm lint` | lint と整形の確認（Biome） |
 | `pnpm format` | 整形して、直せる lint の指摘を直す |

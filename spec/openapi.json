@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Sendo API",
-    "version": "2"
+    "version": "3"
   },
   "servers": [
     {
@@ -124,30 +124,6 @@
           "kind",
           "url"
         ]
-      },
-      "LegacyArticleOpenEvent": {
-        "type": "object",
-        "properties": {
-          "id": {
-            "type": "string",
-            "format": "uuid"
-          },
-          "articleId": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 64
-          },
-          "occurredAt": {
-            "type": "string",
-            "format": "date-time"
-          }
-        },
-        "required": [
-          "id",
-          "articleId",
-          "occurredAt"
-        ],
-        "description": "前の版の reader が送る形。誤りにせず受けるが、記録しない。新しいクライアントは送らない"
       },
       "Error": {
         "type": "object",
@@ -3688,7 +3664,7 @@
         "schema": {
           "type": "string",
           "pattern": "^[1-9][0-9]{0,8}$",
-          "example": "2"
+          "example": "3"
         }
       }
     },
@@ -5478,9 +5454,6 @@
                         },
                         {
                           "$ref": "#/components/schemas/LinkOpenedEvent"
-                        },
-                        {
-                          "$ref": "#/components/schemas/LegacyArticleOpenEvent"
                         }
                       ]
                     },

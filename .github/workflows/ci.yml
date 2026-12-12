@@ -104,6 +104,13 @@ jobs:
         if: steps.changes.outputs.docs_only != 'true'
         run: node scripts/check-db-writes.mjs
 
+      # アプリ本体に、古い版の sendo-reader のための分岐の言い回しが戻っていないか（docs/decisions/api-version.md
+      # の 6）。検査の道具が依存を読み込んだらこの PR で落ちるよう、依存を入れる前に Node だけで動かす
+      # （docs/decisions/container.md の 12）
+      - name: Check old reader branches
+        if: steps.changes.outputs.docs_only != 'true'
+        run: node scripts/check-old-reader.mjs
+
       # 実の時間を測って上限と比べるテストが、ほかのテストと並べない組（test/timing.ts）で流れるか。
       # 検査の道具が依存を読み込んだらこの PR で落ちるよう、依存を入れる前に Node だけで動かす
       # （docs/decisions/container.md の 12）
