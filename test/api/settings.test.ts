@@ -455,8 +455,8 @@ describe("設定の上限", () => {
 });
 
 describe("設定の同期", () => {
-  it("設定の位置を持たない古いカーソルには、設定だけを最初から送る", async () => {
-    const { patch, sync } = await setUp();
+  it("設定の位置を持たないカーソルは invalid_cursor で断る（設定だけを最初から送らない）", async () => {
+    const { patch, sync, platform, user } = await setUp();
     await patch("mobile", { put: [{ name: "reader.theme", value: "dark" }] });
     const { cursor } = await sync();
 
@@ -465,7 +465,14 @@ describe("設定の同期", () => {
     delete decoded.c;
     const old = btoa(JSON.stringify(decoded)).replaceAll("+", "-").replaceAll("/", "_");
 
-    const { settings } = await sync(old.replace(/=+$/, ""));
+    const res = await requestApp(platform, `/api/v1/sync?cursor=${old.replace(/=+$/, "")}`, {
+      token: user.token,
+    });
+    expect(res.status).toBe(400);
+    expect(await res.json()).toMatchObject({ error: { code: "invalid_cursor" } });
+
+    // カーソルなしで取り直すと、設定が届く
+    const { settings } = await sync();
     expect(settings).toEqual([
       { deviceType: "mobile", name: "reader.theme", value: "dark", deleted: false },
     ]);

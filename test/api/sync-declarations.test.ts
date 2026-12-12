@@ -72,8 +72,6 @@ const BEFORE: Record<
   },
 };
 
-const ALL_INCLUDES = "includeSaved=true&includeWorkspaces=true&includeBells=true&includeTags=true";
-
 type Position = [number, string | null, number | null, boolean];
 type CursorJson = { v: 1 } & Record<string, Position>;
 type SyncBody = { cursor: string; hasMore: boolean } & Record<string, unknown>;
@@ -230,7 +228,7 @@ describe("カーソルの鍵（#767）", () => {
   it("返すカーソルの鍵の並びは、宣言から作る前と同じ", async () => {
     const { platform } = createTestPlatform();
     const user = await createUser();
-    const all = await syncAll(platform, user, ALL_INCLUDES);
+    const all = await syncAll(platform, user, "");
     expect(Object.keys(readSyncCursor(all.cursor) as object)).toEqual([
       "v",
       "f",
@@ -243,20 +241,18 @@ describe("カーソルの鍵（#767）", () => {
       "t",
       "g",
     ]);
-    const none = await syncAll(platform, user, "");
-    expect(Object.keys(readSyncCursor(none.cursor) as object)).toEqual(["v", "f", "s", "a", "c"]);
   });
 
   it("宣言から作る前の符号で作ったカーソルを読み、続きを返す", async () => {
     const { platform } = createTestPlatform();
     const user = await createUser();
-    const first = await syncAll(platform, user, ALL_INCLUDES);
+    const first = await syncAll(platform, user, "");
     // 宣言から作る前の encodeSyncCursor と同じ作り方で、同じ位置のカーソルを作る
     const before = syncCursor(readSyncCursor(first.cursor));
     expect(before).toBe(first.cursor);
 
     for (const name of Object.keys(BEFORE)) await insertRows(platform, name, user, 1);
-    const res = await sync(platform, user, `${ALL_INCLUDES}&cursor=${encodeURIComponent(before)}`);
+    const res = await sync(platform, user, `cursor=${encodeURIComponent(before)}`);
     expect(res.status).toBe(200);
     const body = (await res.json()) as SyncBody;
     for (const [name, { response }] of Object.entries(BEFORE)) {
@@ -266,28 +262,18 @@ describe("カーソルの鍵（#767）", () => {
     expect(body.hasMore).toBe(false);
   });
 
-  it("あとから足した表の鍵がないカーソル（宣言から作る前に読めたもの）も読み、その表だけ最初から送る", async () => {
-    const { platform } = createTestPlatform();
-    const user = await createUser();
-    const first = (await syncAll(platform, user, "")) as SyncBody;
-    const { v, f, s, a } = readSyncCursor(first.cursor) as CursorJson;
-    for (const name of ["folders", "settings", "bells"]) await insertRows(platform, name, user, 1);
-
-    const legacy = syncCursor({ v, f, s, a });
-    const res = await sync(
-      platform,
-      user,
-      `includeBells=true&cursor=${encodeURIComponent(legacy)}`,
-    );
-    expect(res.status).toBe(200);
-    const body = (await res.json()) as SyncBody;
-    // 消した印の行は、最初から送るときには届かない。差分で送る表（フォルダ）だけに届く
-    expect(body.folders).toHaveLength(1);
-    expect(body.settings).toEqual([]);
-    expect(body.bells).toEqual([]);
-    expect(positionOf(body, "settings")?.[3]).toBe(true);
-    expect(positionOf(body, "bells")?.[3]).toBe(true);
-  });
+  it.each(Object.entries(BEFORE))(
+    "%s の鍵がないカーソルは invalid_cursor で断る（その表だけを最初から送らない）",
+    async (_name, { key }) => {
+      const { platform } = createTestPlatform();
+      const user = await createUser();
+      const first = await syncAll(platform, user, "");
+      const { [key]: _dropped, ...rest } = readSyncCursor(first.cursor) as CursorJson;
+      const res = await sync(platform, user, `cursor=${encodeURIComponent(syncCursor(rest))}`);
+      expect(res.status).toBe(400);
+      expect(await res.json()).toMatchObject({ error: { code: "invalid_cursor" } });
+    },
+  );
 });
 
 const horizonTables = Object.entries(BEFORE).flatMap(([name, { horizon }]) =>
@@ -299,18 +285,14 @@ describe("回収した下限とカーソルの期限切れ（#767）", () => {
   async function syncWithHorizon(name: string, table: string, at: Position, horizon: number) {
     const { platform } = createTestPlatform();
     const user = await createUser();
-    const first = await syncAll(platform, user, ALL_INCLUDES);
+    const first = await syncAll(platform, user, "");
     const json = readSyncCursor(first.cursor) as CursorJson;
     json[BEFORE[name]?.key ?? ""] = at;
     await testDb
       .prepare(`INSERT INTO "${table}" (user_id, seq) VALUES (?, ?)`)
       .bind(user.id, horizon)
       .run();
-    const res = await sync(
-      platform,
-      user,
-      `${ALL_INCLUDES}&cursor=${encodeURIComponent(syncCursor(json))}`,
-    );
+    const res = await sync(platform, user, `cursor=${encodeURIComponent(syncCursor(json))}`);
     return res.status;
   }
 
@@ -350,15 +332,11 @@ describe("表ごとの上限ちょうど（#767）", () => {
     async (name) => {
       const { platform } = createTestPlatform();
       const user = await createUser();
-      const first = await syncAll(platform, user, ALL_INCLUDES);
+      const first = await syncAll(platform, user, "");
       const limit = BEFORE[name]?.limit ?? 0;
       const prefix = await insertRows(platform, name, user, limit);
 
-      const res = await sync(
-        platform,
-        user,
-        `${ALL_INCLUDES}&cursor=${encodeURIComponent(first.cursor)}`,
-      );
+      const res = await sync(platform, user, `cursor=${encodeURIComponent(first.cursor)}`);
       expect(res.status).toBe(200);
       const body = (await res.json()) as SyncBody;
       expect(body[BEFORE[name]?.response ?? ""]).toHaveLength(limit);
@@ -371,26 +349,18 @@ describe("表ごとの上限ちょうど（#767）", () => {
   it.each(names)("%s：上限より 1 つ多い差分は、上限の行で区切り、続きを返す", async (name) => {
     const { platform } = createTestPlatform();
     const user = await createUser();
-    const first = await syncAll(platform, user, ALL_INCLUDES);
+    const first = await syncAll(platform, user, "");
     const limit = BEFORE[name]?.limit ?? 0;
     const prefix = await insertRows(platform, name, user, limit + 1);
 
-    const res = await sync(
-      platform,
-      user,
-      `${ALL_INCLUDES}&cursor=${encodeURIComponent(first.cursor)}`,
-    );
+    const res = await sync(platform, user, `cursor=${encodeURIComponent(first.cursor)}`);
     const body = (await res.json()) as SyncBody;
     expect(body[BEFORE[name]?.response ?? ""]).toHaveLength(limit);
     const edge = await nthPosition(name, user, prefix, limit);
     expect(positionOf(body, name)).toEqual([edge.seq, edge.id, null, false]);
     expect(body.hasMore).toBe(true);
 
-    const rest = await sync(
-      platform,
-      user,
-      `${ALL_INCLUDES}&cursor=${encodeURIComponent(body.cursor)}`,
-    );
+    const rest = await sync(platform, user, `cursor=${encodeURIComponent(body.cursor)}`);
     const restBody = (await rest.json()) as SyncBody;
     expect(restBody[BEFORE[name]?.response ?? ""]).toHaveLength(1);
     const last = await nthPosition(name, user, prefix, limit + 1);

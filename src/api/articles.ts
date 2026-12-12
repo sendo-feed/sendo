@@ -36,7 +36,7 @@ import {
   toArticleResponse,
   toArticleTagResponse,
 } from "./schemas";
-import { decodeSyncCursor } from "./sync";
+import { decodeMarkReadBoundary } from "./sync";
 
 const ListQuerySchema = z
   .object({
@@ -479,17 +479,18 @@ export function articlesApi(platform: Platform) {
       if (body.until !== undefined) {
         boundary = { until: new Date(body.until) };
       } else if (body.cursor !== undefined) {
-        const cursor = decodeSyncCursor(body.cursor);
-        if (cursor === null) return c.json(errorBody("invalid_cursor", "cursor is invalid"), 400);
+        // 受信箱の位置だけを読む。ほかの表の位置を持たないカーソルでも断らない（docs/decisions/sync.md の 6）
+        const position = decodeMarkReadBoundary(body.cursor);
+        if (position === null) return c.json(errorBody("invalid_cursor", "cursor is invalid"), 400);
         // 送り切っていない位置では、既読・未読が境界より前に変わった記事でも、番号が後ろへ動いて
         // まだ届いていないことがある（docs/decisions/sync.md の 6、#25 のレビュー）
-        if (!cursor.articles.done) {
+        if (!position.done) {
           return c.json(
             errorBody("sync_incomplete", "sync until hasMore is false, then pass that cursor"),
             400,
           );
         }
-        boundary = { synced: { seq: cursor.articles.seq, id: cursor.articles.id } };
+        boundary = { synced: { seq: position.seq, id: position.id } };
       }
       if (body.subscriptionIds !== undefined) {
         if (!boundary || !("synced" in boundary)) {

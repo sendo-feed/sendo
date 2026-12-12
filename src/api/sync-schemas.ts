@@ -59,10 +59,10 @@ export const SyncFeedSchema = z
     folderId: z.string().nullable(),
     autoTagging: z.boolean().openapi({ description: "自動のタグを付けるか" }),
     workspaceId: z.string().nullable().optional().openapi({
-      description: "includeWorkspaces=true の有効な購読に付く。未割り当てなら null",
+      description: "有効な購読に付く。未割り当てなら null",
     }),
     subscriptionId: z.string().optional().openapi({
-      description: "includeWorkspaces=true の有効な購読に付く。購読し直すと変わる",
+      description: "有効な購読に付く。購読し直すと変わる",
     }),
     createdAt: z.iso.datetime().openapi({ description: "購読した時刻" }),
     deleted: deleted.openapi({
@@ -228,19 +228,15 @@ export async function toSyncFeed(
     iconUrl: await ctx.images.toRelayUrl(subscription.feed.iconUrl),
     folderId: subscription.folderId,
     autoTagging: subscription.autoTagging,
-    // ワークスペースを送るときだけ、有効な購読に所属を付ける（docs/decisions/workspaces.md の 5）
-    ...(ctx.includes(WORKSPACES_INCLUDE) &&
-      subscription.deletedAt === null && {
-        workspaceId: subscription.workspaceId,
-        subscriptionId: subscription.id,
-      }),
+    // 有効な購読に所属を付ける（docs/decisions/workspaces.md の 5）
+    ...(subscription.deletedAt === null && {
+      workspaceId: subscription.workspaceId,
+      subscriptionId: subscription.id,
+    }),
     createdAt: subscription.createdAt.toISOString(),
     deleted: subscription.deletedAt !== null,
   };
 }
-
-/** ワークスペースを送る include の旗。購読の所属も、この旗で付ける */
-export const WORKSPACES_INCLUDE = "includeWorkspaces";
 
 export async function toSyncArticle(item: SyncArticle, ctx: SyncResponseContext) {
   return item.deleted
@@ -291,9 +287,9 @@ export function toSyncArticleTag(item: SyncArticleTag) {
   return item.deleted ? item : { ...toArticleTagResponse(item), deleted: false as const };
 }
 
-/** ワークスペースを送るときに付ける印。購読先の省略はデフォルトを使う */
-export const DefaultWorkspaceOnSubscribeSchema = z.literal(true).optional().openapi({
-  description: "includeWorkspaces=true のとき付く。購読先の省略はデフォルトを使う",
+/** 同期の応答に付ける印。購読先の省略はデフォルトを使う（docs/decisions/workspaces.md の 5） */
+export const DefaultWorkspaceOnSubscribeSchema = z.literal(true).openapi({
+  description: "いつも付く。購読先の省略はデフォルトを使う",
 });
 
 /** GET /sync の説明。表ごとの段落を含むので、表の宣言の側に置く */
@@ -303,9 +299,11 @@ export const SYNC_ROUTE_DESCRIPTION = [
   "配列は変更番号の順に並んでいる。同じ id が続けて来たら、後のものを採る。",
   "deleted が true のものは手元から消す。手元の行を消すのは、その行の deleted が届いたときだけにする。購読をやめた（feeds の deleted）からといって、そのフィードの記事を消さない（配列ごとにページを送るので、配列をまたいだ順序は保証されない）。",
   "settings には、どの端末の種類の項目も届く。クライアントは、自分の種類の分だけを使えばよい。",
-  "includeSaved=true なら、あとで読むページの新規保存と解除も savedPages に載せる。",
-  "includeWorkspaces=true なら、workspaces と、有効な feeds の workspaceId・subscriptionId を返す。対応する位置がない既存のカーソルでは、購読とワークスペースだけを番号0から返す。差分の有無にかかわらず、購読先の省略に対応した印 defaultWorkspaceOnSubscribe を返す。",
-  "includeBells=true なら、通知のベルの付けたものと外したものも bells に載せる。ベルの位置がない既存のカーソルでは、ベルだけを最初から送る。購読をやめると、その購読のベルも deleted で届く。",
-  "includeTags=true なら、タグの作ったもの・変えたものと消したものを tags に、記事のタグ（手で外したものも）と消したものを articleTags に載せる。それぞれの位置がない既存のカーソルでは、その表だけを最初から送る。記事のタグの最初の同期は、受信箱の最初の同期と同じ範囲の記事の分だけを送るので、手元のほかの記事の記事のタグは GET /articles で補う。",
+  "あとで読むページの新規保存と解除を savedPages に載せる。",
+  "workspaces と、有効な feeds の workspaceId・subscriptionId を返す。差分の有無にかかわらず、購読先の省略に対応した印 defaultWorkspaceOnSubscribe を返す。",
+  "通知のベルの付けたものと外したものを bells に載せる。購読をやめると、その購読のベルも deleted で届く。",
+  "タグの作ったもの・変えたものと消したものを tags に、記事のタグ（手で外したものも）と消したものを articleTags に載せる。記事のタグの最初の同期は、受信箱の最初の同期と同じ範囲の記事の分だけを送るので、手元のほかの記事の記事のタグは GET /articles で補う。",
+  "同期する表は、いつもすべて送る。送る表を選ぶ問い合わせの値はなく、ほかの知らない値と同じく、送られても無視する。",
+  "同期する表のどれかの位置を持たない cursor（その表を同期に足す前の sendo が返したものなど）は、400 invalid_cursor で断る。cursor なしで最初から同期し直す。",
   "cursor の中身には意味を持たせていないので、クライアントはそのまま送り返すだけにする。",
 ].join("\n");

@@ -2,8 +2,8 @@
  * 差分同期（docs/decisions/sync.md）の、表によらない読み方と、同期する表の宣言の型。
  *
  * 同期する表は src/db/sync-tables.ts の一覧で、defineSyncTable を使って宣言する。1 つの項目は、その表の
- * `/sync` に要るもの（カーソルの鍵、件数の上限、読み手、期限切れを決める horizon、応答の鍵とスキーマ、
- * include の旗）をすべて持つ。どれかが欠けると型で落ちる。src/db/sync.ts と src/api/sync.ts は、一覧を
+ * `/sync` に要るもの（カーソルの鍵、件数の上限、読み手、期限切れを決める horizon、応答の鍵とスキーマ）を
+ * すべて持つ。どれかが欠けると型で落ちる。src/db/sync.ts と src/api/sync.ts は、一覧を
  * 回して作り、表を名前で書かない（test/db/sync-tables.test.ts が確かめる）。
  *
  * このファイルは一覧を読み込まない（一覧がこのファイルを読み込むので、輪にしない）
@@ -29,14 +29,8 @@ import { type Database, getRow } from ".";
  */
 export type SyncPosition = { seq: number; id: string | null; upTo: number | null; done: boolean };
 
-/**
- * 最初の同期の始まりの位置。upTo は、最初のページで決める（-1 は「まだ決めていない」）。
- * 位置を持たない古いカーソルで、その表だけを最初から送るのにも使う
- */
+/** 最初の同期の始まりの位置。upTo は、最初のページで決める（-1 は「まだ決めていない」） */
 export const INITIAL_POSITION: SyncPosition = { seq: 0, id: null, upTo: -1, done: false };
-
-/** 既存のクライアントに所属を補うとき、変更と削除の印を番号0から読む。 */
-export const START_OF_CHANGES: SyncPosition = { ...INITIAL_POSITION, upTo: null };
 
 /** 読み手に渡すもの */
 export type SyncReadContext = {
@@ -177,15 +171,12 @@ export type SyncHorizon = {
 /** 応答を作るときに渡すもの */
 export type SyncResponseContext = {
   images: ImageSigner;
-  /** その include の旗が指定されたか */
-  includes: (flag: string) => boolean;
 };
 
 /** 同期する表の 1 つの宣言。src/db/sync-tables.ts の一覧に並べる */
 export type SyncTableSpec<
   Table extends SQLiteTable = SQLiteTable,
   Name extends string = string,
-  Include extends string | null = string | null,
   Row = unknown,
   Item = unknown,
 > = {
@@ -193,22 +184,14 @@ export type SyncTableSpec<
   table: Table;
   /** カーソル（SyncCursor）と変更（SyncChanges）の中での名前 */
   name: Name;
-  /** 符号にしたカーソルの中での 1 文字の鍵。変えると、手元に残ったカーソルが読めなくなる */
-  cursorKey: string;
   /**
-   * 最初の版のカーソルから鍵を持っていたか。持っていた表は、鍵のないカーソルを読めないものとする。
-   * あとから足した表は、鍵のないカーソルでは、その表だけを最初から送る
+   * 符号にしたカーソルの中での 1 文字の鍵。変えると、手元に残ったカーソルが読めなくなる。
+   * 同期のカーソルは、すべての表の鍵を持つ。鍵のないカーソルは読めないものとし、最初から同期し直して
+   * もらう（docs/decisions/sync.md の 2）
    */
-  inFirstCursor: boolean;
+  cursorKey: string;
   /** 1 回の応答で返す行の数の上限 */
   limit: number;
-  /** 送るのに要る include の旗（`includeTags` など）。null ならいつも送る */
-  include: Include;
-  /**
-   * 位置を持たない既存のカーソルで、この表を送り始めるときの扱い。なければ INITIAL_POSITION から送る。
-   * restart に挙げた表は、変更と削除の印を番号0から送り直す（docs/decisions/workspaces.md の 6）
-   */
-  whenMissing?: { position: SyncPosition; restart: readonly string[] };
   /** その人の行を読む */
   reader: (ctx: SyncReadContext) => TableReader<Row>;
   /** 読んだ行を、変更の 1 項目にする */
@@ -229,11 +212,8 @@ export type SyncTableSpec<
 export function defineSyncTable<
   const Table extends SQLiteTable,
   const Name extends string,
-  const Include extends string | null,
   Row,
   Item,
->(
-  spec: SyncTableSpec<Table, Name, Include, Row, Item>,
-): SyncTableSpec<Table, Name, Include, Row, Item> {
+>(spec: SyncTableSpec<Table, Name, Row, Item>): SyncTableSpec<Table, Name, Row, Item> {
   return spec;
 }

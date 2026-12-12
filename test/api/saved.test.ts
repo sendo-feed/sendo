@@ -52,44 +52,40 @@ describe("あとで読むページ", () => {
     expect(next.nextCursor).toBeNull();
   });
 
-  it("保存を有効にした端末だけが保存と解除を同期し、解除の回収後は古いカーソルを拒否する", async () => {
+  it("保存と解除を同期し、解除の回収後は古いカーソルを拒否する", async () => {
     let now = new Date("2026-11-01T00:00:00Z");
     const { platform } = createTestPlatform({ now: () => now });
     const user = await createUser();
     const url = "https://example.com/read-later";
     const save = () =>
       requestApp(platform, "/api/v1/saved", { method: "PUT", token: user.token, json: { url } });
-    const askSync = (include: boolean, cursor?: string) => {
+    const askSync = (cursor?: string) => {
       const query = new URLSearchParams();
-      if (include) query.set("includeSaved", "true");
       if (cursor) query.set("cursor", cursor);
       return requestApp(platform, `/api/v1/sync?${query}`, { token: user.token });
     };
     const { page } = (await (await save()).json()) as { page: Page };
-    const legacy = (await (await askSync(false)).json()) as { cursor: string };
-    expect(legacy).not.toHaveProperty("savedPages");
-    const initial = (await (await askSync(true, legacy.cursor)).json()) as { cursor: string };
+    const initial = (await (await askSync()).json()) as { cursor: string };
     expect(initial).toMatchObject({ savedPages: [{ ...page, deleted: false }] });
 
     const remove = () =>
       requestApp(platform, `/api/v1/saved/${page.id}`, { method: "DELETE", token: user.token });
     expect((await remove()).status).toBe(204);
     expect((await remove()).status).toBe(204);
-    const deleted = await askSync(true, initial.cursor);
+    const deleted = await askSync(initial.cursor);
     expect(await deleted.json()).toMatchObject({ savedPages: [{ id: page.id, deleted: true }] });
-    expect(await (await askSync(true)).json()).toMatchObject({ savedPages: [] });
+    expect(await (await askSync()).json()).toMatchObject({ savedPages: [] });
     now = new Date("2026-12-03T00:00:00Z");
     expect(await runCleanUp(platform)).toMatchObject({ savedPages: 1 });
-    const expired = await askSync(true, initial.cursor);
+    const expired = await askSync(initial.cursor);
     expect(expired.status).toBe(400);
     expect(await expired.json()).toMatchObject({ error: { code: "invalid_cursor" } });
-    expect((await askSync(false, initial.cursor)).status).toBe(200);
 
-    const fresh = (await (await askSync(true)).json()) as { cursor: string };
+    const fresh = (await (await askSync()).json()) as { cursor: string };
     expect(await (await save()).json()).toMatchObject({
       page: { id: page.id, savedAt: now.toISOString() },
     });
-    expect(await (await askSync(true, fresh.cursor)).json()).toMatchObject({
+    expect(await (await askSync(fresh.cursor)).json()).toMatchObject({
       savedPages: [{ id: page.id, url, deleted: false }],
     });
   });

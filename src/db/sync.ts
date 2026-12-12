@@ -1,8 +1,8 @@
 /*
  * 差分同期（docs/decisions/sync.md）。人ごとの表から、カーソルより後に変わった行を返す。
  *
- * 表ごとの読み方（読み手、件数の上限、期限切れを決める horizon、include の旗）は、同期する表の宣言の一覧
- * （src/db/sync-tables.ts）にある。ここでは一覧を回すだけにし、表を名前で書かない
+ * 表ごとの読み方（読み手、件数の上限、期限切れを決める horizon）は、同期する表の宣言の一覧
+ * （src/db/sync-tables.ts）にある。同期する表は、いつもすべて読む（docs/decisions/sync.md の 2）。ここでは一覧を回すだけにし、表を名前で書かない
  * （test/db/sync-tables.test.ts が確かめる）。表によらない読み方は src/db/sync-reader.ts にある。
  */
 import type { SQLiteTable } from "drizzle-orm/sqlite-core";
@@ -11,7 +11,6 @@ import type { Database } from ".";
 import {
   INITIAL_POSITION,
   readTable,
-  START_OF_CHANGES,
   type SyncHorizon,
   type SyncPosition,
   type SyncReadContext,
@@ -19,22 +18,16 @@ import {
 } from "./sync-reader";
 import { type SyncItemOf, type SyncTableSpecs, syncTableSpecs } from "./sync-tables";
 
-export { INITIAL_POSITION, START_OF_CHANGES, type SyncPosition };
+export { INITIAL_POSITION, type SyncPosition };
 
-/** いつも送る表の宣言 */
-type AlwaysSpec = Extract<SyncTableSpecs, { include: null }>;
-/** include の旗を指定したときだけ送る表の宣言 */
-type IncludedSpec = Exclude<SyncTableSpecs, { include: null }>;
+/** 表ごとの「どこまで送ったか」をまとめたもの。同期するすべての表の位置を持つ */
+export type SyncCursor = { [S in SyncTableSpecs as S["name"]]: SyncPosition };
 
-/** 表ごとの「どこまで送ったか」をまとめたもの。include の旗で送る表の位置は、送るときだけ持つ */
-export type SyncCursor = { [S in AlwaysSpec as S["name"]]: SyncPosition } & {
-  [S in IncludedSpec as S["name"]]?: SyncPosition | undefined;
+/** カーソルより後に変わった行。同期するすべての表の分を持つ */
+export type SyncChanges = { [S in SyncTableSpecs as S["name"]]: SyncItemOf<S>[] } & {
+  cursor: SyncCursor;
+  hasMore: boolean;
 };
-
-/** カーソルより後に変わった行。include の旗で送る表は、送るときだけ持つ */
-export type SyncChanges = { [S in AlwaysSpec as S["name"]]: SyncItemOf<S>[] } & {
-  [S in IncludedSpec as S["name"]]?: SyncItemOf<S>[];
-} & { cursor: SyncCursor; hasMore: boolean };
 
 /**
  * 宣言の項目を、行と項目の型を問わずに扱う。項目ごとの読み手・toItem・応答の型は defineSyncTable で
@@ -42,18 +35,16 @@ export type SyncChanges = { [S in AlwaysSpec as S["name"]]: SyncItemOf<S>[] } & 
  */
 export function eraseSyncTableSpec(
   spec: SyncTableSpecs,
-): SyncTableSpec<SQLiteTable, string, string | null, unknown, unknown> {
-  return spec as unknown as SyncTableSpec<SQLiteTable, string, string | null, unknown, unknown>;
+): SyncTableSpec<SQLiteTable, string, unknown, unknown> {
+  return spec as unknown as SyncTableSpec<SQLiteTable, string, unknown, unknown>;
 }
 
 /** 位置を、表の名前で読み書きする */
-type Positions = Record<string, SyncPosition | undefined>;
+type Positions = Record<string, SyncPosition>;
 
 /** カーソルなしで来たとき（最初の同期の始まり） */
 export const INITIAL_CURSOR = Object.fromEntries(
-  syncTableSpecs
-    .filter((spec) => spec.include === null)
-    .map((spec) => [spec.name, INITIAL_POSITION]),
+  syncTableSpecs.map((spec) => [spec.name, INITIAL_POSITION]),
 ) as SyncCursor;
 
 /** 1 回の応答で返す行の数の上限（表ごと） */
@@ -65,42 +56,12 @@ export const SYNC_LIMITS = Object.fromEntries(
 export const INITIAL_SYNC_DAYS = FIXED_VALUES.initialSyncDays.value;
 
 /**
- * 読むカーソルを決める。given は送られたカーソル（なければ null）。
- *
- * - include の旗が指定されなかった表は、位置を持たない（読まず、返すカーソルからも落とす）
- * - 指定されたが位置を持たない表は、最初から送る。既存のカーソルで、宣言に whenMissing があれば、
- *   その位置から送り、restart に挙げた表を番号0から送り直す
- */
-export function resolveSyncCursor(
-  given: SyncCursor | null,
-  includes: (flag: string) => boolean,
-): SyncCursor {
-  const base: Positions = { ...(given ?? INITIAL_CURSOR) };
-  const positions: Positions = { ...base };
-  const restarted = new Set<string>();
-  for (const spec of syncTableSpecs) {
-    if (spec.include === null) continue;
-    if (!includes(spec.include)) {
-      positions[spec.name] = undefined;
-      continue;
-    }
-    if (base[spec.name] !== undefined) continue;
-    const whenMissing = given !== null ? eraseSyncTableSpec(spec).whenMissing : undefined;
-    positions[spec.name] = whenMissing?.position ?? INITIAL_POSITION;
-    for (const name of whenMissing?.restart ?? []) restarted.add(name);
-  }
-  for (const name of restarted) positions[name] = START_OF_CHANGES;
-  return positions as SyncCursor;
-}
-
-/**
  * カーソルより後に変わった、そのユーザーの行を、同期する表ごとに返す。
  *
  * - 最初の同期では、消した印の付いた行と消した記録は送らず、記事は未読・スター・直近
  *   INITIAL_SYNC_DAYS 日に受信箱に入ったものに絞る
  * - 設定は、端末の種類で絞らない（カーソルを、種類によらないものにする）
  * - 差分では、消した印の付いた行も、受信箱から消えた記録も送る（クライアントが手元から消せるように）
- * - カーソルに位置のない表は読まない（resolveSyncCursor）
  */
 export async function readChanges(
   db: Database,
@@ -117,7 +78,7 @@ export async function readChanges(
   let hasMore = false;
   for (const spec of syncTableSpecs.map(eraseSyncTableSpec)) {
     const at = cursor[spec.name];
-    if (at === undefined) continue;
+    if (at === undefined) throw new Error(`sync cursor has no position for ${spec.name}`);
     const read = await readTable(spec.reader(ctx), spec.limit, at);
     items[spec.name] = read.items.map(spec.toItem);
     next[spec.name] = read.next;
@@ -149,7 +110,8 @@ export async function isCursorExpired(
   for (const spec of syncTableSpecs) {
     const at = cursor[spec.name];
     const { horizon } = spec;
-    if (horizon === null || at === undefined) continue;
+    if (horizon === null) continue;
+    if (at === undefined) throw new Error(`sync cursor has no position for ${spec.name}`);
     if (await isCollectedAfter(at, horizon.collected, () => horizon.read(db, input.userId))) {
       return true;
     }

@@ -1,7 +1,7 @@
 /**
  * 同期する表の一覧（docs/decisions/sync.md）。nextSeq で自分の変更番号（seq）を振り、同期で届ける表は、ここで宣言する。
  * 1 つの項目は、その表の `/sync` に要るもの（カーソルの 1 文字の鍵、件数の上限、変わった行と消えた行の読み手、
- * 期限切れを決める horizon、応答の鍵とスキーマ、include の旗）をすべて持つ（型は src/db/sync-reader.ts の
+ * 期限切れを決める horizon、応答の鍵とスキーマ）をすべて持つ（型は src/db/sync-reader.ts の
  * SyncTableSpec。欠けると型で落ちる）。
  *
  * この一覧から作るもの：src/db/seq.ts の SeqTable（nextSeq に渡せる表）、src/db/sync.ts の読み方と期限切れの
@@ -9,8 +9,11 @@
  * src/db/sync.ts と src/api/sync.ts には表の名前を書かない（test/db/sync-tables.test.ts が確かめる）。
  * 表を足したら、ここに項目を足し、下限のトリガーと seq だけのインデックス（<表>_seq_idx）をマイグレーションで付け、
  * テストの道具を足す（道具を足さないと型で落ち、インデックスがないと test/multi-user.test.ts が落ちる）。
- * 一覧の順は、カーソルの鍵の順、応答のスキーマの項目の順、include の旗の順になる。順を変えると、返すカーソルの
+ * 一覧の順は、カーソルの鍵の順と応答のスキーマの項目の順になる。順を変えると、返すカーソルの
  * 文字と spec/openapi.json が変わるので、足すときは末尾に足す。
+ * 同期する表は、いつもすべて送り、カーソルはすべての表の位置を持つ（docs/decisions/sync.md の 2）。表を足すと、
+ * 足す前のカーソルは断られて最初から同期し直しになる。表を足すときは、受け入れる最も古い画面の版
+ * （src/api/api-versions.ts）も同じ PR で上げる（docs/decisions/api-version.md の 6）。
  * seq の列を持つが自分では番号を振らない表（ほかの表の続きの番号を使う受信箱の消した記録や、回収した位置）は、
  * ここに入れず、テストの除く表に理由とともに書く（書かないとテストが落ちる）。
  *
@@ -38,7 +41,6 @@ import {
   toSyncSetting,
   toSyncTag,
   toSyncWorkspace,
-  WORKSPACES_INCLUDE,
 } from "../api/sync-schemas";
 import { type ArticleTag, readArticleTagHorizon } from "./article-tags";
 import { type ActiveBell, readBellHorizon } from "./bells";
@@ -63,13 +65,7 @@ import {
 } from "./schema";
 import { readSettingHorizon } from "./settings";
 import { articleReader } from "./sync-articles";
-import {
-  defineSyncTable,
-  maxSeqOf,
-  maxSeqWithHorizon,
-  START_OF_CHANGES,
-  singleTable,
-} from "./sync-reader";
+import { defineSyncTable, maxSeqOf, maxSeqWithHorizon, singleTable } from "./sync-reader";
 import { type ActiveTag, readTagHorizon } from "./tags";
 
 /** 同期で返す設定の項目。消した印の付いた項目には、値がない（docs/decisions/settings.md の 4） */
@@ -90,9 +86,7 @@ const foldersSpec = defineSyncTable({
   table: folders,
   name: "folders",
   cursorKey: "f",
-  inFirstCursor: true,
   limit: 500,
-  include: null,
   reader: (ctx) =>
     singleTable({
       seq: folders.seq,
@@ -118,9 +112,7 @@ const subscriptionsSpec = defineSyncTable({
   table: subscriptions,
   name: "subscriptions",
   cursorKey: "s",
-  inFirstCursor: true,
   limit: 500,
-  include: null,
   reader: (ctx) => {
     const current = alias(subscriptions, "current");
     return singleTable({
@@ -167,9 +159,7 @@ const articlesSpec = defineSyncTable({
   table: userArticles,
   name: "articles",
   cursorKey: "a",
-  inFirstCursor: true,
   limit: 300,
-  include: null,
   reader: articleReader,
   toItem: (row) => row.item,
   horizon: { read: readRemovalHorizon, collected: "before" },
@@ -179,12 +169,9 @@ const articlesSpec = defineSyncTable({
 const settingsSpec = defineSyncTable({
   table: clientSettings,
   name: "settings",
-  // 設定を足す前に作られたカーソルには、ない。そのときは、設定だけを最初から送る
-  // （全体を同期し直させない。docs/decisions/settings.md の 4）
+  // 設定の位置を持たないカーソルは、ほかの表と同じく断る（docs/decisions/settings.md の 4）
   cursorKey: "c",
-  inFirstCursor: false,
   limit: 500,
-  include: null,
   reader: (ctx) =>
     singleTable({
       seq: clientSettings.seq,
@@ -215,9 +202,7 @@ const savedPagesSpec = defineSyncTable({
   table: savedPages,
   name: "savedPages",
   cursorKey: "p",
-  inFirstCursor: false,
   limit: 100,
-  include: "includeSaved",
   reader: (ctx) =>
     singleTable({
       seq: savedPages.seq,
@@ -246,12 +231,7 @@ const workspacesSpec = defineSyncTable({
   table: workspaces,
   name: "workspaces",
   cursorKey: "w",
-  inFirstCursor: false,
   limit: 500,
-  include: WORKSPACES_INCLUDE,
-  // 位置のない既存のカーソルでは、購読とワークスペースを番号0から送り、購読に所属を補う
-  // （docs/decisions/workspaces.md の 6）
-  whenMissing: { position: START_OF_CHANGES, restart: ["subscriptions"] },
   reader: (ctx) =>
     singleTable({
       seq: workspaces.seq,
@@ -286,9 +266,7 @@ const bellsSpec = defineSyncTable({
   table: bells,
   name: "bells",
   cursorKey: "b",
-  inFirstCursor: false,
   limit: 500,
-  include: "includeBells",
   reader: (ctx) =>
     singleTable({
       seq: bells.seq,
@@ -326,11 +304,9 @@ const bellsSpec = defineSyncTable({
 const tagsSpec = defineSyncTable({
   table: tags,
   name: "tags",
-  // タグの位置（docs/decisions/tags.md の 7）。ないカーソルでは、タグだけを最初から送る
+  // タグの位置（docs/decisions/tags.md の 7）
   cursorKey: "t",
-  inFirstCursor: false,
   limit: 500,
-  include: "includeTags",
   reader: (ctx) =>
     singleTable({
       seq: tags.seq,
@@ -365,11 +341,8 @@ const tagsSpec = defineSyncTable({
 const articleTagsSpec = defineSyncTable({
   table: articleTags,
   name: "articleTags",
-  // 記事のタグの位置。ないカーソルでは、記事のタグを最初の同期と同じに送る
   cursorKey: "g",
-  inFirstCursor: false,
   limit: 500,
-  include: "includeTags",
   // 記事のタグ（docs/decisions/tags.md の 7）。最初の同期では、受信箱の最初の同期と同じ範囲（未読・スター・
   // 直近の記事）の記事の分だけを送る。差分は範囲によらず送る
   reader: (ctx) => {
@@ -422,6 +395,12 @@ export const syncTableSpecs = [
   tagsSpec,
   articleTagsSpec,
 ] as const;
+
+/**
+ * まとめて既読の境界に位置を使う表の宣言（受信箱）。境界には、カーソルのこの表の位置だけを使い、ほかの表の
+ * 位置は読まない（docs/decisions/sync.md の 6）
+ */
+export const markReadBoundarySpec = articlesSpec;
 
 /** 同期する表の宣言の 1 つ */
 export type SyncTableSpecs = (typeof syncTableSpecs)[number];

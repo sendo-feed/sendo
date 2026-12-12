@@ -270,13 +270,7 @@ it("最初の同期から差分の同期まで、応答がスナップショッ�
   const sync = async (label: string) => {
     for (let page = 1; page <= 10; page++) {
       advance();
-      const query = new URLSearchParams({
-        includeSaved: "true",
-        includeWorkspaces: "true",
-        includeBells: "true",
-        includeTags: "true",
-        ...(cursor !== undefined && { cursor }),
-      });
+      const query = new URLSearchParams({ ...(cursor !== undefined && { cursor }) });
       const res = await requestApp(platform, `/api/v1/sync?${query}`);
       const body = (await res.json()) as Record<string, unknown>;
       sections.push(render(`${label} ${page}`, res.status, body, name));

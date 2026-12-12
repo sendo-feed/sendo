@@ -138,13 +138,7 @@ it("デフォルトの移行は初回作成分を優先し、失われていれ�
           ...INITIAL_CURSOR,
           workspaces: { seq: 20, id: null, upTo: null, done: true },
         });
-        const response = await requestApp(
-          platform,
-          `/api/v1/sync?includeWorkspaces=true&cursor=${cursor}`,
-          {
-            token,
-          },
-        );
+        const response = await requestApp(platform, `/api/v1/sync?cursor=${cursor}`, { token });
         expect(response.status).toBe(200);
         expect(await response.json()).toMatchObject({
           workspaces: [{ name: "Reading", isDefault: true, deleted: false }],
