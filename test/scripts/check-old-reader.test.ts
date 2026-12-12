@@ -19,8 +19,7 @@ const script = join(repository, "scripts/check-old-reader.mjs");
 const ACTIVITY = "src/api/activity.ts";
 const ADMIN = "src/api/admin.ts";
 // このファイルは対象の外（src/ だけを見る）だが、印の文字列は組み立てて書く
-const versionMarker = ["check-old-reader", "版の確かめ"].join(": ");
-const rowsMarker = ["check-old-reader", "残った行"].join(": ");
+const marker = ["check-old-reader", "版の確かめ"].join(": ");
 
 const directories: string[] = [];
 afterEach(() => {
@@ -92,6 +91,13 @@ describe("古い版の sendo-reader のための分岐の検査", () => {
     "legacy clients send occurredAt",
     "an older sendo-reader omits it",
     "previous UI sends it",
+    "古い端末が送る形",
+    "版を名乗らない端末",
+    "古い版の端末では",
+    "古い UI のために残す",
+    "古いリーダーが送る",
+    "前のバージョンの reader",
+    "古いバージョンの画面",
   ])("言い回し「%s」で落ちる", (phrase) => {
     const root = copied();
     append(root, ACTIVITY, `// ${phrase}\n`);
@@ -109,38 +115,46 @@ describe("古い版の sendo-reader のための分岐の検査", () => {
     "古い版のカーソルには最初から同期し直させる",
     "作り直した古いトークンが来た",
     "a folder named old",
+    // 版の話ではない「前の」
+    "事前のクライアント登録",
+    "直前の画面の状態",
   ])("言い回し「%s」は当たらない", (phrase) => {
     const root = copied();
     append(root, ADMIN, `// ${phrase}\n`);
     expect(check(root).status).toBe(0);
   });
 
-  it("版の確かめと残った行の記述は、その行かすぐ前の行の印で通り、印のない行だけを挙げる", () => {
+  it("版の確かめの記述は、その行かすぐ前の行の印で通り、印のない行だけを挙げる", () => {
     const root = copied();
-    append(root, ACTIVITY, `// 古い画面が頼る形を変えたら版を上げる（${versionMarker}）\n`);
-    append(root, ACTIVITY, `// ${rowsMarker}\n// 古い版の reader が置いた行を読む\n`);
+    append(root, ACTIVITY, `// 古い画面が頼る形を変えたら版を上げる（${marker}）\n`);
+    append(root, ACTIVITY, `// ${marker}\n// 古い画面が頼る形を変えたら版を上げる\n`);
     expect(check(root).status).toBe(0);
 
     // 2 行前の印では通らない
-    const line = append(root, ACTIVITY, `// ${versionMarker}\n\n// 古い画面のために受ける\n`);
+    const line = append(root, ACTIVITY, `// ${marker}\n\n// 古い画面のために受ける\n`);
     const result = check(root);
     expect(result.status).toBe(1);
     expect(result.stderr).toContain(`${ACTIVITY}:${line}:`);
     expect(result.stderr.match(/古い sendo-reader のための言い回し/g)).toHaveLength(1);
   });
 
-  it("src/ の下の新しいファイル（.ts、.js、.mjs）でも落ち、対象の外の拡張子とディレクトリは見ない", () => {
-    for (const file of ["src/deep/nested/new-file.ts", "src/new-file.js", "src/new-file.mjs"]) {
-      const root = copied({ [file]: "// 前の版の reader のため\n" });
+  it("src/ の下のどのファイルでも落ち、src/ の外は見ない", () => {
+    for (const file of [
+      "src/deep/nested/new-file.ts",
+      "src/new-file.js",
+      "src/new-file.mts",
+      "src/new-file.json",
+      "src/README.md",
+    ]) {
+      const root = copied({ [file]: "前の版の reader が送る形\n" });
       const result = check(root);
       expect(result.status, file).toBe(1);
       expect(result.stderr).toContain(`${file}:1:`);
     }
     const root = copied({
-      "src/new-file.json": '{"description": "前の版の reader が送る形"}\n',
-      "src/README.md": "前の版の reader が送る形\n",
       "test/fake.ts": "// 前の版の reader のふり\n",
       "scripts/tool.mjs": "// 前の版の reader\n",
+      "docs/note.md": "前の版の reader\n",
     });
     expect(check(root).status).toBe(0);
   });
