@@ -450,6 +450,42 @@ describe("許可の画面の API（/api/v1/oauth/authorize）", () => {
     expect(calls.map((call) => call.url)).toEqual([CLIENT_ID]);
   });
 
+  it("文書に認証方式の指定がなければ、公開クライアントとして受け付ける", async () => {
+    const { fetch } = documentFetch(() =>
+      Response.json(clientDocument({ token_endpoint_auth_method: undefined })),
+    );
+    const { platform } = setup({ fetch });
+    const { headers } = await session();
+    const res = await readerApi(platform, headers, "/oauth/authorize/check", {
+      query: authorizeQuery(),
+    });
+    expect(res.status).toBe(200);
+  });
+
+  it.each([
+    { methods: ["private_key_jwt"] },
+    { methods: [] },
+    { methods: "none" },
+    { methods: ["none", 1] },
+    { methods: ["none", ""] },
+    { methods: ["none"], client_secret: "s" },
+    { methods: ["none"], client_secret_expires_at: 0 },
+  ])(
+    "単数の指定が none でも公開クライアントとして使えない文書を断る（%j）",
+    async ({ methods, ...extra }) => {
+      const { fetch } = documentFetch(() =>
+        Response.json(clientDocument({ token_endpoint_auth_methods_supported: methods, ...extra })),
+      );
+      const { platform } = setup({ fetch });
+      const { headers } = await session();
+      const res = await readerApi(platform, headers, "/oauth/authorize/check", {
+        query: authorizeQuery(),
+      });
+      expect(res.status).toBe(400);
+      expect(await res.json()).toMatchObject({ error: { code: "invalid_client" } });
+    },
+  );
+
   it("範囲を付けなければ read。localhost に戻るなら、そう示す", async () => {
     const { platform } = setup();
     const { headers } = await session();
@@ -1131,6 +1167,10 @@ describe("公式のクライアントで、OAuth でつなぐ", () => {
     expect(authorizationUrl.searchParams.get("scope")).toBe("read");
 
     // sendo-reader の画面の代わりに、クエリをそのまま API に渡して許可する
+    const checked = await readerApi(platform, headers, "/oauth/authorize/check", {
+      query: authorizationUrl.search,
+    });
+    expect(checked.status).toBe(200);
     const decided = await readerApi(platform, headers, "/oauth/authorize/decide", {
       query: authorizationUrl.search,
       approved: true,
@@ -1159,6 +1199,21 @@ describe("公式のクライアントで、OAuth でつなぐ", () => {
       arguments: { dateBy: "readAt" },
     });
     expect(articles.structuredContent).toEqual({ articles: [], nextCursor: null });
+  });
+
+  it("ChatGPT のように private_key_jwt を優先しても、一覧に none があればつなげる", async () => {
+    const { fetch } = documentFetch(() =>
+      Response.json(
+        clientDocument({
+          token_endpoint_auth_method: "private_key_jwt",
+          token_endpoint_auth_methods_supported: ["none", "private_key_jwt"],
+        }),
+      ),
+    );
+    const { platform } = setup({ fetch });
+    const client = await connectWithOAuth(platform, new TestProvider(CLIENT_ID));
+    const { tools } = await client.listTools();
+    expect(tools.map((tool) => tool.name)).toContain("list_feeds");
   });
 
   it("動的登録したクライアントとしてつなぎ、ツールを使える", async () => {
