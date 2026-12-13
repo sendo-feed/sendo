@@ -2433,6 +2433,7 @@ describe("/mcp の認証", () => {
       "",
     ]) {
       expect((await post(platform, { ...auth, origin })).status, origin).toBe(403);
+      expect((await post(platform, { origin })).status, origin).toBe(403);
     }
     const res = await post(
       platform,
