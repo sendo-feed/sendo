@@ -9,8 +9,8 @@ import type { Platform } from "../platform";
  * OAuth のクライアント（docs/decisions/mcp.md の 5）。
  *
  * - Client ID Metadata Document：client_id が https の URL。Sendo がその URL から、クライアントの
- *   名前とリダイレクト先を取りにいく（取りにいくたびに。キャッシュはしない）。取りにいく URL は、
- *   ほかの外部の URL と同じく toFetchableUrl を通す
+ *   名前とリダイレクト先を毎回取りにいく（キャッシュはしない）。URL は toFetchableUrl を通す。
+ *   認証方式の一覧があれば none を含むことを確かめ、一覧がなければ単数の指定が none か省略のときだけ受ける
  * - 動的登録（RFC 7591）：Sendo が client_id を振り、DB に置く（db/oauth.ts）
  *
  * どちらも公開クライアント（秘密なし）だけ。リダイレクト先は、https か、手元（localhost など）の http だけ。
@@ -113,6 +113,7 @@ const MetadataDocumentSchema = z.looseObject({
   client_name: z.string().trim().min(1).max(MAX_CLIENT_NAME_LENGTH),
   redirect_uris: z.array(z.string()).min(1).max(MAX_REDIRECT_URIS),
   token_endpoint_auth_method: z.string().optional(),
+  token_endpoint_auth_methods_supported: z.array(z.string().regex(/^\S+$/)).min(1).optional(),
 });
 
 /**
@@ -195,9 +196,12 @@ async function fetchMetadataDocument(
   if ("client_secret" in document || "client_secret_expires_at" in document) {
     throw new ClientError("client metadata document: client_secret must not be used");
   }
-  const method = document.token_endpoint_auth_method;
-  if (method !== undefined && method !== "none") {
-    throw new ClientError(`client metadata document: unsupported auth method ${method}`);
+  // 一覧があるとき、単数の指定はクライアントの優先順位を示すだけ（ChatGPT など）
+  const methods = document.token_endpoint_auth_methods_supported ?? [
+    document.token_endpoint_auth_method ?? "none",
+  ];
+  if (!methods.includes("none")) {
+    throw new ClientError("client metadata document: none must be supported");
   }
   return {
     id: clientId,
