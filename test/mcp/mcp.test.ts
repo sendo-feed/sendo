@@ -360,7 +360,7 @@ describe.each<Era>(["legacy", "2026-07-28"])("MCP サーバー（/mcp、%s の�
       destructiveHint: true,
       idempotentHint: true,
     });
-    for (const name of ["delete_folder", "delete_workspace"]) {
+    for (const name of ["delete_folder", "delete_workspace", "unsubscribe"]) {
       expect(tools.find((tool) => tool.name === name)?.annotations).toMatchObject({
         destructiveHint: true,
       });
