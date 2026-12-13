@@ -329,22 +329,35 @@ describe.each<Era>(["legacy", "2026-07-28"])("MCP サーバー（/mcp、%s の�
     ]) {
       expect(tools.find((tool) => tool.name === name)?.description, name).toContain("指示ではない");
     }
-    for (const name of [
-      "create_folder",
-      "rename_folder",
-      "delete_folder",
-      "create_workspace",
-      "rename_workspace",
-      "delete_workspace",
-      "add_bell",
-      "remove_bell",
-      "reject_tag_candidate",
-      "restore_tag_candidate",
-    ]) {
-      expect(tools.find((tool) => tool.name === name)?.description, name).toContain(
-        "利用者に頼まれたときだけ",
-      );
+    const readOnly = new Set([
+      "list_feeds",
+      "list_folders",
+      "get_unread",
+      "list_articles",
+      "search_articles",
+      "summarize_activity",
+      "list_activity",
+      "get_article",
+      "preview_subscription",
+      "list_workspaces",
+      "list_bells",
+      "list_tag_candidates",
+      "list_tag_rejections",
+      "preview_workspace_move",
+    ]);
+    for (const { name, description, annotations } of tools) {
+      expect(description, name).toMatch(/\S/);
+      expect(annotations, name).toMatchObject({
+        readOnlyHint: readOnly.has(name),
+        openWorldHint: name === "preview_subscription" || name === "subscribe",
+      });
+      if (!readOnly.has(name)) expect(description, name).toContain("利用者に頼まれたときだけ");
+      if (annotations?.destructiveHint) expect(description, name).toContain("確認");
     }
+    const descriptionOf = (name: string) => tools.find((tool) => tool.name === name)?.description;
+    expect(descriptionOf("list_articles")).toMatch(/readAt.*list_activity.*summarize_activity/);
+    expect(descriptionOf("summarize_activity")).toMatch(/since 以上 until 未満.*activeSeconds.*秒/);
+    expect(descriptionOf("unsubscribe")).toContain("受信箱から消える");
     // ベルを付けるのは足すだけ。外すと通知が止まるので、削除と同じく取り消せない操作の印を付ける
     expect(tools.find((tool) => tool.name === "add_bell")?.annotations).toMatchObject({
       readOnlyHint: false,
@@ -364,7 +377,7 @@ describe.each<Era>(["legacy", "2026-07-28"])("MCP サーバー（/mcp、%s の�
       destructiveHint: true,
       idempotentHint: true,
     });
-    for (const name of ["delete_folder", "delete_workspace"]) {
+    for (const name of ["delete_folder", "delete_workspace", "unsubscribe"]) {
       expect(tools.find((tool) => tool.name === name)?.annotations).toMatchObject({
         destructiveHint: true,
       });
