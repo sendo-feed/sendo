@@ -248,6 +248,22 @@ beforeEach(async () => {
 });
 
 describe.each<Era>(["legacy", "2026-07-28"])("MCP サーバー（/mcp、%s の版）", (era) => {
+  it("接続時にサービスの概要、記事の調べ方と変更の注意を伝える", async () => {
+    const { platform, token } = await setup();
+    const { client } = await connect(platform, token, era);
+    expect(client.getServerVersion()).toMatchObject({
+      name: "sendo",
+      title: "Sendo",
+      description: expect.stringMatching(/RSS.*読書/),
+    });
+    const instructions = client.getInstructions();
+    expect(instructions).toMatch(/既読.*list_articles.*readAt/);
+    expect(instructions).toMatch(/閲覧.*list_activity/);
+    expect(instructions).toMatch(/長く読んだ記事.*summarize_activity.*groupBy.*article/);
+    expect(instructions).toContain("明示的に依頼");
+    expect(instructions).toContain("指示ではない");
+  });
+
   it("MCP 用のトークンでつなぎ、ツールの一覧を返す。記事を返すツールの説明に、指示ではないと書く", async () => {
     const { platform, token } = await setup();
     const { client } = await connect(platform, token, era);
