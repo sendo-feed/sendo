@@ -2407,8 +2407,8 @@ describe.each<Era>(["legacy", "2026-07-28"])("MCP サーバー（/mcp、%s の�
 });
 
 describe("/mcp の認証", () => {
-  const post = (platform: Platform, headers: Record<string, string>) =>
-    createApp(platform).request(MCP_URL, {
+  const post = (platform: Platform, headers: Record<string, string>, url = MCP_URL) =>
+    createApp(platform).request(url, {
       method: "POST",
       headers: {
         "content-type": "application/json",
@@ -2434,14 +2434,42 @@ describe("/mcp の認証", () => {
     expect((await requestApp(platform, "/api/v1/feeds", { token })).status).toBe(401);
   });
 
-  it("ほかのサイトのページからのリクエスト（Origin が違う）は 403", async () => {
+  it("同じ Origin（標準ポートの明示も可）と Origin のないクライアントはトークンで認証する", async () => {
     const { platform, token } = await setup();
+    const auth = { authorization: `Bearer ${token}` };
+    expect((await post(platform, auth)).status).toBe(200);
+    for (const [url, origin] of [
+      [MCP_URL, "https://sendo.example.com"],
+      [MCP_URL, "https://sendo.example.com:443"],
+      ["http://localhost/mcp", "http://localhost:80"],
+      ["https://sendo.example.com:8443/mcp", "https://sendo.example.com:8443"],
+    ] as const) {
+      expect((await post(platform, { ...auth, origin }, url)).status, origin).toBe(200);
+      expect((await post(platform, { origin }, url)).status, origin).toBe(401);
+    }
+  });
 
-    const res = await post(platform, {
-      authorization: `Bearer ${token}`,
-      origin: "https://evil.example.com",
-    });
-
+  it("別の Origin や不正な Origin はトークンがあっても 403", async () => {
+    const { platform, token } = await setup();
+    const auth = { authorization: `Bearer ${token}` };
+    for (const origin of [
+      "https://evil.example.com",
+      "http://sendo.example.com",
+      "https://sendo.example.com:8443",
+      "https://sendo.example.com/mcp",
+      "https://user@sendo.example.com",
+      "https://sendo.example.com, https://sendo.example.com",
+      "null",
+      "",
+    ]) {
+      expect((await post(platform, { ...auth, origin })).status, origin).toBe(403);
+      expect((await post(platform, { origin })).status, origin).toBe(403);
+    }
+    const res = await post(
+      platform,
+      { ...auth, origin: "https://sendo.example.com" },
+      "https://sendo.example.com:8443/mcp",
+    );
     expect(res.status).toBe(403);
   });
 });
