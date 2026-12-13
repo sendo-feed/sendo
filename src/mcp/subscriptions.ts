@@ -15,6 +15,7 @@ import { failure, result, type ToolContext, UNTRUSTED, writeScope } from "./tool
 /*
  * 購読の MCP のツール（docs/decisions/mcp.md の 6、8〜12）。購読の手続きは feeds/ に任せ、
  * REST API と同じものを使う。登録の関数は、tools.ts の createMcpServer が tools/list の並びの順に呼ぶ。
+ * 外部の URL にアクセスするのは、購読の下見と購読の 2 つ。
  */
 
 const subscriptionWorkspaceHint = "choose a workspaceId from list_workspaces";
@@ -58,7 +59,7 @@ export function registerListFeeds(ctx: ToolContext) {
           }),
         ),
       }),
-      annotations: { readOnlyHint: true },
+      annotations: { readOnlyHint: true, openWorldHint: false },
     },
     async () => result(await readFeeds(ctx)),
   );
@@ -184,7 +185,7 @@ export function registerSubscriptionTools(ctx: ToolContext) {
     {
       title: "購読のフォルダを移動する",
       description:
-        "購読済みのフィードを別のフォルダに移す。利用者に頼まれたときに、list_feeds でフィードの ID、list_folders で移動先の ID を調べて指定する。",
+        "購読済みのフィードを別のフォルダに移す。利用者に頼まれたときだけ使う。list_feeds でフィードの ID、list_folders で移動先の ID を調べて指定する。",
       inputSchema: z.object({
         feedId: z.string().min(1).max(64).describe("購読しているフィードの ID"),
         folderId: z
@@ -201,7 +202,12 @@ export function registerSubscriptionTools(ctx: ToolContext) {
           folder: z.string().nullable(),
         }),
       }),
-      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
       scopeChallenge: writeScope,
     },
     async ({ feedId, folderId }) => {
@@ -221,7 +227,7 @@ export function registerSubscriptionTools(ctx: ToolContext) {
     {
       title: "購読の表示名を変える",
       description:
-        "購読済みのフィードの表示名を設定または解除する。利用者に頼まれたときに、list_feeds でフィードの ID を調べて指定する。",
+        "購読済みのフィードの表示名を設定または解除する。利用者に頼まれたときだけ使う。list_feeds でフィードの ID を調べて指定する。",
       inputSchema: z.object({
         feedId: z.string().min(1).max(64).describe("購読しているフィードの ID"),
         displayName: FeedDisplayNameInput.describe("購読の表示名。null は配信元の名前に戻す"),
@@ -229,7 +235,12 @@ export function registerSubscriptionTools(ctx: ToolContext) {
       outputSchema: z.object({
         feed: z.object({ id: z.string(), displayName: z.string().nullable() }),
       }),
-      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
       scopeChallenge: writeScope,
     },
     async ({ feedId, displayName }) => {
@@ -248,10 +259,15 @@ export function registerUnsubscribe({ server, platform, userId, changed }: ToolC
     {
       title: "購読をやめる",
       description:
-        "フィードの購読をやめる。スターを付けた記事を除き、そのフィードの記事は受信箱から消える。",
+        "利用者に頼まれたときだけフィードの購読をやめる。スターを付けた記事を除き、そのフィードの記事は受信箱から消える。実行前にこの影響を伝え、対象の購読を利用者に確認する。",
       inputSchema: z.object({ feedId: z.string().min(1).max(64).describe("フィードの ID") }),
       outputSchema: z.object({ unsubscribed: z.boolean() }),
-      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
       scopeChallenge: writeScope,
     },
     async ({ feedId }) => {
