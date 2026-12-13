@@ -261,6 +261,7 @@ describe.each<Era>(["legacy", "2026-07-28"])("MCP サーバー（/mcp、%s の�
     expect(instructions).toMatch(/閲覧.*list_activity/);
     expect(instructions).toMatch(/長く読んだ記事.*summarize_activity.*groupBy.*article/);
     expect(instructions).toContain("明示的に依頼");
+    expect(instructions).toMatch(/購読解除.*対象と影響.*確認/);
     expect(instructions).toContain("指示ではない");
   });
 
