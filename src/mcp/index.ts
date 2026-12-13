@@ -2,7 +2,6 @@ import {
   type AuthInfo,
   createMcpHandler,
   getOAuthProtectedResourceMetadataUrl,
-  originValidationResponse,
 } from "@modelcontextprotocol/server";
 import { Hono } from "hono";
 import { authenticateOAuthAccessToken, OAUTH_ACCESS_TOKEN_PREFIX } from "../db/oauth";
@@ -15,6 +14,7 @@ import { createMcpServer } from "./tools";
  * リモート MCP サーバー（docs/decisions/mcp.md）。/mcp に、セッションを持たない Streamable HTTP で
  * 置く。2026-07-28 版の仕様のクライアントにも、2025 年の版のクライアントにも、リクエストごとに
  * 作り直したサーバーで答える（SDK の createMcpHandler）。
+ * Origin があれば公開 URL のスキーム・ホスト・ポートと照合する。なければトークンで認証する。
  *
  * 受けるトークンは 2 つ（決定の 2）。
  * - MCP 用のアクセストークン（sendo_ で始まる。/api/v1/tokens で発行する）
@@ -89,6 +89,15 @@ async function authenticate(platform: Platform, token: string): Promise<AuthInfo
   };
 }
 
+/** Origin はパスや資格情報を含まない。URL に変換して余分な部分を落とさず、標準ポートの明示だけを許す。 */
+function matchesOrigin(origin: string, url: URL): boolean {
+  if (url.protocol !== "https:" && url.protocol !== "http:") return false;
+  if (origin === url.origin) return true;
+  if (url.port !== "") return false;
+  const port = url.protocol === "https:" ? "443" : "80";
+  return origin === `${url.origin}:${port}`;
+}
+
 export function mcpApp(platform: Platform) {
   const handler = createMcpHandler(({ authInfo, requestInfo }) =>
     createMcpServer(platform, authInfo, requestInfo?.url),
@@ -98,8 +107,13 @@ export function mcpApp(platform: Platform) {
   app.all("/mcp", async (c) => {
     // ブラウザから来たリクエストは、Sendo 自身のオリジンからのものだけを受ける（DNS リバインディング
     // などで、ほかのサイトのページから送らせない）。Origin のないリクエスト（エージェント）は通す
-    const rejected = originValidationResponse(c.req.raw, [new URL(c.req.url).hostname]);
-    if (rejected) return rejected;
+    const origin = c.req.header("origin");
+    if (origin !== undefined && !matchesOrigin(origin, new URL(c.req.url))) {
+      return c.json(
+        { jsonrpc: "2.0", error: { code: -32000, message: "Invalid Origin" }, id: null },
+        403,
+      );
+    }
 
     const config = platform.auth.oauth;
     const token = /^Bearer\s+(\S+)\s*$/i.exec(c.req.header("authorization") ?? "")?.[1];
