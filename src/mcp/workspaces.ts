@@ -17,6 +17,7 @@ import { CursorIdSchema, failure, result, type ToolContext, writeScope } from ".
  * 書き込みは src/workspaces/workspaces.ts の手続きを通す。誤りは workspace_not_found などのコードで
  * 返し（REST API は 404 not_found など）、同期は変わったときだけ知らせる（REST API は 2xx ならいつも）。
  * この違いは、ここに残す。
+ * ワークスペースの操作は Sendo の中で完結する。削除は対象を先に確認する。
  */
 
 const workspaceIdInput = z.string().min(1).max(64).describe("list_workspaces で調べた ID");
@@ -57,7 +58,7 @@ export function registerWorkspaceTools({ server, platform, db, userId, changed }
       description:
         "有効なワークスペースを名前順で返す。isDefault が true の項目がデフォルト。名前が指定されたときはこの一覧で ID を調べる。",
       outputSchema: z.object({ workspaces: z.array(WorkspaceSchema) }),
-      annotations: { readOnlyHint: true },
+      annotations: { readOnlyHint: true, openWorldHint: false },
     },
     async () => result({ workspaces: (await listWorkspaces(db, userId)).map(toWorkspaceResponse) }),
   );
@@ -67,10 +68,15 @@ export function registerWorkspaceTools({ server, platform, db, userId, changed }
     {
       title: "ワークスペースを作る",
       description:
-        "利用者に頼まれたときだけ使う。同じ名前のワークスペースがあればエラーになる。応答が届かなければ list_workspaces で名前を確認する。",
+        "ワークスペースを作る。利用者に頼まれたときだけ使う。同じ名前のワークスペースがあればエラーになる。応答が届かなければ list_workspaces で名前を確認する。",
       inputSchema: z.object({ name: workspaceNameInput }),
       outputSchema: workspaceOutputSchema,
-      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
       scopeChallenge: writeScope,
     },
     async ({ name }) => {
@@ -87,10 +93,16 @@ export function registerWorkspaceTools({ server, platform, db, userId, changed }
     "rename_workspace",
     {
       title: "ワークスペースの名前を変える",
-      description: "利用者に頼まれたときだけ使う。list_workspaces で調べた ID と新しい名前を渡す。",
+      description:
+        "ワークスペースの名前を変える。利用者に頼まれたときだけ使う。list_workspaces で調べた ID と新しい名前を渡す。",
       inputSchema: z.object({ workspaceId: workspaceIdInput, name: workspaceNameInput }),
       outputSchema: workspaceOutputSchema,
-      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
       scopeChallenge: writeScope,
     },
     async ({ workspaceId, name }) => {
@@ -109,10 +121,15 @@ export function registerWorkspaceTools({ server, platform, db, userId, changed }
     {
       title: "ワークスペースを削除する",
       description:
-        "利用者に頼まれたときだけ使う。デフォルト以外で有効な購読が 0 件のワークスペースを削除する。",
+        "利用者に頼まれたときだけ使う。デフォルト以外で有効な購読が 0 件のワークスペースを削除する。実行前に対象を利用者に確認する。",
       inputSchema: z.object({ workspaceId: workspaceIdInput }),
       outputSchema: z.object({ deleted: z.literal(true) }),
-      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
       scopeChallenge: writeScope,
     },
     async ({ workspaceId }) => {
@@ -151,7 +168,7 @@ export function registerWorkspaceMoveTools({ server, platform, db, userId, chang
         ),
         nextCursor: z.string().nullable(),
       }),
-      annotations: { readOnlyHint: true },
+      annotations: { readOnlyHint: true, openWorldHint: false },
     },
     async (query) => {
       const preview = await previewWorkspaceMove(db, { ...query, userId });
@@ -164,7 +181,7 @@ export function registerWorkspaceMoveTools({ server, platform, db, userId, chang
     {
       title: "購読をワークスペース間で一括移動する",
       description:
-        "利用者に頼まれたときだけ使う。preview_workspace_move と同じ条件で、利用者が確認した購読の ID だけを渡す。実行時に条件に合う購読の所属を変え、移動した件数を返す。",
+        "購読を別のワークスペースにまとめて移す。利用者に頼まれたときだけ使う。preview_workspace_move と同じ条件で、利用者が確認した購読の ID だけを渡す。実行時に条件に合う購読の所属を変え、移動した件数を返す。",
       inputSchema: WorkspaceMoveScopeSchema.safeExtend({
         subscriptionIds: z
           .array(CursorIdSchema)
@@ -173,7 +190,12 @@ export function registerWorkspaceMoveTools({ server, platform, db, userId, chang
           .describe("preview_workspace_move で確認した購読の ID"),
       }),
       outputSchema: z.object({ moved: z.number().int().nonnegative() }),
-      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
       scopeChallenge: writeScope,
     },
     async (input) => {
