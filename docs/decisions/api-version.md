@@ -1,7 +1,7 @@
 # API の版
 
 - 状態：提案中
-- 関連：[コンテナ版](container.md)（3 の機能の有無と、版を名乗らないクライアントの扱い、7 の中継、11 の値の一覧、13 の自動の更新の例）、[差分同期](sync.md)（2 の同期する表とカーソル、5 の操作キュー、9 の通知の WebSocket）、[記事の閲覧の記録](activity.md)（6 の古い画面の形）、sendo-reader の[コンテナ版](https://github.com/sendo-feed/sendo-reader/blob/main/docs/decisions/container.md)の 10（組み合わせる sendo の版と、古い sendo のための分岐を持たないこと）、sendo-reader の [UI とツール](https://github.com/sendo-feed/sendo-reader/blob/main/docs/decisions/ui.md)の 5（新しい版への切り替え）、sendo-reader の[ローカルファースト](https://github.com/sendo-feed/sendo-reader/blob/main/docs/decisions/local-first.md)（断られたときの画面の扱い）
+- 関連：[コンテナ版](container.md)（3 の機能の有無と、版を名乗らないクライアントの扱い、7 の中継、11 の値の一覧、13 の自動の更新の例）、[ユーザーと認証](accounts.md)（6 の手元のユーザーの照合と、版の確かめとの順）、[差分同期](sync.md)（2 の同期する表とカーソル、5 の操作キュー、9 の通知の WebSocket）、[記事の閲覧の記録](activity.md)（6 の古い画面の形）、sendo-reader の[コンテナ版](https://github.com/sendo-feed/sendo-reader/blob/main/docs/decisions/container.md)の 10（組み合わせる sendo の版と、古い sendo のための分岐を持たないこと）、sendo-reader の [UI とツール](https://github.com/sendo-feed/sendo-reader/blob/main/docs/decisions/ui.md)の 5（新しい版への切り替え）、sendo-reader の[ローカルファースト](https://github.com/sendo-feed/sendo-reader/blob/main/docs/decisions/local-first.md)（断られたときの画面の扱い）
 
 sendo と sendo-reader のイメージは別々に出るので、新しい画面と古い sendo、古い画面と新しい sendo が組み合わさることがある。画面が前提にしている API の版を sendo に名乗らせ、sendo が処理する前に比べて、合わなければ断る。断られたあとの画面の扱い（操作キューを止めて残す、どちらが古いかを見分けて知らせる）は、sendo-reader の決定で決める。
 
@@ -14,7 +14,7 @@ sendo と sendo-reader のイメージは別々に出るので、新しい画面
 2. **API の版を、OpenAPI の `info.version` に出す。** 値は API の版の整数を 10 進で書いた文字列にする。sendo-reader は、写した OpenAPI（`spec/openapi.json`）の `info.version` を、画面が前提にする版として読む。
 3. **画面は、版を名乗り、sendo は処理する前に比べて、合わなければ断る。**
    - sendo-reader の画面は、sendo に送るリクエストのうち、ヘッダーを付けられるものすべて（`fetch` で送るもの）に、`Sendo-Api-Version` のヘッダーで前提の版を付ける
-   - sendo は、ヘッダーがあれば、どの処理よりも前（認証、状態を変えるリクエストの確かめ、同時の数の上限、本文を読むことより前）に比べる。断ったリクエストは、何も書き込まず、何も数えない
+   - sendo は、ヘッダーがあれば、どの処理よりも前（認証、認証したユーザーとの照合、状態を変えるリクエストの確かめ、同時の数の上限、本文を読むことより前）に比べる。断ったリクエストは、何も書き込まず、何も数えない。画面が名乗る手元のユーザーは、版のあと、認証のすぐあとに比べる（[ユーザーと認証](accounts.md)の 6。順は「版 → 認証 → ユーザー」）
    - 画面の版が受け入れる最も古い版より古ければ、412 と誤りのコード `client_outdated` で断る
    - 画面の版が sendo の API の版より新しければ、412 と誤りのコード `server_outdated` で断る
    - ヘッダーの値が、先頭に 0 のない 10 進の正の整数（9 桁まで）でなければ（空、数でない、負、桁が多すぎる）、412 と誤りのコード `invalid_api_version` で断る
