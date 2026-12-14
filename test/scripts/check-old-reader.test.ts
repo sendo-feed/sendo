@@ -101,6 +101,40 @@ describe("古い版の sendo-reader のための分岐の検査", () => {
     "直前の版の reader",
     "手前のバージョンの画面",
     "以前の版の画面",
+    // 相手を書かずに古い版のために残す言い回し
+    "互換のため残す",
+    "互換性のために受ける",
+    "後方互換を保つ",
+    "下位互換の形",
+    "kept for backward compatibility",
+    "backwards-compat shim",
+    "legacy",
+    "the legacy shape of occurredAt",
+    "LEGACY: remove later",
+    "レガシーな形も受ける",
+    "移行の間だけ受ける",
+    "移行期間は両方を返す",
+    "移行中は旗を無視する",
+    "during the transition period",
+    // 古いアプリ、古いフロントエンド
+    "古いアプリが送る形",
+    "古いアプリケーションでは",
+    "古いフロントエンドのために残す",
+    "前の版のフロントエンド",
+    "an old app sends it",
+    "older frontends omit it",
+    "legacy front-end",
+    // 版のヘッダーを付けない画面
+    "版のヘッダーを付けない画面",
+    "版を付けない画面のために",
+    "ヘッダーを送らないアプリ",
+    "版を名乗らず古い reader が送る",
+    // 版の番号で古い reader を指す
+    "reader v1 が送る形",
+    "sendo-reader v12 では",
+    "画面 v2 のために残す",
+    "v1 の reader が送る",
+    "client v3 omits it",
   ])("言い回し「%s」で落ちる", (phrase) => {
     const root = copied();
     append(root, ACTIVITY, `// ${phrase}\n`);
@@ -121,6 +155,18 @@ describe("古い版の sendo-reader のための分岐の検査", () => {
     // 版の話ではない「前の」
     "事前のクライアント登録",
     "直前の画面の状態",
+    // 互換のためでない「互換」、識別子の一部の legacy、版の番号でない v1
+    "::/96（IPv4 互換、廃止済み）",
+    "const legacyKey = 1",
+    "LEGACY_KEY を読む",
+    "GET /api/v1/activity に送る",
+    "/api/v1 からの相対で書く",
+    // 移行でない「移る」、DB のマイグレーション
+    "誤りなら redirectTo へ移り",
+    "マイグレーションを当てる（migrations/ の SQL）",
+    // 最も古いアプリ、ヘッダーを付けないブラウザ
+    "受け入れる最も古いアプリの版",
+    "付けないブラウザでは、Origin が同じかで見る",
   ])("言い回し「%s」は当たらない", (phrase) => {
     const root = copied();
     append(root, ADMIN, `// ${phrase}\n`);
