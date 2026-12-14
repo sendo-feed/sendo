@@ -1,0 +1,14 @@
+{
+  "minClientApiVersion": 1,
+  "tables": [
+    "folders",
+    "subscriptions",
+    "articles",
+    "settings",
+    "savedPages",
+    "workspaces",
+    "bells",
+    "tags",
+    "articleTags"
+  ]
+}

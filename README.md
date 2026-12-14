@@ -254,6 +254,7 @@ sendo/
 ├── migrations/         # マイグレーション（pnpm db:generate で作る。起動時に当たる）
 ├── spec/openapi.json   # API の定義（pnpm openapi:generate で書き出す。sendo-reader が型を作る）
 ├── spec/db-schema.sql  # マイグレーションを当てたあとのスキーマ（pnpm db:schema で書き出す）
+├── spec/sync-tables.json # 同期する表と、受け入れる最も古い画面の版の記録（手で書き直す。scripts/check-sync-tables-version.mjs）
 ├── test/               # テスト（Vitest）
 ├── scripts/            # 手元と CI で動かす道具（pnpm dev、設定の表の作り直し、モデルの用意など）
 ├── docs/

@@ -13,7 +13,9 @@
  * 文字と spec/openapi.json が変わるので、足すときは末尾に足す。
  * 同期する表は、いつもすべて送り、カーソルはすべての表の位置を持つ（docs/decisions/sync.md の 2）。表を足すと、
  * 足す前のカーソルは断られて最初から同期し直しになる。表を足すときは、受け入れる最も古い画面の版
- * （src/api/api-versions.ts）も同じ PR で上げる（docs/decisions/api-version.md の 6）。
+ * （src/api/api-versions.ts）も同じ PR で、表を足した API の版まで上げる（docs/decisions/api-version.md の 6）。
+ * 表の名前と版の記録（spec/sync-tables.json）も今の一覧と版に書き直す（書き直さないと
+ * test/db/sync-tables-version.test.ts が落ち、版の上げ忘れは scripts/check-sync-tables-version.mjs が止める）。
  * seq の列を持つが自分では番号を振らない表（ほかの表の続きの番号を使う受信箱の消した記録や、回収した位置）は、
  * ここに入れず、テストの除く表に理由とともに書く（書かないとテストが落ちる）。
  *
