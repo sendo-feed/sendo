@@ -1,7 +1,7 @@
 # API の版
 
 - 状態：提案中
-- 関連：[コンテナ版](container.md)（3 の機能の有無、7 の中継、11 の値の一覧、13 の自動の更新の例）、[差分同期](sync.md)（2 の同期する表とカーソル、5 の操作キュー、9 の通知の WebSocket）、[記事の閲覧の記録](activity.md)（6 の古い画面の形）、sendo-reader の[コンテナ版](https://github.com/sendo-feed/sendo-reader/blob/main/docs/decisions/container.md)の 10（組み合わせる sendo の版と、古い sendo のための分岐を持たないこと）、sendo-reader の [UI とツール](https://github.com/sendo-feed/sendo-reader/blob/main/docs/decisions/ui.md)の 5（新しい版への切り替え）、sendo-reader の[ローカルファースト](https://github.com/sendo-feed/sendo-reader/blob/main/docs/decisions/local-first.md)（断られたときの画面の扱い）
+- 関連：[コンテナ版](container.md)（3 の機能の有無と、版を名乗らないクライアントの扱い、7 の中継、11 の値の一覧、13 の自動の更新の例）、[差分同期](sync.md)（2 の同期する表とカーソル、5 の操作キュー、9 の通知の WebSocket）、[記事の閲覧の記録](activity.md)（6 の古い画面の形）、sendo-reader の[コンテナ版](https://github.com/sendo-feed/sendo-reader/blob/main/docs/decisions/container.md)の 10（組み合わせる sendo の版と、古い sendo のための分岐を持たないこと）、sendo-reader の [UI とツール](https://github.com/sendo-feed/sendo-reader/blob/main/docs/decisions/ui.md)の 5（新しい版への切り替え）、sendo-reader の[ローカルファースト](https://github.com/sendo-feed/sendo-reader/blob/main/docs/decisions/local-first.md)（断られたときの画面の扱い）
 
 sendo と sendo-reader のイメージは別々に出るので、新しい画面と古い sendo、古い画面と新しい sendo が組み合わさることがある。画面が前提にしている API の版を sendo に名乗らせ、sendo が処理する前に比べて、合わなければ断る。断られたあとの画面の扱い（操作キューを止めて残す、どちらが古いかを見分けて知らせる）は、sendo-reader の決定で決める。
 
@@ -21,6 +21,7 @@ sendo と sendo-reader のイメージは別々に出るので、新しい画面
    - 本文は、ほかの誤りと同じ形（`{"error":{"code":…,"message":…}}`）にする
    - ヘッダーの名前、誤りのコード、状態コードは、ずっと変えない。版の決まりを変えても、古い画面と新しい画面のどちらもが読める形を保つため
    - 版を付けずに来るリクエストは、確かめずに通す。API トークンのクライアント、MCP、この決まりより前の画面、画面からでもヘッダーを付けられないリクエスト（同期の通知の WebSocket、ログインと OAuth の画面の移動）が当たる。画像の読み込み（Service Worker が中継して `fetch` で取るものを含む）は、版に関わらない応答なので、付けなくてよい
+   - API トークンのクライアント、MCP、画面からでもヘッダーを付けられないリクエストが、新しい機能に対応する前の sendo と組み合わさったときは、その機能を呼んで失敗したら使わずに動き続ける形で扱う（[コンテナ版](container.md)の 3）
 4. **`spec/openapi.json` を変えたら、API の版を上げる。** 説明の文だけの変更も含む。`info.version` のほかの中身が `main` から変わったのに、API の版が上がっていない変更は、CI で止める。
    - **並んだ 2 本の PR が同じ版で両方入らないよう、`main` は、ブランチを最新にしてから、版の検査を含む必須のチェックを通さないとマージできない設定を保つ。** 今は、リポジトリのルールセット（「main を守る」）が、ブランチを最新にしてから必須のチェック（版の検査を含む Check など）を通すことを求め、飛ばせる人を置いていない。先に 1 本が入ると、`spec/openapi.json` を変えたもう 1 本は、`main` を取り込んで版の検査で落ちるので、版を上げ直さないとマージできない。API の版を上げたが、`spec/openapi.json` の版のほかを変えない PR（5 の意味だけの変更）は、取り込むと版も中身も `main` と同じになって検査を通る。そのため、取り込んだあと、API の版が `main` より上かを変える人とレビューが確かめ（5 と同じ）、上でなければ上げ直す。どちらかが受け入れる最も古い画面の版を上げていたら、それも上げ直した API の版まで上げる（次の項目と同じ）。この設定を外すか、飛ばせる人を置くときは、先にこの決定を直す
    - それでも同じ版で入ったときのために、`main` への push でも、1 つ前のコミットと比べて同じことを確かめる。見つけたら、次の PR で API の版をもう 1 つ上げ、2 つの中身が同じ版を名乗る間を短くする。入った 2 本のどちらかが受け入れる最も古い画面の版を上げていたら（6。同期する表を足したときなど）、同じ PR で、受け入れる最も古い画面の版も、上げ直した API の版まで上げる。同じ版を名乗る 2 つの中身のうち、表を足す前の中身で作った画面は断られずに通り、足した表を知らないままカーソルを進めるので、その版の画面をまとめて断る。どちらが先に入ったかによらず上げる

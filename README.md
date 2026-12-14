@@ -269,7 +269,8 @@ sendo/
 │   └── auto-update/    # コンテナ版を自動で更新するスクリプトの例（使うかは使う人が決める）
 ├── Dockerfile          # イメージ（compose.yaml で動かす）
 ├── compose.yaml        # Sendo と sendo-reader を並べて動かす
-└── biome.json          # lint と整形の設定
+├── biome.json          # lint と整形の設定
+└── biome-plugins/      # biome.json の規則で止められない書き方を止める、Biome の GritQL のプラグイン
 ```
 
 機能を足すときのディレクトリの分け方は、[技術構成](docs/tech-deck.md#6-ディレクトリ構成sendo)にあります。
