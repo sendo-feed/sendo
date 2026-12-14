@@ -15,22 +15,23 @@ Sendo のサーバー本体。REST API、MCP、フィードの取得ジョブを
 
 ## 開発コマンド
 
-使い方は README の「コマンド」と各スクリプトの先頭のコメント。ここには守る決まりだけを書く。
+使い方は README の「コマンド」と各スクリプトの先頭のコメント。
 
 - `pnpm check`：検査とテストをまとめて実行する。変更したら、コミットの前に必ず通す
 - `pnpm openapi:generate`：API（`src/api/`）を変えたら `spec/openapi.json` を書き出して一緒にコミットする。変わったら `src/api/api-versions.ts` の版も上げる（docs/decisions/api-version.md の 4）
-- `pnpm db:generate` と `pnpm db:schema`：スキーマ（`src/db/schema.ts` と分野ごとのファイル）を変えたとき、マイグレーションを手で足したときは、作ったマイグレーションと `spec/db-schema.sql` を一緒にコミットする。作ったものは手で直さない。マージ済みのマイグレーションは書き換えず、新しいものを足す（`scripts/check-migrations.mjs`）
+- `pnpm db:generate` と `pnpm db:schema`：スキーマ（`src/db/schema.ts` と分けた表のファイル）を変えたとき、マイグレーションを手で足したときは、作ったマイグレーションと `spec/db-schema.sql` を一緒にコミットする。作ったものは手で直さない。マージ済みのマイグレーションは書き換えず、新しいものを足す（`scripts/check-migrations.mjs`）
 
 ## ディレクトリ
 
 - `src/app.ts`：HTTP のルーティング。実行環境の入出力は `Platform` で受け取る
 - `crates/`：重い処理（Rust。docs/decisions/tech-stack.md の 5）。Node から使う決まりは `src/platform/node/native.ts` と `src/platform/node/pdf-text.ts` の先頭
 - `src/platform/`：緩衝層（docs/decisions/tech-stack.md の 3）。インターフェースは `src/platform/index.ts`、実装と入口は `src/platform/node/`。設定できる数の値と、決定に書いた固定の値は、一覧（`src/platform/config-values.ts`）に置き、使う側は `platform.configValues` から名前で読む。環境変数の名前・既定・範囲を、使う場所に書かない。一覧のファイルは、ほかのモジュールを読み込まず、型の取り除きで動く書き方だけで書く（docs/decisions/container.md の 12）。決定に数を書いた値を実装するときは一覧に載せ、環境変数にする値を足すか変えたら、`.env.example` とセルフホストの手引きの表を一覧から作り直す。ほかの項で環境変数にした値（片付けの時刻、1 つの仕事の件数、裏の仕事の区切り）に触れるときは、「既定で」と書く <!-- 決定で決めた文：docs/decisions/container.md の 11 -->
-- `src/api/`：REST API。入口と決まりは `src/api/index.ts`。同期の知らせ方（MCP とジョブも）は `src/lib/sync-notify.ts`
+- `src/api/`：REST API。入口と決まりは `src/api/index.ts`
+  - 状態を変えたら `src/api/notify-changes.ts` が知らせる。それを通らない MCP のツールとジョブで人ごとのデータを変えたら `notifySync`（`src/lib/sync-notify.ts`）で知らせる
 - `src/auth/`：ログイン（OpenID Connect）と ID トークンの確認（docs/decisions/accounts.md）
 - `src/db/`：スキーマとデータの読み書き（共有のデータと人ごとのデータ）。決まりは `src/db/index.ts` と `src/db/schema.ts`。人ごとのデータの変更番号は `src/db/seq.ts`
 - `src/system-status/`：裏の仕事の実行状況と健全性（docs/decisions/system-status.md）。待ちや指標を足すときに同じ PR で足すものは `src/db/backlogs.ts` と `src/system-status/health-words.ts`
-- `src/user-health/`：利用者の健全性（docs/decisions/user-health.md）。指標を足すときに同じ PR で足すものは `src/user-health/health-words.ts`
+- `src/user-health/`：利用者の健全性（docs/decisions/user-health.md）。指標を足すときの決まりは `src/user-health/health-words.ts`
 - `src/fetcher/`：外部の URL の取得と解析。外部の URL は必ず `toFetchableUrl` を通し、外への取得は `src/fetcher/fetch-kinds.ts` を通す（docs/decisions/fetch.md）。記事や一覧のページは `src/fetcher/polite-fetch.ts`
 - `src/lib/sanitize-html.ts`：HTML のサニタイズ。外部から来た HTML は、保存する前にも、返す前にも通す
 - `src/feeds/`：購読の手続き。REST API と MCP で同じものを使う
@@ -54,12 +55,12 @@ Conventional Commits を土台にする。全文は https://github.com/sendo-fee
 
 - 形式：`<type>(<scope>): <件名>`。type は feat ／ fix ／ docs ／ decision ／ refactor ／ perf ／ test ／ build ／ ci ／ chore ／ revert
 - 本文には「なぜ」を書く
-- `docs/decisions/` を変えるときは `decision(<テーマ>): …` にし、本文に何をなぜ変えたかを書く。ほかの変更とは分けて単独の PR にする（スカッシュマージで PR が1つのコミットになるため）
+- `docs/decisions/` を変えるときは `decision(<テーマ>): …` にし、本文に何をなぜ変えたかを書く。ほかの変更とは分けて単独の PR にする（理由は docs/decisions/documentation.md）
 - `main` に force push しない
 
 ## 決定の扱い
 
-- 置き方（テーマごとの 1 ファイル、今の決定だけ、経緯は `git log -p`）は [決定の残し方](docs/decisions/documentation.md)
+- 決定は `docs/decisions/<テーマ>.md` にテーマごとに置き、今の決定だけを書く（古い内容は残さない）。経緯は `git log -p -- docs/decisions/<テーマ>.md` で引く
 - 決定を変えるときは、その決定を参照する文書も検索して読み、影響する記述を現行の決定にそろえる
 - 決定ファイルを足す・消す・改名する場合や、状態・概要が変わる場合は、`docs/decisions/README.md` の一覧も直す
 
