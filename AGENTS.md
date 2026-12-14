@@ -15,7 +15,7 @@ Sendo のサーバー本体。REST API、MCP、フィードの取得ジョブを
 
 ## 開発コマンド
 
-使い方は README の「コマンド」と、各スクリプトの先頭のコメント。ここには守る決まりだけを書く。
+使い方は README の「コマンド」と各スクリプトの先頭のコメント。ここには守る決まりだけを書く。
 
 - `pnpm check`：検査とテストをまとめて実行する。変更したら、コミットの前に必ず通す
 - `pnpm openapi:generate`：API（`src/api/`）を変えたら `spec/openapi.json` を書き出して一緒にコミットする。変わったら `src/api/api-versions.ts` の版も上げる（docs/decisions/api-version.md の 4）
@@ -26,13 +26,12 @@ Sendo のサーバー本体。REST API、MCP、フィードの取得ジョブを
 - `src/app.ts`：HTTP のルーティング。実行環境の入出力は `Platform` で受け取る
 - `crates/`：重い処理（Rust。docs/decisions/tech-stack.md の 5）。Node から使う決まりは `src/platform/node/native.ts` と `src/platform/node/pdf-text.ts` の先頭
 - `src/platform/`：緩衝層（docs/decisions/tech-stack.md の 3）。インターフェースは `src/platform/index.ts`、実装と入口は `src/platform/node/`。設定できる数の値と、決定に書いた固定の値は、一覧（`src/platform/config-values.ts`）に置き、使う側は `platform.configValues` から名前で読む。環境変数の名前・既定・範囲を、使う場所に書かない。一覧のファイルは、ほかのモジュールを読み込まず、型の取り除きで動く書き方だけで書く（docs/decisions/container.md の 12）。決定に数を書いた値を実装するときは一覧に載せ、環境変数にする値を足すか変えたら、`.env.example` とセルフホストの手引きの表を一覧から作り直す。ほかの項で環境変数にした値（片付けの時刻、1 つの仕事の件数、裏の仕事の区切り）に触れるときは、「既定で」と書く <!-- 決定で決めた文：docs/decisions/container.md の 11 -->
-- `src/api/`：REST API。入口と決まりは `src/api/index.ts`
-  - 状態を変えたときの同期の知らせ方（MCP のツールとジョブも）は `src/lib/sync-notify.ts` の先頭
+- `src/api/`：REST API。入口と決まりは `src/api/index.ts`。同期の知らせ方（MCP とジョブも）は `src/lib/sync-notify.ts`
 - `src/auth/`：ログイン（OpenID Connect）と ID トークンの確認（docs/decisions/accounts.md）
-- `src/db/`：スキーマとデータの読み書き（共有のデータと人ごとのデータ）。決まりは `src/db/index.ts` と `src/db/schema.ts`
-- `src/system-status/`：裏の仕事の実行状況と健全性（docs/decisions/system-status.md）。待ちや指標を足すときは `src/db/backlogs.ts` と `src/system-status/health-words.ts`
-- `src/user-health/`：利用者の健全性（docs/decisions/user-health.md）。指標を足すときは `src/user-health/health-words.ts`
-- `src/fetcher/`：外部の URL の取得と解析。外部の URL は必ず `toFetchableUrl` を通し、外への取得は `src/fetcher/fetch-kinds.ts` を通す（docs/decisions/fetch.md）。記事や一覧のページは `src/fetcher/polite-fetch.ts`。`src/jobs/` は読み込まない
+- `src/db/`：スキーマとデータの読み書き（共有のデータと人ごとのデータ）。決まりは `src/db/index.ts` と `src/db/schema.ts`。人ごとのデータの変更番号は `src/db/seq.ts`
+- `src/system-status/`：裏の仕事の実行状況と健全性（docs/decisions/system-status.md）。待ちや指標を足すときに同じ PR で足すものは `src/db/backlogs.ts` と `src/system-status/health-words.ts`
+- `src/user-health/`：利用者の健全性（docs/decisions/user-health.md）。指標を足すときに同じ PR で足すものは `src/user-health/health-words.ts`
+- `src/fetcher/`：外部の URL の取得と解析。外部の URL は必ず `toFetchableUrl` を通し、外への取得は `src/fetcher/fetch-kinds.ts` を通す（docs/decisions/fetch.md）。記事や一覧のページは `src/fetcher/polite-fetch.ts`
 - `src/lib/sanitize-html.ts`：HTML のサニタイズ。外部から来た HTML は、保存する前にも、返す前にも通す
 - `src/feeds/`：購読の手続き。REST API と MCP で同じものを使う
 - `src/tags/`：タグの候補と、タイトルの語の照らし方（docs/decisions/tags.md、docs/decisions/auto-tagging.md）
@@ -77,7 +76,7 @@ Conventional Commits を土台にする。全文は https://github.com/sendo-fee
 ここの規約は、アプリ本体（`src/`）に適用する。手元の Node で動かす道具（`scripts/`、`*.config.ts` などの設定ファイル）は対象外で、`node:*` を使ってよい（docs/decisions/tech-stack.md）。
 
 - 実行環境の入出力（ファイル、ソケット、ネイティブのモジュール、子のプロセス、環境変数）に触れてよいのは、緩衝層の実装（`src/platform/node/`）だけ。それ以外は `src/platform/` のインターフェース越しに使い、Web 標準の API（`fetch`、Web Crypto など）で書く。`node:*`、`process`、`Buffer` は Biome で禁じている
-- REST API（`src/api/`）と MCP（`src/mcp/`）の書き込みは、機能のモジュール（`src/folders/`、`src/workspaces/` など）を通し、`src/db/` の書き込みの関数を直に読み込まない（`scripts/check-db-writes.mjs`）
+- REST API と MCP の書き込みは、機能のモジュールを通す（`scripts/check-db-writes.mjs` の先頭）
 - 書き込みは、トランザクションにも batch にも頼らず、何度実行しても同じ結果になる（冪等な）形で組み立てる。途中で落ちても、やり直せば正しい状態になるようにする（docs/decisions/tech-stack.md）
 - **確かめてから書く処理は、確かめる条件を書き込みと同じ文の中に入れる。** 書き方の例は `src/db/index.ts` の先頭
 - **印や番号は、対象の行の ID で付ける。** 「ユーザーとフィード」のような条件で付けると、間に作り直された別の行に付いてしまう
@@ -89,7 +88,7 @@ Conventional Commits を土台にする。全文は https://github.com/sendo-fee
 ## テスト
 
 - 振る舞いを変える変更には、それを確かめるテストを足す
-- テストは、本番と同じ道と順で呼ぶ。詳しくは `test/helpers.ts` の先頭
+- テストは、本番の呼び出し元と同じ入口から、本番と同じ順と状態で呼ぶ。例外は `test/helpers.ts` の先頭
 - 正常の流れに加えて、次のうち当てはまるものを入れる
   - 途中で失敗する：失敗したあとに何が残るか、やり直すと正しい状態に戻るか
   - 境界のちょうど：上限・下限と同じ値、ゼロ、空
@@ -112,7 +111,7 @@ Conventional Commits を土台にする。全文は https://github.com/sendo-fee
 
 ### 決定文書
 
-- 実装の変更は、該当する決定ファイルと照合する。決定を変える場合は決定ファイルを単独の PR で更新し、実装の PR からその決定を参照する。
+- 実装の変更は、該当する決定ファイルと照合する。決定を変えるなら、単独の決定の PR を実装の PR から参照する。
 - 決定文書のレビューでは `docs/decisions/documentation.md` を読み、変更した決定を参照する文書と一覧も照合する。冒頭・理由・代替案・見直す条件に、旧仕様を現行として書いた記述や、実装済みの仕様を予定とした記述が残っていれば P1 とする。
 
 ### Review guidelines
@@ -140,5 +139,6 @@ PR の説明に `Closes #番号` があるときは、その Issue を読む。�
    - 記事本文の HTML がサニタイズされているか。LLM や MCP への入力で、本文がプロンプトインジェクションの経路になっていないか
    - 認証のないエンドポイント、MCP の書き込み権限の過不足
    - API キーやトークンがログやレスポンスに出ていないか
-3. **データの壊れとテスト**：「守る規約」の書き込みの項（途中で落ちてやり直したとき、並行したとき。変更番号の重なりも）と「テスト」の節を守っているか
-4. **PR の書き方**：タイトルがコミットメッセージの形式か。説明に「なぜ」が書かれているか
+3. **データの壊れ**：「守る規約」の書き込みの項（途中で落ちたとき、並行したとき）を破っていないか。変更番号が重ならないか
+4. **テスト**：振る舞いを変える変更に、それを確かめるテストがあるか
+5. **PR の書き方**：タイトルがコミットメッセージの形式か。説明に「なぜ」が書かれているか

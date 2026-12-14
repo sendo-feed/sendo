@@ -15,6 +15,9 @@ import { type FetchSource, fetchSourceOf } from "./fetch-time-budget";
  *   なので数えない。取得の途中で、別の取得（robots.txt）を待つ間は excluding で除く（その取得が自分で数える）
  * - 基になる取得（fetchFeed、fetchPage、画像の fetchResource、fetchRobotsTxt、Discord の request）が、ここを通す。
  *   ほかの取得は、それらに種類を渡して取る
+ *
+ * src/fetcher/ は src/jobs/ を読み込まない（biome.json の noRestrictedImports）。仕事を積むのと jobs の確かめは、呼ぶ
+ * 側が渡す（src/jobs/after-extract.ts）
  */
 
 const MIB = 1024 * 1024;
