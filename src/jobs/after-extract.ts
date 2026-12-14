@@ -15,7 +15,8 @@ import { enqueueDecideTranslations } from "./translations";
  *
  * 抜いた結果の行を書いたあとに積む仕事は enqueueAfterPageContent だけに書く。抜く仕事と開いたときの抜き取り（下の
  * フック）も、一覧のページの記事を入れた回（after-ingest.ts の page-article）も、ここを呼ぶ。抜いたあとの仕事を
- * 足すときは、ここだけを直す（入口ごとにそろうことは test/jobs/after-ingest.test.ts の入口の一覧で確かめる）。
+ * 足すときは、ここだけを直す。抜く仕事と一覧のページの記事でそろうことは、test/jobs/after-ingest.test.ts の入口の
+ * 一覧で確かめる（開いたときの抜き取りは、抜く仕事と同じフックを通る）。
  *
  * - 抜いた本文の行を書いたら、言語の判定（docs/decisions/jobs.md の 13）、解析（article-analysis.md の 1）、検索の
  *   索引（article-search.md の 3。行を入れた文の中で索引の待ちに入っている）を、この順に積む。積めなければそれぞれの
