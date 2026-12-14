@@ -1,0 +1,44 @@
+// Node の API のグローバル（Buffer と process）を、globalThis か global を通して読む書き方を止める。
+// biome.json で、src/ のうち src/platform/node/ の外にだけ当てる（緩衝層の規約。docs/decisions/tech-stack.md の 3）。
+//
+// 名前をそのまま書いた Buffer と process は、Biome の noRestrictedGlobals と noProcessGlobal が止める。
+// どちらも名前をそのまま書いたときにしか当たらないので、次の書き方をここで止める。
+// - globalThis.Buffer、global.Buffer、globalThis?.Buffer
+// - globalThis["Buffer"]（useLiteralKeys で直されると上と同じ形になる）
+// - const { Buffer } = globalThis、({ Buffer: b } = globalThis)
+// 名前を組み立てた書き方（globalThis["Buf" + "fer"]）と、globalThis を別の変数に入れてから読む書き方は止めない。
+// 型を付け替えてから読む書き方（(globalThis as T).Buffer、globalThis!.Buffer）と、分割代入の計算したキーも止めない。
+// global という名前のローカル変数の読みにも当たり、分割代入は受け手の名前でも当たる（どちらも名前を変えて避ける）。
+// 型の位置（typeof globalThis.Buffer など）は値を読まないので当たらない。
+// 確かめるテストは test/lint/biome-guards.test.ts
+language js
+
+pattern global_object() {
+  or {
+    `globalThis`,
+    `global`
+  }
+}
+pattern denied_name() { r"^(?:Buffer|process)$" }
+pattern denied_key() { r"^[\"'`](?:Buffer|process)[\"'`]$" }
+
+or {
+  JsStaticMemberExpression(object=$object, member=$name) as $match where {
+    $object <: global_object(),
+    $name <: denied_name()
+  },
+  JsComputedMemberExpression(object=$object, member=$name) as $match where {
+    $object <: global_object(),
+    $name <: denied_key()
+  },
+  `$pattern = $object` as $match where {
+    $object <: global_object(),
+    $pattern <: contains denied_name()
+  },
+  JsAssignmentExpression(left=$pattern, right=$object) as $match where {
+    $object <: global_object(),
+    $pattern <: contains denied_name()
+  }
+} where {
+  register_diagnostic(span=$match, message="Node の API（Buffer、process）は、globalThis や global を通しても src/platform/node/ の外で使わない。base64 は src/lib/crypto.ts の関数を使い、ページ送りのカーソルは src/lib/cursor.ts で作る")
+}
