@@ -2,8 +2,12 @@
  * REST API（src/api/）の入口。入力は zod のスキーマで検証し、OpenAPI の定義も同じスキーマから作る。
  *
  * - 翻訳や Discord のように設定で有無が分かれる機能は、その機能の API で伝える。機能の有無をまとめて返す API は
- *   持たない。新しい機能に対応する前の Sendo と組み合わさる間は、クライアントが呼んで失敗したら使わない形で扱う
- *   （docs/decisions/container.md の 3）
+ *   持たない。版を付けずに来るリクエストのうち、API トークンのクライアントと MCP、画面からでもヘッダーを付けられない
+ *   リクエスト（同期の通知の WebSocket など）は、新しい機能に対応する前の Sendo と組み合わさっても、その機能を呼んで
+ *   失敗したら使わずに動き続ける形で扱い、版で確かめずに通す。版を名乗る sendo-reader の画面のうち、ヘッダーを
+ *   付けられるリクエストは、この扱いに頼らない。前提より古い API の版の Sendo に届けば、api-version.ts の確かめで
+ *   断られる。版を確かめる前の Sendo との組み合わせは支えない
+ *   （docs/decisions/container.md の 3、docs/decisions/api-version.md の 3、8）
  * - 認証は auth.ts のミドルウェア（アクセストークンか、ブラウザのセッションのクッキー）
  * - API の版（OpenAPI の info.version）は api-versions.ts、画面が名乗る版の確かめは api-version.ts
  *   （docs/decisions/api-version.md）。
