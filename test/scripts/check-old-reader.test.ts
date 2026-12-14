@@ -129,6 +129,10 @@ describe("古い版の sendo-reader のための分岐の検査", () => {
     "版のヘッダーを付けない画面",
     "版を付けない画面のために",
     "版のヘッダーを送らないアプリ",
+    "Sendo-Api-Version ヘッダーを付けない画面",
+    "Sendo-Api-Version を付けない画面",
+    "版ヘッダーを付けない画面",
+    "バージョンのヘッダーを付けない画面",
     "版を名乗らず古い reader が送る",
     // 版の番号で古い reader を指す
     "reader v1 が送る形",
@@ -136,6 +140,11 @@ describe("古い版の sendo-reader のための分岐の検査", () => {
     "画面 v2 のために残す",
     "v1 の reader が送る",
     "client v3 omits it",
+    "画面v2 の形",
+    "リーダーv1",
+    "移行中だけ古い形も返す",
+    "互換を残すため受ける",
+    "互換を維持するため",
   ])("言い回し「%s」で落ちる", (phrase) => {
     const root = copied();
     append(root, ACTIVITY, `// ${phrase}\n`);
