@@ -9,6 +9,7 @@
  *   断られる。版を確かめる前の Sendo との組み合わせは支えない
  *   （docs/decisions/container.md の 3、docs/decisions/api-version.md の 3、8）
  * - 認証は auth.ts のミドルウェア（アクセストークンか、ブラウザのセッションのクッキー）
+ * - 返す画像の URL は、db/secrets.ts の imageSigner で中継の URL にする
  * - API の版（OpenAPI の info.version）は api-versions.ts、画面が名乗る版の確かめは api-version.ts
  *   （docs/decisions/api-version.md）。
  *   OpenAPI の定義は apiDocument で作り、/api/v1/openapi.json と spec/openapi.json で同じものを出す

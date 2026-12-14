@@ -1,3 +1,8 @@
+/*
+ * 同期の知らせ（docs/decisions/sync.md の 9）。REST API で状態を変えたら、api/notify-changes.ts のミドルウェアが
+ * 知らせる。それを通らない MCP のツールとジョブで人ごとのデータを変えたら、notifySync で知らせる
+ */
+
 /** 利用者の通知の接続に、同期を始めるよう知らせる（docs/decisions/sync.md の 9） */
 export type SyncNotifier = (userIds: readonly string[]) => Promise<void>;
 

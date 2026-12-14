@@ -5,7 +5,7 @@
 
 相談から Issue を作り、実装とレビューを回してマージし、親 Issue を閉じるまでの流れを図にしたもの。sendo と sendo-reader に共通する。
 
-図には、段階、人間が判断する場所、止まる条件だけを書く。細かい手順と決まりの正本は、スキル（`.claude/skills/`）と [CONTRIBUTING.md](https://github.com/sendo-feed/.github/blob/main/CONTRIBUTING.md) にあり、図の下の表から各段階の節へたどれる。図と正本が食い違ったら、正本に従う。
+図には、段階、人間が判断する場所、止まる条件だけを書く。細かい手順と決まりの正本は、AGENTS.md の「変更の進め方」、スキル（`.claude/skills/`）、[CONTRIBUTING.md](https://github.com/sendo-feed/.github/blob/main/CONTRIBUTING.md) にあり、図の下の表から各段階の節へたどれる。図と正本が食い違ったら、正本に従う。
 
 **スキルの流れ（段階、人間の判断の場所、止まる条件）を変えたら、この図も直す。** CONTRIBUTING.md の決まりや、AGENTS.md の「変更の進め方」を変えたときも同じ。
 

@@ -15,7 +15,7 @@
  * ここには入れない。1 日 1 回の片付けが消す行も数えない。
  *
  * ジョブの表の外に待ちを持つ裏の仕組みを足すときは、同じ PR でここにも口を足し、1 回に拾える数と、遅れとみなす
- * 長さ（設定できる値の一覧の <名前>_BACKLOG_DELAY_MINUTES）も決め（AGENTS.md、docs/decisions/system-status.md の 2 の
+ * 長さ（設定できる値の一覧の <名前>_BACKLOG_DELAY_MINUTES）も決め（docs/decisions/system-status.md の 2 の
  * 表）、健全性の指標の言葉のファイル（system-status/health-words.ts。docs/decisions/system-status.md の 14）にも
  * その仕組みの言葉を足す
  */

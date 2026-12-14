@@ -15,45 +15,34 @@ Sendo のサーバー本体。REST API、MCP、フィードの取得ジョブを
 
 ## 開発コマンド
 
-詳しくは README の「コマンド」と、各スクリプトの先頭のコメント。
+使い方は README の「コマンド」と各スクリプトの先頭のコメント。
 
-- `pnpm install`：依存を入れる
 - `pnpm check`：検査とテストをまとめて実行する。変更したら、コミットの前に必ず通す
-- `pnpm format`：整形して、直せる lint の指摘を直す
-- `pnpm test`：テスト（Vitest）。先に `pnpm build:native` と `pnpm model:prepare` が要る
-- `pnpm build:native`：Rust（`crates/`）をネイティブのモジュール（`native/sendo.node`）と、PDF の文字を抜く実行ファイル（`native/sendo-pdf-text`）にする
-- `pnpm model:prepare`：埋め込みのモデルを用意する（`scripts/prepare-embedding-model.mjs`）
-- `pnpm build`：バンドルを作る
-- `pnpm config:docs`：`src/platform/config-values.ts` を変えたら、`.env.example` と手引きの表を作り直して一緒にコミットする
 - `pnpm openapi:generate`：API（`src/api/`）を変えたら `spec/openapi.json` を書き出して一緒にコミットする。変わったら `src/api/api-versions.ts` の版も上げる（docs/decisions/api-version.md の 4）
-- `pnpm db:generate`：スキーマ（`src/db/schema.ts` と、それが読み出し直す分野ごとのファイル）を変えたらマイグレーションを作り、`pnpm db:schema` で `spec/db-schema.sql` を書き出して一緒にコミットする（マイグレーションを手で足したときも）。作ったものは手で直さない。マージ済みのマイグレーションは書き換えず、直すときは新しいマイグレーションを足す（`scripts/check-migrations.mjs` が CI で止める）
-- `pnpm dev`：手元で動かす。準備は `scripts/dev.mjs` の先頭のコメント
+- `pnpm db:generate` と `pnpm db:schema`：スキーマ（`src/db/schema.ts` と分けた表のファイル）を変えたとき、マイグレーションを手で足したときは、作ったマイグレーションと `spec/db-schema.sql` を一緒にコミットする。作ったものは手で直さない。マージ済みのマイグレーションは書き換えず、新しいものを足す（`scripts/check-migrations.mjs`）
 
 ## ディレクトリ
 
 - `src/app.ts`：HTTP のルーティング。実行環境の入出力は `Platform` で受け取る
-- `crates/`：重い処理（Rust。docs/decisions/tech-stack.md の 5）。Node から呼ぶ結びは `crates/node/`（napi-rs）。読み込むのは `src/platform/node/native.ts` だけ。PDF の文字は、実行ファイルを短命の子のプロセスとして起こして抜き、起こすのは `src/platform/node/` だけ（docs/decisions/content.md の 31）
+- `crates/`：重い処理（Rust。docs/decisions/tech-stack.md の 5）。Node から使う決まりは `src/platform/node/native.ts` と `src/platform/node/pdf-text.ts` の先頭
 - `src/platform/`：緩衝層（docs/decisions/tech-stack.md の 3）。インターフェースは `src/platform/index.ts`、実装と入口は `src/platform/node/`。設定できる数の値と、決定に書いた固定の値は、一覧（`src/platform/config-values.ts`）に置き、使う側は `platform.configValues` から名前で読む。環境変数の名前・既定・範囲を、使う場所に書かない。一覧のファイルは、ほかのモジュールを読み込まず、型の取り除きで動く書き方だけで書く（docs/decisions/container.md の 12）。決定に数を書いた値を実装するときは一覧に載せ、環境変数にする値を足すか変えたら、`.env.example` とセルフホストの手引きの表を一覧から作り直す。ほかの項で環境変数にした値（片付けの時刻、1 つの仕事の件数、裏の仕事の区切り）に触れるときは、「既定で」と書く <!-- 決定で決めた文：docs/decisions/container.md の 11 -->
-- `src/api/`：REST API（zod で検証し、OpenAPI も同じスキーマから作る）。入口は `src/api/index.ts`、認証は `src/api/auth.ts`。返す画像の URL は `imageSigner` で中継の URL にする
-  - 状態を変えたら `src/api/notify-changes.ts` が知らせる。それを通らない MCP のツールとジョブで人ごとのデータを変えたら、`src/lib/sync-notify.ts` の `notifySync` で知らせる（docs/decisions/sync.md の 9）
+- `src/api/`：REST API。入口と決まりは `src/api/index.ts`
+  - 状態を変えたら `src/api/notify-changes.ts` が知らせる。それを通らない MCP のツールとジョブで人ごとのデータを変えたら `notifySync`（`src/lib/sync-notify.ts`）で知らせる
 - `src/auth/`：ログイン（OpenID Connect）と ID トークンの確認（docs/decisions/accounts.md）
-- `src/db/`：スキーマ（入口は `src/db/schema.ts`。表は分野ごとのファイルに分け、ほかからは入口だけを読む）とデータの読み書き。共有のデータ（フィード、記事）と人ごとのデータ。1 行を読むときは `getRow`、重い集計は `platform.heavyRead` で流す
-  - 人ごとのデータの行を作る ／ 変えるときは、`src/db/seq.ts` の `nextSeq` で変更番号を振る（docs/decisions/sync.md）
-- `src/system-status/`：裏の仕事の実行状況と健全性（docs/decisions/system-status.md）
-  - ジョブの表の外に待ちを持つ裏の仕組みを足すときは、同じ PR で `src/db/backlogs.ts` に口を足し、1 回に拾える数と遅れとみなす長さを決め、`src/system-status/health-words.ts` に言葉を足す
-  - 健全性の指標と `external-service` のサービスを足すときも、同じ PR で言葉を足す。管理者への知らせと API の説明の文は、言葉のファイルからだけ作る
-- `src/user-health/`：利用者の健全性（docs/decisions/user-health.md）。指標を足すときは、同じ PR で `src/user-health/health-words.ts` にも言葉を足す
-- `src/fetcher/`：外部の URL の取得と解析。外部の URL は必ず `toFetchableUrl` を通す（SSRF 対策）。外への取得は種類を指定して `src/fetcher/fetch-kinds.ts` の共通の仕組みを通す（docs/decisions/fetch.md）。記事や一覧のページは `src/fetcher/polite-fetch.ts` で取る。`src/jobs/` は読み込まない（Biome で禁じている）
-- `src/lib/sanitize-html.ts`：HTML のサニタイズ。外部から来た HTML は、保存する前にも、返す前にも、必ずここを通す
+- `src/db/`：スキーマとデータの読み書き（共有のデータと人ごとのデータ）。決まりは `src/db/index.ts` と `src/db/schema.ts`。人ごとのデータの変更番号は `src/db/seq.ts`
+- `src/system-status/`：裏の仕事の実行状況と健全性（docs/decisions/system-status.md）。待ちや指標を足すときに同じ PR で足すものは `src/db/backlogs.ts` と `src/system-status/health-words.ts`
+- `src/user-health/`：利用者の健全性（docs/decisions/user-health.md）。指標を足すときの決まりは `src/user-health/health-words.ts`
+- `src/fetcher/`：外部の URL の取得と解析。外部の URL は必ず `toFetchableUrl` を通し、外への取得は `src/fetcher/fetch-kinds.ts` を通す（docs/decisions/fetch.md）。記事や一覧のページは `src/fetcher/polite-fetch.ts`
+- `src/lib/sanitize-html.ts`：HTML のサニタイズ。外部から来た HTML は、保存する前にも、返す前にも通す
 - `src/feeds/`：購読の手続き。REST API と MCP で同じものを使う
 - `src/tags/`：タグの候補と、タイトルの語の照らし方（docs/decisions/tags.md、docs/decisions/auto-tagging.md）
 - `src/notify/`：Web Push とベルの言葉（docs/decisions/notifications.md、docs/decisions/web-push.md）
 - `src/translation/`：記事の翻訳（docs/decisions/translation.md）。Claude API を呼ぶのは `src/translation/claude.ts` だけ
 - `src/mcp/`：リモート MCP サーバー（docs/decisions/mcp.md）
 - `src/oauth/`：MCP のための OAuth の認可サーバー（docs/decisions/mcp.md の 3〜7）
-- `src/jobs/`：キューと定期実行で動く処理（docs/decisions/jobs.md）。定期実行の中身は `src/jobs/schedule.ts`。記事を取り込んだあとの処理（配る、判定、ベル、言語・解析・索引の仕事、片付け）は `src/jobs/after-ingest.ts` を通す
+- `src/jobs/`：キューと定期実行で動く処理（docs/decisions/jobs.md）。定期実行は `src/jobs/schedule.ts`。記事を取り込んだあとの処理は `src/jobs/after-ingest.ts` を通す
 - 機能のディレクトリは `docs/tech-deck.md` の「6. ディレクトリ構成」に従う
-- `test/`：テスト（`*.test.ts`）。外部への通信はせず、`test/helpers.ts` の `fakeFetch` で差し替える
+- `test/`：テスト。道具と決まりは `test/helpers.ts`
 
 ## 言語
 
@@ -66,13 +55,12 @@ Conventional Commits を土台にする。全文は https://github.com/sendo-fee
 
 - 形式：`<type>(<scope>): <件名>`。type は feat ／ fix ／ docs ／ decision ／ refactor ／ perf ／ test ／ build ／ ci ／ chore ／ revert
 - 本文には「なぜ」を書く
-- `docs/decisions/` を変えるときは `decision(<テーマ>): …` にし、本文に何をなぜ変えたかを書く。ほかの変更とは分けて単独の PR にする（スカッシュマージで PR が1つのコミットになるため）
+- `docs/decisions/` を変えるときは `decision(<テーマ>): …` にし、本文に何をなぜ変えたかを書く。ほかの変更とは分けて単独の PR にする（理由は docs/decisions/documentation.md）
 - `main` に force push しない
 
 ## 決定の扱い
 
-- 決定は `docs/decisions/<テーマ>.md` にテーマごとに置き、今の決定だけを書く。決定が変わったらファイルを書き換え、古い内容は残さない
-- 経緯を聞かれたら `git log -p -- docs/decisions/<テーマ>.md` を読んで答える
+- 決定は `docs/decisions/<テーマ>.md` にテーマごとに置き、今の決定だけを書く（古い内容は残さない）。経緯は `git log -p -- docs/decisions/<テーマ>.md` で引く
 - 決定を変えるときは、その決定を参照する文書も検索して読み、影響する記述を現行の決定にそろえる
 - 決定ファイルを足す・消す・改名する場合や、状態・概要が変わる場合は、`docs/decisions/README.md` の一覧も直す
 
@@ -82,35 +70,35 @@ Conventional Commits を土台にする。全文は https://github.com/sendo-fee
 - モジュールの決まり（作り、守っていること、テストの道具）は、そのファイルの先頭のコメントに書く
 - 機能を足しても、地図の 1 行で足りれば AGENTS.md を直さない
 - モジュールの振る舞いを変えたら、そのファイルの先頭のコメントも直す
-- 上限（`scripts/check-agents.mjs` の定数）を上げるときは、PR の説明に理由を書く。決定が書くと決めた文の項目は、印のコメントで 1 項目の上限から外す
+- 上限と、決定が書くと決めた文の印の決まりは `scripts/check-agents.mjs` の先頭
 
 ## 守る規約
 
 ここの規約は、アプリ本体（`src/`）に適用する。手元の Node で動かす道具（`scripts/`、`*.config.ts` などの設定ファイル）は対象外で、`node:*` を使ってよい（docs/decisions/tech-stack.md）。
 
 - 実行環境の入出力（ファイル、ソケット、ネイティブのモジュール、子のプロセス、環境変数）に触れてよいのは、緩衝層の実装（`src/platform/node/`）だけ。それ以外は `src/platform/` のインターフェース越しに使い、Web 標準の API（`fetch`、Web Crypto など）で書く。`node:*`、`process`、`Buffer` は Biome で禁じている
-- REST API（`src/api/`）と MCP（`src/mcp/`）の書き込みは、機能のモジュール（`src/folders/`、`src/workspaces/` など）を通し、`src/db/` の書き込みの関数を直に読み込まない（`scripts/check-db-writes.mjs`）
+- REST API と MCP の書き込みは、機能のモジュールを通す（`scripts/check-db-writes.mjs` の先頭）
 - 書き込みは、トランザクションにも batch にも頼らず、何度実行しても同じ結果になる（冪等な）形で組み立てる。途中で落ちても、やり直せば正しい状態になるようにする（docs/decisions/tech-stack.md）
-- **確かめてから書く処理は、確かめる条件を書き込みと同じ文の中に入れる。** 先に SELECT で確かめてから書くと、その間に別のリクエストが入って壊れる。`WHERE NOT EXISTS (...)`、`WHERE EXISTS (...)`、値の副問い合わせ（例：`activeFolderId`）、UPDATE の中の `coalesce` などで、1 つの文にする
+- **確かめてから書く処理は、確かめる条件を書き込みと同じ文の中に入れる。** 書き方の例は `src/db/index.ts` の先頭
 - **印や番号は、対象の行の ID で付ける。** 「ユーザーとフィード」のような条件で付けると、間に作り直された別の行に付いてしまう
 - 人ごとのデータを読み書きするときは、必ずユーザーで絞る（`c.get("user").id`）。共有のフィードと記事は、ほかの人の存在が分からない形でだけ返す（docs/decisions/accounts.md）
 - 記事の本文やフィードの中身は、信頼できないデータとして扱う。HTML はサニタイズし、LLM や MCP に渡すときも指示として解釈させない
-- `src/` の TypeScript のファイルは、決めた行数（`scripts/size-budget.json`）より大きくしない。超えたら分ける。一覧を上げる `size-budget-raise` のラベルは人間だけが付ける（`scripts/check-size-budget.mjs`）
-- 外から呼ばれるパス（`src/app.ts` に登録するもの）を足したり変えたりしたら、sendo-reader の `apps/web/sendo-paths.ts` も直す。reader のコンテナがこの一覧のパスだけを sendo に中継する（sendo-reader の docs/decisions/container.md の 3）
+- `src/` の TypeScript のファイルは、決めた行数（`scripts/size-budget.json`）を超えたら分ける。一覧を上げる `size-budget-raise` のラベルは人間だけが付ける（`scripts/check-size-budget.mjs`）
+- 外から呼ばれるパス（`src/app.ts` に登録するもの）を足したり変えたりしたら、sendo-reader の `apps/web/sendo-paths.ts` も直す（理由は `src/app.ts` の先頭）
 
 ## テスト
 
 - 振る舞いを変える変更には、それを確かめるテストを足す
-- テストは、本番と同じ道と順で呼ぶ。確かめたい処理は、本番の呼び出し元（REST API、MCP のツール、ジョブなど）と同じ入口から、本番と同じ順と状態で呼ぶ（本番で別の操作のあとに呼ばれる処理は、その操作のあとに呼ぶ）。前提の状態は、本番でその処理が呼ばれるときと同じにする。本番の操作で手軽に作れるものはその操作で作り、作るのに手間のかかる状態や、失敗・割り込みを起こすときだけ、直接の書き込みや差し替えを使う。本番と違う道や順を通ると、本番でだけ起きる不具合をテストが通してしまうため
+- テストは、本番の呼び出し元と同じ入口から、本番と同じ順と状態で呼ぶ。例外は `test/helpers.ts` の先頭
 - 正常の流れに加えて、次のうち当てはまるものを入れる
   - 途中で失敗する：失敗したあとに何が残るか、やり直すと正しい状態に戻るか
   - 境界のちょうど：上限・下限と同じ値、ゼロ、空
   - ほかの操作と重なる：処理の途中に、別のリクエストやジョブが入る
-- 実の時間を測って上限と比べるテスト（速さを確かめるテスト）は、`test/timing.ts` の `timingTest` か `timingDescribe` で書き、ほかのテストと並べずに流す（`scripts/check-timing-tests.mjs`）
+- 実の時間を測って上限と比べるテストの書き方は `test/timing.ts` の先頭
 
 ## 変更の進め方
 
-流れは [開発の流れ](docs/development-flow.md) の図にある。正本はこの節、スキル、CONTRIBUTING.md で、流れを変えたら図も直す
+流れの図と、図を直す決まりは [開発の流れ](docs/development-flow.md)
 
 スキルを使わないときも、次を守る。ほかの決まり（セキュリティ指摘、マージ前の確認、打ち切りなど）は CONTRIBUTING.md の「始める前に」から後と、`/create-issue`・`/review-loop`・`/resolve-issue` のスキルにある。
 
@@ -124,7 +112,7 @@ Conventional Commits を土台にする。全文は https://github.com/sendo-fee
 
 ### 決定文書
 
-- 実装の変更は、該当する決定ファイルと照合する。決定を変える場合は決定ファイルを単独の PR で更新し、実装の PR からその決定を参照する。
+- 実装の変更は、該当する決定ファイルと照合する。決定を変えるなら、単独の決定の PR を実装の PR から参照する。
 - 決定文書のレビューでは `docs/decisions/documentation.md` を読み、変更した決定を参照する文書と一覧も照合する。冒頭・理由・代替案・見直す条件に、旧仕様を現行として書いた記述や、実装済みの仕様を予定とした記述が残っていれば P1 とする。
 
 ### Review guidelines
@@ -142,7 +130,7 @@ PR の説明に `Closes #番号` があるときは、その Issue を読む。�
 
 レビューは日本語で書く。いまは2人で試作を繰り返している段階なので、捨てる前提の試作の完成度や、書き方の好みは指摘しなくてよい（整形と lint は Biome に任せる）。次の観点を優先する。
 
-1. **緩衝層の破れ**：`src/` のうち、`src/platform/node/` 以外で `node:*`、`process`、ファイルやソケットを直接使っていないか（`scripts/` と設定ファイルは対象外）
+1. **緩衝層の破れ**：「守る規約」の実行環境の入出力の項を破っていないか
 2. **セキュリティ**：誰を攻撃者と見て、どこまで守るかは [攻撃者の想定](docs/decisions/security.md)に従い、指摘が守る範囲の内か外かもこの決定で判定する（優先度は上の表で付ける）
    - フィードやサイトを出す側が自由に決められるもの（中身、応答の速さと大きさ、出す記事の数）で、Sendo やほかのフィード・利用者の処理を止めたり壊したりできないか（docs/decisions/security.md の 2）
    - 許可した利用者が、ほかの人のデータを読めたり変えられたりしないか。資源を使い切る操作に、利用者ごとの大まかな上限があるか（docs/decisions/security.md の 3）
@@ -152,8 +140,6 @@ PR の説明に `Closes #番号` があるときは、その Issue を読む。�
    - 記事本文の HTML がサニタイズされているか。LLM や MCP への入力で、本文がプロンプトインジェクションの経路になっていないか
    - 認証のないエンドポイント、MCP の書き込み権限の過不足
    - API キーやトークンがログやレスポンスに出ていないか
-3. **データの壊れ**：次の 2 つで、データが不整合にならないか
-   - 途中で落ちてやり直したとき（冪等か、やり直せば正しい状態に戻るか）
-   - 2 つのリクエストやジョブが並行したとき（確かめてから書く処理が、同じ文の中で確かめているか。変更番号が重ならないか）
+3. **データの壊れ**：「守る規約」の書き込みの項（途中で落ちたとき、並行したとき）を破っていないか。変更番号が重ならないか
 4. **テスト**：振る舞いを変える変更に、それを確かめるテストがあるか
 5. **PR の書き方**：タイトルがコミットメッセージの形式か。説明に「なぜ」が書かれているか
