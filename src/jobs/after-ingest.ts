@@ -8,6 +8,7 @@ import {
 import type { Feed, PageContent } from "../db/schema";
 import type { Platform } from "../platform";
 import { fetchIntervalMs } from "../platform/resolve-config-values";
+import { enqueueAfterPageContent } from "./after-extract";
 import { enqueueArticleAnalyses } from "./article-analyses";
 import { enqueueArticleLanguages } from "./article-languages";
 import { enqueueArticleSearch } from "./article-search";
@@ -16,7 +17,6 @@ import { enqueueFeedReclaimIfPressed, enqueueReclaimsIfPressed } from "./feed-st
 import type { FetchFeedOutcome } from "./fetch-feed";
 import { reportStorageRefusal, storageRefused } from "./storage";
 import { enqueueQueuedJudges } from "./tag-judging";
-import { enqueueDecideTranslations } from "./translations";
 
 /*
  * 記事を取り込んだあとの処理（受信箱に配る、タグの判定、ベル、ページを抜く、言語の判定、訳すか、解析、検索の索引、
@@ -37,7 +37,8 @@ import { enqueueDecideTranslations } from "./translations";
  * - 言語の判定（docs/decisions/jobs.md の 13、article-language.md の 5）、解析（article-analysis.md の 1）、検索の
  *   索引（article-search.md の 3）は、積めなければそれぞれの定期実行が拾う。解析は、ページから抜かない記事（URL の
  *   ない公開フィードの記事、Discord の投稿）と、抜いた結果のある一覧のページの記事だけをここで積み、ほかはページを
- *   抜き終えてから積む
+ *   抜き終えてから積む。抜いた結果のある一覧のページの記事に積む仕事は、抜く仕事と同じ after-extract.ts の
+ *   enqueueAfterPageContent で積む
  * - 保存容量：全体の上限か、フィードの予算で書けなかった行があれば断られた回の扱いをし、なければ片付けを始める
  *   割合に届いたかを見て片付けを積む（docs/decisions/retention.md の 4、8）
  *
@@ -171,14 +172,16 @@ export async function afterIngest(
           previousSuccessAt: entry.previousSuccessAt,
           articles: [{ id: entry.articleId, ...entry.judged, body: null }],
         });
-        // 抜く仕事を積んだときは、抜き終えたときにも積まれる
-        await enqueueArticleLanguages(platform, [entry.articleId]);
-        // 抜けなかったなら、ページの判定を待たずに、訳すかどうかを決める（docs/decisions/jobs.md の 13）
-        if (entry.content?.status === "failed") {
-          await enqueueDecideTranslations(platform, [entry.articleId]);
+        if (entry.content?.status === "extracted") {
+          // 抜いた本文の行があるので、抜き終えたときと同じ仕事（言語の判定・解析・索引）を積む
+          await enqueueAfterPageContent(platform, entry.articleId, "extracted");
+        } else {
+          // 記事の行を入れたので、言語の判定と索引を積む。抜く仕事を積んだときは、抜き終えたときにも積まれる。
+          // 抜けなかったなら、その間に、抜けなかったときと同じ仕事（訳すか・解析）を積む
+          await enqueueArticleLanguages(platform, [entry.articleId]);
+          if (entry.content) await enqueueAfterPageContent(platform, entry.articleId, "failed");
+          await enqueueArticleSearch(platform);
         }
-        if (entry.content) await enqueueArticleAnalyses(platform, [entry.articleId]);
-        await enqueueArticleSearch(platform);
       }
       return undefined;
     }
