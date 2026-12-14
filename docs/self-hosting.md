@@ -78,6 +78,12 @@ REST API と MCP（`https://reader.example.com/mcp`）には、sendo-reader の�
 
 上流の更新は、次で取り込みます。Sendo と sendo-reader が一緒に新しくなります。マイグレーションは、起動するときに当たります。
 
+上げる前に、次を確かめます。
+
+- 動かすサーバーのメモリが 3GB 以上あるか。推奨のメモリは 2GB から 3GB に上がりました（[決定](decisions/container.md)の 2）。2GB のサーバーのままでは、reader のコンテナと OS の分が足りないので、先にメモリを増やします
+- メモリを危険とする RSS（`MEMORY_RSS_CRITICAL_MIB`）の既定は、1536 MiB から 2560 MiB に上がりました（[数の値](#数の値)）。`.env` に書いていなければ、新しい既定で判定します。前の既定に合わせて `.env` に書いているときは、値を見直します（ふだんの量より小さいと、いつも危険になります）
+- イメージを使わず、ソースから動かしているときは、取り込んだあとに `pnpm build:native` で Rust のモジュールと、PDF の文字を抜く実行ファイル（`native/sendo-pdf-text`）を作り直します。起動するときに両方を確かめるので、実行ファイルがないと起動しません（[決定](decisions/container.md)の 2）
+
 ```sh
 docker compose pull && docker compose up -d
 ```
