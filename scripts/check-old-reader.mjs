@@ -16,11 +16,18 @@
 //
 // 確かめ方：
 // - 対象のディレクトリ（TARGET_DIRECTORIES）の中のすべてのファイルの行に、古い版の sendo-reader を指す言い回し
-//   （PATTERNS。「前の版の reader」「古い reader」「古い画面」「古い端末」「版を名乗らない画面」など。reader の
-//   大文字と小文字は問わない）があれば落とす。印のない行だけを挙げる
+//   （PATTERNS。「前の版の reader」「古い reader」「古い画面」「古い端末」「古いアプリ」「古いフロントエンド」
+//   「版を名乗らない画面」「版のヘッダーを付けない画面」「Sendo-Api-Version を付けない画面」「reader v1」など。
+//   英字の大文字と小文字は問わない）があれば落とす。印のない行だけを挙げる
+// - 相手を書かずに古い版のために残すことを示す言い回し（「互換のため」「互換を保つため」「後方互換」「legacy」
+//   「レガシー」「移行の間だけ」「移行期間」「移行中だけ」など）も、相手を問わずに拾う。相手を書かない
+//   言い回しは、古い画面のための分岐の説明と見分けられないので。決定が対象外とした、DB に残った前の版の sendo が取った行の読み方は、
+//   「前の版の sendo が取った行は null」のように相手を書き、これらの言い回しを使わない
+// - 識別子の一部（legacyKey、legacy-key、readerV2 など）と、行をまたぐ書き方は見ない
 // - 「事前の」「直前の」「手前の」の「前の」は、すぐあとに「版」「バージョン」が続くときだけ拾う（「直前の画面」は
 //   版の話ではないが、「直前の版の reader」は版の話）。それでも版と関係のない文（「ログインの前の画面」
-//   「前の端末で開いた閲覧」「古い端末の購読」など、端末を装置の意味で使う文）に当たったら、言い回しを変える
+//   「前の端末で開いた閲覧」「古い端末の購読」など、端末を装置の意味で使う文。「IPv4 互換のアドレス」のように
+//   「互換のため」と書かない文は当たらない）に当たったら、言い回しを変える
 // - 対象のディレクトリがなければ落とす（名前を変えたら、一覧も直す）
 //
 // 読み込むのは Node の組み込みだけにする（docs/decisions/container.md の 12）。
@@ -30,8 +37,15 @@ import { fileURLToPath } from "node:url";
 
 const TARGET_DIRECTORIES = ["src"];
 
-/** 古い版の sendo-reader を指す名前（sendo-reader、reader、リーダー、画面、端末、クライアント、UI） */
-const CLIENT = "(?:sendo-reader|reader|リーダー|画面|端末|クライアント|UI)";
+/**
+ * 古い版の sendo-reader を指す名前（sendo-reader、reader、リーダー、画面、端末、クライアント、アプリ、フロントエンド、
+ * UI）
+ */
+const CLIENT_JA = "(?:リーダー|画面|端末|クライアント|アプリ(?:ケーション)?|フロント(?:エンド)?)";
+const CLIENT = `(?:sendo-reader|reader|${CLIENT_JA}|UI)`;
+
+/** 英語で書いた、古い版の sendo-reader を指す名前 */
+const CLIENT_EN = "(?:sendo-reader|reader|client|app|application|front-?end|ui)s?";
 
 const PATTERNS = [
   // 前の版の reader、古い版の reader、古い reader、旧版の画面、この決まりより前の画面、対応する前の reader、
@@ -40,10 +54,26 @@ const PATTERNS = [
     String.raw`(?:(?<![事直手])前の|(?<!最も)古い|旧)(?:(?:版|バージョン)の?)?\s*${CLIENT}|前の(?:版|バージョン)の?\s*${CLIENT}`,
     "i",
   ),
-  // 版を名乗らない画面、版を名乗らない古い reader など
-  new RegExp(String.raw`版を名乗らない\s*(?:古い)?\s*${CLIENT}`, "i"),
-  // old reader、legacy client、previous sendo-reader など
-  /\b(?:old|older|legacy|outdated|previous|prior)\s+(?:sendo-)?(?:reader|client|ui)s?\b/i,
+  // 版を名乗らない画面、版を名乗らない古い reader、版のヘッダーを付けない画面、版のヘッダーを送らないアプリなど。
+  // 版でないヘッダー（Authorization ヘッダーを付けないクライアントなど）は拾わない
+  new RegExp(
+    String.raw`(?:版|バージョン|Sendo-Api-Version)(?:の?\s*ヘッダー)?\s*を(?:名乗ら|付け|送ら)(?:ない|ず)\s*(?:古い)?\s*${CLIENT}`,
+    "i",
+  ),
+  // reader v1、画面 v2、v1 の reader、client v3 など（版の番号で古い reader を指す）。名前と版の間に空白のない
+  // 英字の識別子（readerV2）と、ほかの語の一部（WebUI v2）は拾わない
+  new RegExp(
+    String.raw`(?<![A-Za-z])(?:${CLIENT_JA}\s*|${CLIENT_EN}\s+)v\d+|\bv\d+(?:\.\d+)*\s*の\s*${CLIENT}`,
+    "i",
+  ),
+  // old reader、legacy client、previous sendo-reader、older app など
+  new RegExp(String.raw`\b(?:old|older|legacy|outdated|previous|prior)\s+${CLIENT_EN}\b`, "i"),
+  // 相手を書かずに、古い版のために残すことを示す言い回し（互換のため、後方互換、legacy、移行の間だけなど）。
+  // 識別子の一部（legacyKey、LEGACY_KEY、legacy-key、x-legacy。ハイフンでつないだ英語の語も同じに外れる）と、
+  // データの移行中は拾わない
+  /互換(?:性)?(?:を(?:保つ|残す|維持する))?(?:の)?ため|後方互換|下位互換|\bbackwards?[-\s]?compat/i,
+  /(?<![\w.-])legacy(?![\w-]|\.\w)|レガシー/i,
+  /移行(?:の(?:間|期間)|期間|中だけ)|\btransition(?:al)?\s+period\b/i,
 ];
 
 const MARKER = "check-old-reader: 版の確かめ";
