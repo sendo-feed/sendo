@@ -3,7 +3,8 @@
  *
  * 同期する表は src/db/sync-tables.ts の一覧で、defineSyncTable を使って宣言する。1 つの項目は、その表の
  * `/sync` に要るもの（カーソルの鍵、件数の上限、読み手、期限切れを決める horizon、応答の鍵とスキーマ）を
- * すべて持つ。どれかが欠けると型で落ちる。src/db/sync.ts と src/api/sync.ts は、一覧を
+ * すべて持つ。どれかが欠けると型で落ちる。応答を作る関数の戻り値は、応答のスキーマの出力の型で
+ * 縛る（省いてよい項目と、unknown の項目は、作り忘れても型では落ちない）。src/db/sync.ts と src/api/sync.ts は、一覧を
  * 回して作り、表を名前で書かない（test/db/sync-tables.test.ts が確かめる）。
  *
  * このファイルは一覧を読み込まない（一覧がこのファイルを読み込むので、輪にしない）
@@ -179,6 +180,7 @@ export type SyncTableSpec<
   Name extends string = string,
   Row = unknown,
   Item = unknown,
+  Schema extends z.ZodType = z.ZodType,
 > = {
   /** nextSeq で番号を振る表（src/db/seq.ts の SeqTable） */
   table: Table;
@@ -198,22 +200,31 @@ export type SyncTableSpec<
   toItem: (row: Row) => Item;
   /** 消した印の行や消した記録を回収する表の下限。回収しない表は null */
   horizon: SyncHorizon | null;
-  /** 応答の配列の鍵と要素のスキーマ */
+  /**
+   * 応答の配列の鍵と要素のスキーマ。toResponse の戻り値は、スキーマの出力の型で縛る（#824）。スキーマにある
+   * 項目（省いてよいものと unknown のものを除く）を作り忘れると、型で落ちる
+   */
   response: {
     key: string;
-    schema: z.ZodType;
-    toResponse: (item: Item, ctx: SyncResponseContext) => unknown;
+    schema: Schema;
+    toResponse: (item: Item, ctx: SyncResponseContext) => SyncResponseOf<Schema>;
     /** 配列を返すときに、あわせて応答に付ける項目 */
     extra?: { key: string; schema: z.ZodType; value: unknown };
   };
 };
 
-/** 同期する表を 1 つ宣言する。読み手と変更の項目と応答の型を結ぶ */
+/** 応答の要素のスキーマから、toResponse の戻り値の型（そのまま返すか、Promise で返す） */
+export type SyncResponseOf<Schema extends z.ZodType> = z.output<Schema> | Promise<z.output<Schema>>;
+
+/** 同期する表を 1 つ宣言する。読み手と変更の項目と応答の型（応答のスキーマの出力の型）を結ぶ */
 export function defineSyncTable<
   const Table extends SQLiteTable,
   const Name extends string,
   Row,
   Item,
->(spec: SyncTableSpec<Table, Name, Row, Item>): SyncTableSpec<Table, Name, Row, Item> {
+  Schema extends z.ZodType,
+>(
+  spec: SyncTableSpec<Table, Name, Row, Item, Schema>,
+): SyncTableSpec<Table, Name, Row, Item, Schema> {
   return spec;
 }

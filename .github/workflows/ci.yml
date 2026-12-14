@@ -98,6 +98,13 @@ jobs:
         if: steps.changes.outputs.docs_only != 'true'
         run: node scripts/check-api-version.mjs --base HEAD^1
 
+      # 同期する表を足したのに、受け入れる最も古い画面の版を上げていないか（docs/decisions/api-version.md の 6）。
+      # 比べる相手は HEAD^1（上と同じ）。並んだ 2 本の PR が同じ版に上げる穴は扱わない（#821）。検査の道具が
+      # 依存を読み込んだらこの PR で落ちるよう、依存を入れる前に Node だけで動かす（docs/decisions/container.md の 12）
+      - name: Check sync tables version
+        if: steps.changes.outputs.docs_only != 'true'
+        run: node scripts/check-sync-tables-version.mjs --base HEAD^1
+
       # REST API と MCP が db の書き込みの関数を直に読み込んでいないか。検査の道具が依存を読み込んだら
       # この PR で落ちるよう、依存を入れる前に Node だけで動かす（docs/decisions/container.md の 12）
       - name: Check db writes from api and mcp

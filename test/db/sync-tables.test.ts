@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { getTableName } from "drizzle-orm";
 import { describe, expect, it } from "vitest";
+import { toSyncFolder } from "../../src/api/sync-schemas";
 import * as schema from "../../src/db/schema";
 import { defineSyncTable } from "../../src/db/sync-reader";
 import { syncTableSpecs } from "../../src/db/sync-tables";
@@ -126,6 +127,22 @@ describe("宣言の項目の型（#767）", () => {
     defineSyncTable(withoutResponse);
     // @ts-expect-error 応答のスキーマがない
     defineSyncTable({ ...spec, response: { key: spec.response.key, toResponse: () => null } });
+  });
+
+  it("応答を作る関数が、応答のスキーマの項目を作り忘れると、型で落ちる（#824）", () => {
+    const [spec] = syncTableSpecs;
+    const withoutCreatedAt = (...args: Parameters<typeof toSyncFolder>) => {
+      const { createdAt: _createdAt, ...rest } = toSyncFolder(...args);
+      return rest;
+    };
+    // 型の検査（pnpm typecheck）で落ちることを確かめる。落ちなければ @ts-expect-error が余って落ちる
+    defineSyncTable({
+      ...spec,
+      // @ts-expect-error 応答のスキーマにある createdAt を作っていない
+      response: { ...spec.response, toResponse: withoutCreatedAt },
+    });
+    // 作るものがそろっていれば通る
+    defineSyncTable({ ...spec, response: { ...spec.response, toResponse: toSyncFolder } });
   });
 
   it("どの項目のカーソルの鍵も 1 文字で、ほかと重ならない", () => {
