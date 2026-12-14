@@ -15,7 +15,7 @@
 // CI は Markdown だけの PR でも、pnpm と依存を入れる前にこれを動かす（docs/decisions/container.md の 12）。
 // そのため、読み込むのは Node の組み込みだけにし、外のコマンドは git だけを使う。
 //
-// 上限を上げるときは、PR の説明に理由を書く（AGENTS.md の「AGENTS.md に書くもの」）。
+// 上限を上げるときは、PR の説明に理由を書く。
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";

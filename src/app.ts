@@ -13,6 +13,9 @@ import type { Platform } from "./platform";
  * HTTP の入口になるアプリを組み立てる。
  *
  * 実行環境の I/O には直接触らない。必要なものは Platform として受け取る（テストで差し替える）。
+ *
+ * 外から呼ばれるパス（ここに登録するもの）を足したり変えたりしたら、sendo-reader の apps/web/sendo-paths.ts も直す。
+ * reader のコンテナがこの一覧のパスだけを sendo に中継する（sendo-reader の docs/decisions/container.md の 3）
  */
 export function createApp(platform: Platform) {
   const app = new Hono();
