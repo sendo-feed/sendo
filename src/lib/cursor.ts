@@ -13,7 +13,8 @@ import { base64UrlDecode, base64UrlEncode } from "./crypto";
  *   - 「時刻.ID」（timeIdCursor）。管理の画面の一覧
  *   - 行の ID をそのまま使うもの（idCursor）。ワークスペースの間の移動の確認
  * - base64 を扱う btoa と atob は、src/ ではここと src/lib/crypto.ts でだけ使う。Node の Buffer は、src/ では
- *   src/platform/node/ の外で使わない（どちらも biome.json の noRestrictedGlobals）。src/lib/crypto.ts の base64 の
+ *   src/platform/node/ の外で使わない（どちらも biome.json の noRestrictedGlobals。globalThis や global を通した
+ *   書き方は biome-plugins/ のプラグイン）。src/lib/crypto.ts の base64 の
  *   関数を読み込めるモジュールは、test/lib/cursor.test.ts の一覧で縛る。カーソルを作る ／ 読む処理を、ほかの場所に書かないため
  */
 

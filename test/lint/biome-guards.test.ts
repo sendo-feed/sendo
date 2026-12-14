@@ -1,17 +1,37 @@
 import { spawnSync } from "node:child_process";
-import { copyFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import {
+  copyFileSync,
+  cpSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-// biome.json の、再発を止める決まり（noRestrictedGlobals と noRestrictedImports）のテスト。
-// 今の biome.json を一時ディレクトリに写し、確かめる中身のファイルを src/ と同じパスに置いて、Biome で lint する。
+// biome.json の、再発を止める決まり（noRestrictedGlobals と noRestrictedImports と、biome-plugins/ の
+// GritQL のプラグイン）のテスト。
+// 今の biome.json と biome-plugins/ を一時ディレクトリに写し、確かめる中身のファイルを src/ と同じパスに置いて、Biome で lint する。
 // overrides の同じ規則の options は、あとの override が前のものを置き換える（足し合わせない）ので、
 // 置き換わって別の決まりが外れていないことも確かめる
 const repository = fileURLToPath(new URL("../../", import.meta.url));
 const biome = join(repository, "node_modules/.bin/biome");
-const GUARDED_RULES = ["lint/style/noRestrictedGlobals", "lint/style/noRestrictedImports"];
+const GUARDED_RULES = [
+  "lint/style/noRestrictedGlobals",
+  "lint/style/noRestrictedImports",
+  "lint/correctness/noProcessGlobal",
+];
+// プラグインの指摘は、どれも題が plugin になるので、文で見分けて名前を付ける
+const NODE_GLOBALS = "plugin/node-globals";
+const BASE64_GLOBALS = "plugin/base64-globals";
+const PLUGIN_MESSAGES: Record<string, string> = {
+  [NODE_GLOBALS]: "Node の API（Buffer、process）は、globalThis や global を通しても",
+  [BASE64_GLOBALS]: "base64 は、globalThis や global を通しても btoa と atob で書かず",
+};
 
 const BUFFER_CURSOR = 'export const cursor = Buffer.from("x").toString("base64url");\n';
 const BTOA_CURSOR = 'export const cursor = btoa("x");\n';
@@ -29,6 +49,55 @@ const DYNAMIC_INBOX = [
   "}",
   "",
 ].join("\n");
+// globalThis などを通して読む書き方（1 行に 1 つ）
+const GLOBAL_BUFFER = [
+  'export const a = globalThis.Buffer.from("x");',
+  'export const b = globalThis["Buffer"];',
+  "export const c = global.Buffer;",
+  "const { Buffer } = globalThis;",
+  "export const d = globalThis?.Buffer;",
+  "let e: unknown;",
+  "({ Buffer: e } = globalThis);",
+  "export { Buffer, e };",
+  "",
+].join("\n");
+const GLOBAL_BUFFER_LINES = [1, 2, 3, 4, 5, 7];
+const GLOBAL_BASE64 = [
+  'export const f = globalThis.btoa("x");',
+  'export const g = globalThis["atob"]("eA");',
+  "export const h = global.btoa;",
+  "const { atob } = globalThis;",
+  "export { atob };",
+  "",
+].join("\n");
+const GLOBAL_BASE64_LINES = [1, 2, 3, 4];
+const GLOBAL_PROCESS = [
+  "export const i = globalThis.process.env.X;",
+  "export const j = global.process;",
+  "const { process } = globalThis;",
+  "export { process };",
+  "",
+].join("\n");
+// 型の位置と、名前の一部が同じもの、ほかのオブジェクトの同じ名前は通る
+const GLOBAL_ALLOWED = [
+  "export type Fetch = typeof globalThis.fetch;",
+  "export type BufferType = typeof globalThis.Buffer;",
+  "export type BtoaType = typeof globalThis.btoa;",
+  "export const bytes = new ArrayBuffer(8);",
+  "export const fetcher = globalThis.fetch;",
+  "export const other = { Buffer: 1 }.Buffer;",
+  "",
+].join("\n");
+// src/api/articles.ts には、上の 4 つをつないで置く
+const ARTICLES = [GLOBAL_BUFFER, GLOBAL_BASE64, GLOBAL_PROCESS, GLOBAL_ALLOWED];
+
+/** ARTICLES の 1 つの中の行を、src/api/articles.ts の行にする */
+function inArticles(part: string, line: number): number {
+  const index = ARTICLES.indexOf(part);
+  if (index < 0) throw new Error("ARTICLES にない中身");
+  return ARTICLES.slice(0, index).reduce((sum, text) => sum + text.split("\n").length - 1, line);
+}
+
 const NAMED_OTHER_INBOX =
   'import { countUnread } from "../db/inbox";\nexport const count = countUnread;\n';
 
@@ -40,7 +109,16 @@ const FILES: Record<string, string> = {
   "src/platform/node/buffer.ts": BUFFER_CURSOR,
   "src/platform/node/btoa.ts": BTOA_CURSOR + ATOB_CURSOR,
   "src/lib/cursor.ts": BUFFER_CURSOR + BTOA_CURSOR.replace("cursor", "other") + ATOB_CURSOR,
-  "src/lib/crypto.ts": BUFFER_CURSOR + BTOA_CURSOR.replace("cursor", "other") + ATOB_CURSOR,
+  "src/lib/crypto.ts":
+    BUFFER_CURSOR +
+    BTOA_CURSOR.replace("cursor", "other") +
+    ATOB_CURSOR +
+    'export const viaGlobal = globalThis.btoa("x");\n' +
+    "export const bufferViaGlobal = globalThis.Buffer;\n",
+  "src/api/articles.ts": ARTICLES.join(""),
+  "src/platform/node/global-buffer.ts": GLOBAL_BUFFER,
+  "src/platform/node/global-base64.ts": GLOBAL_BASE64,
+  "src/platform/node/global-process.ts": GLOBAL_PROCESS,
   "src/jobs/fetch-discord.ts": NAMESPACE_INBOX,
   "src/jobs/dynamic-inbox.ts": DYNAMIC_INBOX,
   "src/jobs/named-other.ts": NAMED_OTHER_INBOX,
@@ -88,6 +166,7 @@ let found: Map<string, string[]>;
 beforeAll(() => {
   root = realpathSync(mkdtempSync(join(tmpdir(), "biome-guards-")));
   copyFileSync(join(repository, "biome.json"), join(root, "biome.json"));
+  cpSync(join(repository, "biome-plugins"), join(root, "biome-plugins"), { recursive: true });
   for (const [file, content] of Object.entries(FILES)) {
     mkdirSync(dirname(join(root, file)), { recursive: true });
     writeFileSync(join(root, file), content);
@@ -103,11 +182,18 @@ beforeAll(() => {
     throw new Error(result.stderr || result.stdout);
   found = new Map();
   for (const line of result.stdout.split("\n")) {
-    const match = /^::error title=([^,]+),file=([^,]+),line=(\d+)/.exec(line);
-    if (!match || !GUARDED_RULES.includes(match[1] as string)) continue;
+    const match = /^::error title=([^,]+),file=([^,]+),line=(\d+),[^:]*::(.*)$/.exec(line);
+    if (!match) continue;
+    const rule =
+      match[1] === "plugin"
+        ? (Object.keys(PLUGIN_MESSAGES).find((name) =>
+            match[4]?.startsWith(PLUGIN_MESSAGES[name] as string),
+          ) ?? "plugin")
+        : (match[1] as string);
+    if (rule !== "plugin" && !GUARDED_RULES.includes(rule) && !(rule in PLUGIN_MESSAGES)) continue;
     const file = relative(root, resolve(root, match[2] as string));
     const key = `${file}:${match[3]}`;
-    found.set(key, [...(found.get(key) ?? []), match[1] as string]);
+    found.set(key, [...(found.get(key) ?? []), rule].sort());
   }
 });
 
@@ -150,6 +236,53 @@ describe("biome.json の再発を止める決まり", () => {
       for (const line of [2, 3]) {
         expect(flagged("src/lib/cursor.ts", line)).toEqual([]);
         expect(flagged("src/lib/crypto.ts", line)).toEqual([]);
+      }
+    });
+  });
+
+  describe("globalThis や global を通して読む書き方（biome-plugins/）", () => {
+    it("Buffer は、src/api/ では落ち、src/platform/node/ では通る", () => {
+      for (const line of GLOBAL_BUFFER_LINES) {
+        expect(flagged("src/api/articles.ts", inArticles(GLOBAL_BUFFER, line))).toEqual([
+          NODE_GLOBALS,
+        ]);
+        expect(flagged("src/platform/node/global-buffer.ts", line)).toEqual([]);
+      }
+      expect(flagged("src/api/articles.ts", inArticles(GLOBAL_BUFFER, 6))).toEqual([]);
+      expect(flagged("src/api/articles.ts", inArticles(GLOBAL_BUFFER, 8))).toEqual([]);
+    });
+
+    it("btoa と atob は、src/platform/node/ を含めて落ちる", () => {
+      for (const line of GLOBAL_BASE64_LINES) {
+        expect(flagged("src/api/articles.ts", inArticles(GLOBAL_BASE64, line))).toEqual([
+          BASE64_GLOBALS,
+        ]);
+        expect(flagged("src/platform/node/global-base64.ts", line)).toEqual([BASE64_GLOBALS]);
+      }
+    });
+
+    it("src/lib/crypto.ts では、globalThis.btoa は通り、globalThis.Buffer は落ちる", () => {
+      expect(flagged("src/lib/crypto.ts", 4)).toEqual([]);
+      expect(flagged("src/lib/crypto.ts", 5)).toEqual([NODE_GLOBALS]);
+    });
+
+    it("process は、src/api/ では落ち（globalThis.process は今の noProcessGlobal でも落ちる）、src/platform/node/ では通る", () => {
+      expect(flagged("src/api/articles.ts", inArticles(GLOBAL_PROCESS, 1))).toEqual(
+        ["lint/correctness/noProcessGlobal", NODE_GLOBALS].sort(),
+      );
+      for (const line of [2, 3]) {
+        expect(flagged("src/api/articles.ts", inArticles(GLOBAL_PROCESS, line))).toEqual([
+          NODE_GLOBALS,
+        ]);
+      }
+      for (const line of [1, 2, 3]) {
+        expect(flagged("src/platform/node/global-process.ts", line)).toEqual([]);
+      }
+    });
+
+    it("型の位置の typeof globalThis.fetch、ArrayBuffer、ほかの名前とほかのオブジェクトは通る", () => {
+      for (const line of [1, 2, 3, 4, 5, 6]) {
+        expect(flagged("src/api/articles.ts", inArticles(GLOBAL_ALLOWED, line))).toEqual([]);
       }
     });
   });
