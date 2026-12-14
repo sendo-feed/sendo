@@ -1,0 +1,44 @@
+// base64 のグローバルの関数（btoa と atob）を、globalThis か global を通して読む書き方を止める。
+// biome.json で、src/ のうち src/lib/crypto.ts と src/lib/cursor.ts の外に当てる（src/platform/node/ にも当てる）。
+//
+// 名前をそのまま書いた btoa と atob は、Biome の noRestrictedGlobals が止める。
+// この規則は名前をそのまま書いたときにしか当たらないので、次の書き方をここで止める。
+// - globalThis.btoa、global.btoa、globalThis?.btoa
+// - globalThis["btoa"]（useLiteralKeys で直されると上と同じ形になる）
+// - const { btoa } = globalThis、({ atob: a } = globalThis)
+// 名前を組み立てた書き方（globalThis["bt" + "oa"]）と、globalThis を別の変数に入れてから読む書き方は止めない。
+// 型を付け替えてから読む書き方（(globalThis as T).btoa、globalThis!.btoa）と、分割代入の計算したキーも止めない。
+// global という名前のローカル変数の読みにも当たり、分割代入は受け手の名前でも当たる（どちらも名前を変えて避ける）。
+// 型の位置（typeof globalThis.btoa など）は値を読まないので当たらない。
+// 確かめるテストは test/lint/biome-guards.test.ts
+language js
+
+pattern global_object() {
+  or {
+    `globalThis`,
+    `global`
+  }
+}
+pattern denied_name() { r"^(?:btoa|atob)$" }
+pattern denied_key() { r"^[\"'`](?:btoa|atob)[\"'`]$" }
+
+or {
+  JsStaticMemberExpression(object=$object, member=$name) as $match where {
+    $object <: global_object(),
+    $name <: denied_name()
+  },
+  JsComputedMemberExpression(object=$object, member=$name) as $match where {
+    $object <: global_object(),
+    $name <: denied_key()
+  },
+  `$pattern = $object` as $match where {
+    $object <: global_object(),
+    $pattern <: contains denied_name()
+  },
+  JsAssignmentExpression(left=$pattern, right=$object) as $match where {
+    $object <: global_object(),
+    $pattern <: contains denied_name()
+  }
+} where {
+  register_diagnostic(span=$match, message="base64 は、globalThis や global を通しても btoa と atob で書かず、src/lib/crypto.ts の関数を使う。ページ送りのカーソルは src/lib/cursor.ts で作る")
+}
