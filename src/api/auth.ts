@@ -1,10 +1,11 @@
 import type { Context, MiddlewareHandler } from "hono";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import type { User } from "../db/schema";
-import { authenticateSession, SESSION_TTL_MS } from "../db/sessions";
-import { authenticateToken } from "../db/tokens";
+import { findSession, renewSession, SESSION_TTL_MS } from "../db/sessions";
+import { findToken, touchToken } from "../db/tokens";
 import type { Platform } from "../platform";
 import { errorBody } from "./schemas";
+import { isUserMismatch, userMismatch } from "./user-id";
 
 /** どの方法で認証したか */
 export type AuthMethod =
@@ -70,37 +71,50 @@ function unauthorized(c: Context) {
  * - セッションのクッキー：ブラウザ（sendo-reader）。状態を変えるリクエストは、同じオリジンからだけ
  *
  * Authorization を付けたら、クッキーは見ない（トークンが正しくなければ 401）。
+ *
+ * 順は、ユーザーを引く（何も書き込まない）→ 画面が名乗ったユーザーと比べる（user-id.ts）→ 同じオリジンの
+ * 確かめ → トークンの最後に使った時刻の書き直しやセッションの期限の延長、にする。名乗ったユーザーと違う
+ * リクエストは、何も書き込まずに断る
  */
 export function authenticate(
   platform: Pick<Platform, "db" | "now">,
 ): MiddlewareHandler<{ Variables: AuthVariables }> {
   return async (c, next) => {
+    const now = platform.now();
     const header = c.req.header("authorization");
     if (header !== undefined) {
       const token = /^Bearer\s+(\S+)\s*$/i.exec(header)?.[1];
-      const auth =
+      const found =
         token === undefined
           ? undefined
-          : await authenticateToken(platform.db, { token, now: platform.now(), purpose: "reader" });
-      if (!auth) return unauthorized(c);
-      c.set("user", auth.user);
-      c.set("auth", { kind: "token", tokenId: auth.tokenId });
+          : await findToken(platform.db, { token, purpose: "reader" });
+      if (!found) return unauthorized(c);
+      if (isUserMismatch(c, found.user.id)) return userMismatch(c);
+      await touchToken(platform.db, { token: found.token, now });
+      c.set("user", found.user);
+      c.set("auth", { kind: "token", tokenId: found.token.id });
       return next();
     }
 
     const cookie = getSessionCookie(c);
     if (cookie === undefined) return unauthorized(c);
+    const found = await findSession(platform.db, { token: cookie, now });
+    if (!found) {
+      deleteSessionCookie(c);
+      return unauthorized(c);
+    }
+    if (isUserMismatch(c, found.user.id)) return userMismatch(c);
     if (!SAFE_METHODS.has(c.req.method) && !isSameOriginRequest(c)) {
       return c.json(errorBody("forbidden", "cross-site requests are not allowed"), 403);
     }
-    const auth = await authenticateSession(platform.db, { token: cookie, now: platform.now() });
+    const auth = await renewSession(platform.db, { session: found.session, now });
     if (!auth) {
       deleteSessionCookie(c);
       return unauthorized(c);
     }
     // 期限を延ばしたら、クッキーの期限も延ばす
     if (auth.renewed) setSessionCookie(c, cookie);
-    c.set("user", auth.user);
+    c.set("user", found.user);
     c.set("auth", { kind: "session", sessionId: auth.session.id });
     return next();
   };

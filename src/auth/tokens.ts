@@ -13,8 +13,8 @@ import type { Platform } from "../platform";
  * 「6. ディレクトリ構成」。アクセストークンの決まりは docs/decisions/accounts.md の 7）。
  *
  * 入力の確かめ（名前、用途と範囲の組）と書き込みはここで 1 つにし、誤りのコードと文、セッションで
- * なければ断ることは入口（api/tokens.ts）に残す。トークンを確かめる authenticateToken は認証の一部
- * なので、入口が db から直に呼ぶ（scripts/check-db-writes.mjs の例外）。
+ * なければ断ることは入口（api/tokens.ts）に残す。トークンを確かめる findToken・touchToken・
+ * authenticateToken は認証の一部なので、入口が db から直に呼ぶ（scripts/check-db-writes.mjs の例外）。
  *
  * トークンの中身は戻り値でだけ返し、ログに出さない。
  *

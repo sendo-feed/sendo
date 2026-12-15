@@ -20,7 +20,7 @@ export type PushRegistrationKeys = { endpoint: string; p256dh: string; auth: str
  * 直しても、送っている途中の仕事を空振りさせないため。
  *
  * セッションがまだあり、期限が切れていないことも同じ文の中で確かめる（認証のあとにログアウトしたり、
- * 期限が切れたりしたら、何も入れない。期限の比べ方は sessions.ts の authenticateSession と同じ）
+ * 期限が切れたりしたら、何も入れない。期限の比べ方は sessions.ts の findSession と同じ）
  */
 export async function putPushRegistration(
   db: Database,

@@ -8,8 +8,8 @@ import type { Platform } from "../platform";
  *
  * 提供元とのやり取り（認可コードを ID トークンに替え、確かめる）は oidc.ts、クッキーの置き外しと
  * 誤りの返し方は入口（api/login.ts）が受け持つ。ここは、確かめたログインからユーザーを決めて
- * セッションを作ることと、セッションを消すことを持つ。セッションを確かめる authenticateSession は
- * 認証の一部なので、入口（api/auth.ts）が db から直に呼ぶ（scripts/check-db-writes.mjs の例外）。
+ * セッションを作ることと、セッションを消すことを持つ。セッションを確かめる findSession と期限を延ばす
+ * renewSession は認証の一部なので、入口（api/auth.ts）が db から直に呼ぶ（scripts/check-db-writes.mjs の例外）。
  *
  * db の書き込みの関数を、名前だけ付け替えて書き出さない（scripts/check-db-writes.mjs をすり抜けるだけになる）。
  */
