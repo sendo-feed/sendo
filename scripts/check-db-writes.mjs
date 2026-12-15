@@ -34,8 +34,10 @@ const ENTRY_DIRS = ["src/api", "src/mcp"];
 const EXCEPTIONS = {
   "src/db/tokens.ts#authenticateToken":
     "アクセストークンを確かめる。最後に使った時刻を書き直すが、認証の一部で、機能の書き込みではない",
-  "src/db/sessions.ts#authenticateSession":
-    "ログインのセッションを確かめる。最後に使った時刻と期限を書き直すが、認証の一部で、機能の書き込みではない",
+  "src/db/tokens.ts#touchToken":
+    "アクセストークンの最後に使った時刻を書き直す。認証の一部（authenticateToken を、画面が名乗ったユーザーを比べる前後に分けたもの）で、機能の書き込みではない",
+  "src/db/sessions.ts#renewSession":
+    "ログインのセッションの最後に使った時刻と期限を書き直す。認証の一部で、機能の書き込みではない",
   "src/db/secrets.ts#imageSigner":
     "画像の中継の URL に署名する。鍵がなければ作って置くが、sendo の秘密で、利用者のデータではない",
 };

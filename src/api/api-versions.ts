@@ -13,7 +13,7 @@
  */
 
 /** sendo の API の形と意味の版 */
-export const API_VERSION = 3;
+export const API_VERSION = 4;
 
 /** 受け入れる最も古い画面の版 */
 export const MIN_CLIENT_API_VERSION = 1;

@@ -8,7 +8,8 @@
  *   付けられるリクエストは、この扱いに頼らない。前提より古い API の版の Sendo に届けば、api-version.ts の確かめで
  *   断られる。版を確かめる前の Sendo との組み合わせは支えない
  *   （docs/decisions/container.md の 3、docs/decisions/api-version.md の 3、8）
- * - 認証は auth.ts のミドルウェア（アクセストークンか、ブラウザのセッションのクッキー）
+ * - 認証は auth.ts のミドルウェア（アクセストークンか、ブラウザのセッションのクッキー）。画面が名乗る手元の
+ *   ユーザーの確かめは user-id.ts で、このミドルウェアを通る入口（protectedApi）だけが比べる
  * - 返す画像の URL は、db/secrets.ts の imageSigner で中継の URL にする
  * - API の版（OpenAPI の info.version）は api-versions.ts、画面が名乗る版の確かめは api-version.ts
  *   （docs/decisions/api-version.md）。
@@ -46,6 +47,7 @@ import { syncUpdatesApi } from "./sync-updates";
 import { tagsApi } from "./tags";
 import { tokensApi } from "./tokens";
 import { translationsApi } from "./translations";
+import { operationKey, withUserIdCheck } from "./user-id";
 import { workspacesApi } from "./workspaces";
 
 /** OpenAPI の定義の、paths 以外の部分。/api/v1/openapi.json と spec/openapi.json で同じものを使う */
@@ -72,9 +74,18 @@ const mcpIconRoute = createRoute({
   },
 });
 
-/** OpenAPI の定義。版のヘッダーと断る応答も載せる（docs/decisions/api-version.md の 2、3） */
+/** createApi が作った API ごとの、認証のミドルウェアを通る操作（user-id.ts の operationKey） */
+const authenticatedOperations = new WeakMap<OpenAPIHono, ReadonlySet<string>>();
+
+/**
+ * OpenAPI の定義。版のヘッダーと断る応答（docs/decisions/api-version.md の 2、3）と、認証のミドルウェアを
+ * 通る操作には、手元のユーザーを名乗るヘッダーと断る応答（docs/decisions/accounts.md の 6）も載せる
+ */
 export function apiDocument(api: OpenAPIHono) {
-  return withApiVersion(api.getOpenAPI31Document(OPENAPI_CONFIG));
+  return withUserIdCheck(
+    withApiVersion(api.getOpenAPI31Document(OPENAPI_CONFIG)),
+    authenticatedOperations.get(api) ?? new Set(),
+  );
 }
 
 /**
@@ -144,5 +155,15 @@ export function createApi(platform: Platform) {
   protectedApi.route("/", adminApi(platform));
 
   api.route("/", protectedApi);
+  authenticatedOperations.set(
+    api,
+    new Set(
+      protectedApi.openAPIRegistry.definitions.flatMap((definition) =>
+        definition.type === "route"
+          ? [operationKey(definition.route.method, definition.route.path)]
+          : [],
+      ),
+    ),
+  );
   return api;
 }

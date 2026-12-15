@@ -80,17 +80,20 @@ export async function createAccessToken(
   return { token, record };
 }
 
+/** トークンから引いた、持ち主のユーザーとトークン */
+export type FoundToken = { user: User; token: AccessToken };
+
 /**
- * トークンから、その持ち主のユーザーを引く。ない ／ 用途が違えば undefined。
+ * トークンから、その持ち主のユーザーを引く。ない ／ 用途が違えば undefined。何も書き込まない。
  * 用途も同じ文の中で絞る（MCP 用のトークンで REST API を使わせない、その逆も）。
- * 最後に使った時刻は、1 時間以上たっていれば書き直す。
+ * REST API の認証（api/auth.ts）は、引いたユーザーを画面が名乗ったユーザーと比べてから touchToken を呼ぶ
  */
-export async function authenticateToken(
+export async function findToken(
   db: Database,
-  input: { token: string; now: Date; purpose: TokenPurpose },
-): Promise<{ user: User; tokenId: string; scopes: McpScope[] } | undefined> {
+  input: { token: string; purpose: TokenPurpose },
+): Promise<FoundToken | undefined> {
   if (!input.token.startsWith(TOKEN_PREFIX)) return undefined;
-  const row = await db
+  return db
     .select({ user: users, token: accessTokens })
     .from(accessTokens)
     .innerJoin(users, eq(accessTokens.userId, users.id))
@@ -101,16 +104,30 @@ export async function authenticateToken(
       ),
     )
     .get();
-  if (!row) return undefined;
+}
 
-  const lastUsed = row.token.lastUsedAt?.getTime() ?? 0;
-  if (input.now.getTime() - lastUsed >= TOUCH_INTERVAL_MS) {
-    await db
-      .update(accessTokens)
-      .set({ lastUsedAt: input.now })
-      .where(eq(accessTokens.id, row.token.id))
-      .run();
-  }
+/** 最後に使った時刻を、1 時間以上たっていれば書き直す */
+export async function touchToken(
+  db: Database,
+  input: { token: AccessToken; now: Date },
+): Promise<void> {
+  const lastUsed = input.token.lastUsedAt?.getTime() ?? 0;
+  if (input.now.getTime() - lastUsed < TOUCH_INTERVAL_MS) return;
+  await db
+    .update(accessTokens)
+    .set({ lastUsedAt: input.now })
+    .where(eq(accessTokens.id, input.token.id))
+    .run();
+}
+
+/** トークンから持ち主のユーザーを引き（findToken）、最後に使った時刻を書き直す（touchToken） */
+export async function authenticateToken(
+  db: Database,
+  input: { token: string; now: Date; purpose: TokenPurpose },
+): Promise<{ user: User; tokenId: string; scopes: McpScope[] } | undefined> {
+  const row = await findToken(db, input);
+  if (!row) return undefined;
+  await touchToken(db, { token: row.token, now: input.now });
   return { user: row.user, tokenId: row.token.id, scopes: parseScopes(row.token.scopes) };
 }
 

@@ -84,13 +84,13 @@ export async function activeSessionIds(
 
 /**
  * クッキーの値から、セッションとその持ち主のユーザーを引く。ない ／ 期限が切れていれば undefined。
- * 最後に使ってから 1 時間以上たっていれば、最後に使った時刻と期限を書き直す（renewed が true。
- * クッキーの期限も延ばす）。
+ * 何も書き込まない。REST API の認証（api/auth.ts）は、引いたユーザーを画面が名乗ったユーザーと比べてから
+ * renewSession を呼ぶ
  */
-export async function authenticateSession(
+export async function findSession(
   db: Database,
   input: { token: string; now: Date },
-): Promise<{ user: User; session: Session; renewed: boolean } | undefined> {
+): Promise<{ user: User; session: Session } | undefined> {
   const row = await db
     .select({ user: users, session: sessions })
     .from(sessions)
@@ -98,20 +98,29 @@ export async function authenticateSession(
     .where(eq(sessions.tokenHash, await hashToken(input.token)))
     .get();
   if (!row || row.session.expiresAt.getTime() <= input.now.getTime()) return undefined;
+  return row;
+}
 
-  if (input.now.getTime() - row.session.lastUsedAt.getTime() < TOUCH_INTERVAL_MS) {
-    return { ...row, renewed: false };
+/**
+ * 最後に使ってから 1 時間以上たっていれば、最後に使った時刻と期限を書き直す（renewed が true。
+ * クッキーの期限も延ばす）。書き直すときに消されていた ／ 切れていたら undefined
+ */
+export async function renewSession(
+  db: Database,
+  input: { session: Session; now: Date },
+): Promise<{ session: Session; renewed: boolean } | undefined> {
+  if (input.now.getTime() - input.session.lastUsedAt.getTime() < TOUCH_INTERVAL_MS) {
+    return { session: input.session, renewed: false };
   }
   const expiresAt = new Date(input.now.getTime() + SESSION_TTL_MS);
   // 期限が切れていないことも同じ文の中で確かめる（読んだあとに消された ／ 切れたものは延ばさない）
   const renewed = await db
     .update(sessions)
     .set({ lastUsedAt: input.now, expiresAt })
-    .where(and(eq(sessions.id, row.session.id), gt(sessions.expiresAt, input.now)))
+    .where(and(eq(sessions.id, input.session.id), gt(sessions.expiresAt, input.now)))
     .returning()
     .get();
-  if (!renewed) return undefined;
-  return { user: row.user, session: renewed, renewed: true };
+  return renewed && { session: renewed, renewed: true };
 }
 
 /** クッキーの値のセッションを消す（ログアウト）。なければ何もしない */
