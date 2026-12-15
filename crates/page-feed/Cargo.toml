@@ -13,4 +13,4 @@ html5ever = "=0.40.1"
 # サイトマップの XML を読む。DTD の宣言は読まず、定義した実体も展開しない（page-feed-sitemaps.md の 4）
 quick-xml = "=0.42.0"
 sendo-extract = { path = "../extract" }
-url = "=2.5.8"
+url = "=2.5.9"
