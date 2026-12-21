@@ -45,7 +45,7 @@ jobs:
 
       # 検査の道具が依存を読み込んだらこの PR で落ちるよう、pnpm と依存を入れずに Node だけで動かす
       # （docs/decisions/container.md の 12）。Node は、ほかの検査と同じ .node-version の版にそろえる
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         if: steps.changes.outputs.docs_only != 'true'
         with:
           node-version-file: .node-version
